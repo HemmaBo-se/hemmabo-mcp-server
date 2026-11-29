@@ -6,30 +6,94 @@ on:
   workflow_dispatch:
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      package-sha256: ${{ steps.package.outputs.sha256 }}
+      npm-cli-sha256: ${{ steps.npm-cli.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "20"
-          registry-url: "https://registry.npmjs.org"
-
-      # OIDC trusted publishing requires npm >= 11.5.1 (Node 20 ships npm 10).
-      # Pin to npm@11: `npm@latest` is now v12, which requires Node >= 22 and
-      # fails on this Node 20 runner with EBADENGINE. npm@11 (currently 11.18,
-      # >= 11.5.1) supports trusted publishing and runs on Node 20.
-      - run: npm install -g npm@11
 
       - run: npm ci
 
       - run: npm run build
 
       - run: npm test
+
+      # Package only the build that passed above; publishing the tarball does
+      # not rerun repository lifecycle scripts in the credentialed job.
+      - name: Pack tested package
+        id: package
+        run: |
+          mkdir release
+          npm pack --ignore-scripts --pack-destination release
+          mv release/*.tgz release/package.tgz
+          echo "sha256=$(sha256sum release/package.tgz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          path: release/package.tgz
+          if-no-files-found: error
+
+      # OIDC trusted publishing requires npm >= 11.5.1 (Node 20 ships npm 10).
+      # Resolve the exact CLI without lifecycle scripts, verify its registry
+      # signature, and archive it before entering the OIDC-enabled job.
+      - name: Prepare pinned npm CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir npm-cli-install
+          cd npm-cli-install
+          npm init --yes
+          npm install --ignore-scripts --save-exact npm@11.18.0
+          npm audit signatures
+          tar -czf npm-cli-11.18.0.tgz node_modules/npm
+
+      - name: Record npm CLI digest
+        id: npm-cli
+        run: |
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/npm-cli-install/npm-cli-11.18.0.tgz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-cli
+          path: ${{ runner.temp }}/npm-cli-install/npm-cli-11.18.0.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-package
+          path: release
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-cli
+          path: npm-cli
+
+      - name: Verify release artifacts
+        run: |
+          echo "${{ needs.build.outputs.package-sha256 }}  release/package.tgz" | sha256sum --check --strict
+          echo "${{ needs.build.outputs.npm-cli-sha256 }}  npm-cli/npm-cli-11.18.0.tgz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/npm-cli"
+          tar -xzf npm-cli/npm-cli-11.18.0.tgz -C "$RUNNER_TEMP/npm-cli"
 
       # Publishes via OIDC "trusted publishing" — configure once on
       # npmjs.com: package -> Settings -> Access -> Trusted Publisher
@@ -38,4 +102,4 @@ jobs:
       # id-token, and provenance is attached automatically. Tokens can no
       # longer expire and break releases.
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        run: node "$RUNNER_TEMP/npm-cli/node_modules/npm/bin/npm-cli.js" publish release/package.tgz --ignore-scripts --provenance --access public
