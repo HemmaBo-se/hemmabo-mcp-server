@@ -29,6 +29,8 @@ Connect your MCP client to `https://www.hemmabo.com/mcp`, then paste this prompt
 Check villaakerlyckan.se for two guests from 8 to 12 March 2027. Verify the host’s signed stay offer. If it’s available and safe to quote, show the total, cancellation terms and booking link from the host’s domain.
 ```
 
+Building a travel app? Run the [HemmaBo developer demo](https://github.com/HemmaBo-se/hemmabo-mcp-server/tree/main/examples/known-host-offer) to fetch and verify a live stay offer over HTTPS directly from the host's domain.
+
 ## HemmaBo for hosts
 
 Vacation rental software. A signed stay offer on the host's own domain.
