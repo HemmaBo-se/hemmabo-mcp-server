@@ -34,6 +34,13 @@ import {
   requiredAmenityFacts,
 } from "./amenity-requirements.js";
 import { resolveDirectionalTarget, propertyResolvesToRegion } from "./geo-directional-query.js";
+import {
+  bareKey,
+  countryIsoFromName,
+  countryIsoFromText,
+  subdivisionCode,
+  subdivisionMatchNames,
+} from "./subdivision-names.js";
 
 export interface ToolClients {
   /** Service-role client — bypasses RLS. Required for bookings reads + all writes. */
@@ -626,6 +633,22 @@ function fieldMatchesAnyTerm(value: string | null | undefined, terms: readonly s
   return normalized.length > 0 && terms.some((term) => normalized.includes(term));
 }
 
+/** Words of a place name: letters and digits in any script, diacritics folded. */
+function placeWords(value: string): string[] {
+  return bareKey(value).split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+}
+
+/** True when every word of `requested` appears whole, in order, in `stored`. */
+function placeWordsMatch(stored: string, requested: string): boolean {
+  const want = placeWords(requested);
+  const have = placeWords(stored);
+  if (want.length === 0) return false;
+  for (let start = 0; start + want.length <= have.length; start++) {
+    if (want.every((word, i) => have[start + i] === word)) return true;
+  }
+  return false;
+}
+
 export function propertyMatchesLocation(
   property: Pick<SearchPropertyRow, "region" | "city" | "country"> &
     Partial<Pick<SearchPropertyRow, "latitude" | "longitude">>,
@@ -642,6 +665,8 @@ export function propertyMatchesLocation(
 
   const regionTerms = expandLocationTerms(region);
   const countryTerms = expandLocationTerms(country);
+  const regionGiven = typeof region === "string" && region.trim() !== "";
+  const countryGiven = typeof country === "string" && country.trim() !== "";
 
   // A2 (ADR 0017): a directional destination phrase ("southern Spain",
   // "södra Spanien", "Sydsverige") resolves to ONE band from the vendored
@@ -660,17 +685,33 @@ export function propertyMatchesLocation(
     countryTarget != null &&
     propertyResolvesToRegion(property.country, property.latitude, property.longitude, countryTarget.id);
 
+  // Every country (CEO 2026-12-06): the host's region resolves to ONE ISO
+  // 3166-2 code inside the host's own country (CLDR r49, lib/subdivision-names.ts),
+  // and every name that code carries in the twelve languages matches —
+  // «Kalifornien» / «Californie» ↔ a host's «California», «Beieren» ↔
+  // «Bayern», «سودرمانلاند» ↔ «Södermanlands län». Whole words, in order.
+  const regionCode = regionGiven ? subdivisionCode(property.country, property.region) : null;
+  const inSubdivision =
+    regionCode != null &&
+    subdivisionMatchNames(regionCode).some((name) => placeWordsMatch(name, region as string));
+
+  // A phrase that folds to nothing in the Latin folding (Arabic script) is
+  // still a phrase: it never widens to «no region given».
   const regionOk =
-    regionTerms.length === 0 ||
-    searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms)) ||
-    inRegionBand;
+    (!regionGiven && regionTerms.length === 0) ||
+    (regionTerms.length > 0 && searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms))) ||
+    inRegionBand ||
+    inSubdivision;
   // Free-text query country and free-text host country also compare as ISO
-  // ("Spanien" matches a node storing "Sweden"-style free text "Spain").
-  const isoQueryCountry = normalizeCountryToIso(country);
+  // ("Spanien" matches a node storing "Spain"), for every country: a name in
+  // any of the twelve languages («Vereinigte Staaten», «الولايات المتحدة»).
+  const isoQueryCountry = countryGiven
+    ? normalizeCountryToIso(country) ?? countryIsoFromName(country)
+    : null;
   const countryOk =
-    countryTerms.length === 0 ||
-    fieldMatchesAnyTerm(property.country, countryTerms) ||
-    (isoQueryCountry != null && isoQueryCountry === normalizeCountryToIso(property.country)) ||
+    (!countryGiven && countryTerms.length === 0) ||
+    (countryTerms.length > 0 && fieldMatchesAnyTerm(property.country, countryTerms)) ||
+    (isoQueryCountry != null && isoQueryCountry === countryIsoFromText(property.country)) ||
     inCountryBand;
 
   return regionOk && countryOk;
