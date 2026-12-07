@@ -60,6 +60,13 @@ import {
   shapeMuseToolResult,
 } from "../lib/muse-surface.js";
 import {
+  MUSE_BOOKING_TOOLS,
+  MUSE_BOOKING_TOOL_NAMES,
+  museBookingOpen,
+  runMuseBookingTool,
+  type MuseBookingDeps,
+} from "../lib/muse-booking.js";
+import {
   MCP_ASSUMED_PROTOCOL_VERSION,
   MCP_PROTOCOL_VERSIONS,
   acceptsEventStream,
@@ -290,6 +297,31 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
+/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only when the gate is open. */
+function museBookingDeps(): MuseBookingDeps {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const channexToken = process.env.CHANNEX_PUSH_TOKEN;
+  return {
+    db: getSupabase(),
+    stripeKey: process.env.STRIPE_SECRET_KEY ?? "",
+    fetch: (input, init) => fetch(input, init),
+    getOffer: (stay) => executeTool("vrp_get_verified_stay_offer", {
+      domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
+    }, { supabase: null as never, reader: null as never }),
+    supabaseUrl,
+    supabaseAnonKey: process.env.SUPABASE_ANON_KEY,
+    // The node's channex-ari-push, as its own booking paths ping it; the nightly sweep is the floor.
+    afterConfirmed: (propertyId) => {
+      if (!supabaseUrl || !channexToken) return;
+      fetch(`${supabaseUrl.replace(/\/+$/, "")}/functions/v1/channex-ari-push?token=${encodeURIComponent(channexToken)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "push", property_id: propertyId, triggered_by: "MUSE-BOOKING" }),
+      }).catch(() => undefined);
+    },
+  };
+}
+
 function getSupabaseReader() {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_ANON_KEY;
@@ -352,7 +384,11 @@ export async function handleJsonRpc(
         jsonrpc: "2.0", id,
         result: {
           tools: surface === "muse"
-            ? TOOLS.filter((t) => MUSE_TOOL_NAMES.has(t.name)).map(museToolDefinition)
+            ? [
+                ...TOOLS.filter((t) => MUSE_TOOL_NAMES.has(t.name)).map(museToolDefinition),
+                // Booking and payment in Muse: listed only while the agent gate (S22) is open.
+                ...(museBookingOpen() ? MUSE_BOOKING_TOOLS : []),
+              ]
             : surface === "chatgpt"
             ? TOOLS.filter((t) => CHATGPT_TOOL_NAMES.has(t.name)).map((t) =>
                 // ChatGPT renders the design-guidelines-native template
@@ -395,6 +431,16 @@ export async function handleJsonRpc(
             }],
             isError: true,
           },
+        };
+      }
+      if (surface === "muse" && typeof toolName === "string" && MUSE_BOOKING_TOOL_NAMES.has(toolName)) {
+        return {
+          jsonrpc: "2.0", id,
+          result: await runMuseBookingTool(
+            toolName,
+            (toolArgs && typeof toolArgs === "object" ? toolArgs : {}) as Record<string, unknown>,
+            museBookingDeps,
+          ),
         };
       }
       if (surface === "muse" && (typeof toolName !== "string" || !MUSE_TOOL_NAMES.has(toolName))) {
