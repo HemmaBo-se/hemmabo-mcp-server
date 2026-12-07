@@ -11,7 +11,7 @@
 import { afterEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { handleJsonRpc, CHATGPT_TOOL_NAMES } from "../api/mcp.js";
+import { handleJsonRpc, CHATGPT_TOOL_NAMES, type McpSurface } from "../api/mcp.js";
 import { primeHostOwnedLists } from "../lib/host-owned-lists.js";
 import {
   MUSE_DIRECTIVE_KEYS,
@@ -21,9 +21,9 @@ import {
 
 afterEach(() => mock.restoreAll());
 
-const CTX_MUSE = { agent: "test", mcpEndpointUrl: "https://example.test/mcp/muse", surface: "muse" as const };
+const CTX_MUSE: { agent: string; mcpEndpointUrl: string; surface: McpSurface } = { agent: "test", mcpEndpointUrl: "https://example.test/mcp/muse", surface: "muse" };
 const CTX_FULL = { ...CTX_MUSE, surface: "full" as const };
-const CTX_CHATGPT = { ...CTX_MUSE, surface: "chatgpt" as const };
+const CTX_CHATGPT = { ...CTX_MUSE, surface: "chatgpt" as McpSurface };
 const DOMAIN = "stay-example.com";
 const PHOTO = "https://vfalgymbhyfqsyxkvpqg.supabase.co/storage/v1/object/public/property-images/properties/test/other/hero.jpg";
 
