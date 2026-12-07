@@ -67,6 +67,7 @@ import {
   runMuseBookingTool,
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
+import { museReviewCaller, museReviewDeps } from "../lib/muse-review.js";
 import {
   MCP_ASSUMED_PROTOCOL_VERSION,
   MCP_PROTOCOL_VERSIONS,
@@ -298,17 +299,31 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
-/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only when the gate is open. */
-function museBookingDeps(): MuseBookingDeps {
+/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only while Muse's lock is open. */
+/** The host domain's public signed offer (read over HTTPS, no database). */
+export const museOfferReader: MuseBookingDeps["getOffer"] = (stay) => executeTool("vrp_get_verified_stay_offer", {
+  domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
+}, { supabase: null as never, reader: null as never });
+
+/** Meta's test account: its own test environment only (lib/muse-review.ts). */
+export function museReviewBookingDeps(): MuseBookingDeps {
+  const deps = museReviewDeps(process.env, {
+    createClient: (url, key) => createClient(url, key),
+    fetch: (input, init) => fetch(input, init),
+    getOffer: museOfferReader,
+  });
+  if (!deps) throw new Error("The Muse test environment is not configured.");
+  return deps;
+}
+
+export function museBookingDeps(): MuseBookingDeps {
   const supabaseUrl = process.env.SUPABASE_URL;
   const channexToken = process.env.CHANNEX_PUSH_TOKEN;
   return {
     db: getSupabase(),
     stripeKey: process.env.STRIPE_SECRET_KEY ?? "",
     fetch: (input, init) => fetch(input, init),
-    getOffer: (stay) => executeTool("vrp_get_verified_stay_offer", {
-      domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
-    }, { supabase: null as never, reader: null as never }),
+    getOffer: museOfferReader,
     supabaseUrl,
     supabaseAnonKey: process.env.SUPABASE_ANON_KEY,
     // The guest's confirmation e-mail (the node's send-agent-booking-confirmation, the same receipt
@@ -365,7 +380,7 @@ function getSupabaseReader() {
 
 export async function handleJsonRpc(
   msg: { jsonrpc: string; method: string; id?: number | string; params?: Record<string, unknown> },
-  ctx: { agent: string; mcpEndpointUrl: string; surface?: McpSurface } = {
+  ctx: { agent: string; mcpEndpointUrl: string; surface?: McpSurface; museReview?: boolean } = {
     agent: "unknown",
     mcpEndpointUrl: HEMMABO_CANONICAL_MCP_ENDPOINT,
   }
@@ -413,8 +428,9 @@ export async function handleJsonRpc(
           tools: surface === "muse"
             ? [
                 ...TOOLS.filter((t) => MUSE_TOOL_NAMES.has(t.name)).map(museToolDefinition),
-                // Booking and payment in Muse: listed only while the agent gate (S22) is open.
-                ...(museBookingOpen() ? MUSE_BOOKING_TOOLS : []),
+                // Booking and payment in Muse: listed only while Muse's own lock (MUSE_BOOKING_ENABLED) is open.
+                // Meta's test account (lib/muse-review.ts) sees them too, in Stripe test mode.
+                ...(museBookingOpen() || ctx.museReview === true ? MUSE_BOOKING_TOOLS : []),
               ]
             : surface === "chatgpt"
             ? TOOLS.filter((t) => CHATGPT_TOOL_NAMES.has(t.name)).map((t) =>
@@ -466,7 +482,9 @@ export async function handleJsonRpc(
           result: await runMuseBookingTool(
             toolName,
             (toolArgs && typeof toolArgs === "object" ? toolArgs : {}) as Record<string, unknown>,
-            museBookingDeps,
+            // Meta's test account: built from the separate test environment alone, never production's.
+            ctx.museReview === true ? museReviewBookingDeps : museBookingDeps,
+            museBookingOpen() || ctx.museReview === true,
           ),
         };
       }
@@ -843,6 +861,11 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     agent: ((req.headers["user-agent"] as string | undefined) ?? "unknown").slice(0, 80),
     mcpEndpointUrl: mcpEndpointFromBaseUrl(baseUrl(req)),
     surface,
+    // Meta's test account on /mcp/muse: false while MUSE_REVIEW_ENABLED is shut, whatever is sent.
+    museReview: surface === "muse" && museReviewCaller(
+      Array.isArray(req.headers["authorization"]) ? req.headers["authorization"][0] : req.headers["authorization"],
+      process.env,
+    ),
   };
 
   try {

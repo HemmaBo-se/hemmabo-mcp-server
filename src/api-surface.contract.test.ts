@@ -12,6 +12,7 @@ const INTENTIONAL_API_FUNCTIONS = [
   "api/health.ts",
   "api/mcp-chatgpt.ts",
   "api/mcp-muse.ts",
+  "api/muse-late-payments.ts",
   "api/mcp-manifest.ts",
   "api/mcp.ts",
   "api/oauth-authorization-server.ts",

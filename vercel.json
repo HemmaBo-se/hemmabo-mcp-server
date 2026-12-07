@@ -8,6 +8,9 @@
       "maxDuration": 30
     }
   },
+  "crons": [
+    { "path": "/api/muse-late-payments", "schedule": "*/10 * * * *" }
+  ],
   "rewrites": [
     { "source": "/mcp/chatgpt", "destination": "/api/mcp-chatgpt" },
     { "source": "/mcp/muse", "destination": "/api/mcp-muse" },

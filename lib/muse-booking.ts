@@ -11,19 +11,24 @@
  * and merchant of record, HemmaBo takes no application fee and never holds the
  * money. Refunds run through the node's own cancel-booking, on the same account.
  *
- * Two locks, both code, neither an environment variable:
- *   1. AGENT_TRANSACTIONS_ENABLED (lib/agent-transactions.ts, S22) is false:
- *      the four tools are not listed on /mcp/muse and every call is refused.
+ * Two locks of its own, both code, neither an environment variable:
+ *   1. MUSE_BOOKING_ENABLED is false: the four tools are not listed on
+ *      /mcp/muse and every call is refused. It is Muse's own lock: the old
+ *      agent checkout (/acp/*, AGENT_TRANSACTIONS_ENABLED, S22) is a separate
+ *      switch and stays closed when this one opens.
  *   2. MUSE_BOOKING_LIVE is false: even with (1) open, a live Stripe key is
  *      refused before any database write or Stripe call. Only a test key
  *      (sk_test_ / rk_test_) runs.
  * Opening either is a CEO pull request under a new decision.
  *
+ * A payment that lands without a confirmed booking is paid back on the host's
+ * account (refundUnconfirmedPayment, settleLatePayment, sweepLatePayments):
+ * paid but not confirmed, or paid after the 15-minute hold ran out.
+ *
  * Every dependency is injected so the whole flow is tested without a database
  * or Stripe (src/muse-booking.contract.test.ts).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { AGENT_TRANSACTIONS_ENABLED } from "./agent-transactions.js";
 import { readNodeNetworkProfile, classifySptRedemptionError } from "./stripe-network-profile.js";
 import { acquireBookingLock, releaseBookingLock } from "./booking-locks.js";
 import { checkAvailability } from "./availability.js";
@@ -37,13 +42,22 @@ import {
 } from "../src/stripe.js";
 import type { ToolResult } from "./tools-base.js";
 
-/** Second lock: live Stripe keys are refused even when the agent gate is open. */
+/** Second lock: live Stripe keys are refused even when MUSE_BOOKING_ENABLED is open. */
 export const MUSE_BOOKING_LIVE = false;
 
-/** The tools exist on /mcp/muse only while the agent gate is open. */
+/**
+ * First lock: Muse's own. False: the four tools are not listed and every call is refused.
+ * Independent of AGENT_TRANSACTIONS_ENABLED (S22), which keeps /acp/* closed on its own.
+ */
+export const MUSE_BOOKING_ENABLED = false;
+
+/** The tools exist on /mcp/muse only while Muse's own lock is open. */
 export function museBookingOpen(): boolean {
-  return AGENT_TRANSACTIONS_ENABLED;
+  return MUSE_BOOKING_ENABLED;
 }
+
+/** Marks a booking made through /mcp/muse (bookings.source), so a late payment can be found. */
+export const MUSE_BOOKING_SOURCE = "muse";
 
 export const MUSE_BOOKING_TOOL_NAMES: ReadonlySet<string> = new Set([
   "hemmabo_get_payment_options",
@@ -472,6 +486,7 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
         property_name_at_booking: property.name ?? offer.propertyName,
         refund_schedule_at_booking: offer.refundSchedule,
         confirmation_lock_id: lock.lockId,
+        source: MUSE_BOOKING_SOURCE,
       })
       .select("id, guest_token")
       .single();
@@ -544,9 +559,17 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
     const confirmed = await confirmPaid(deps, bookingId, piId, account.accountId);
     if (!confirmed) {
       console.error(JSON.stringify({ event: "muse_paid_not_confirmed", bookingId, piId }));
+      // Paid without a booking: paid back now, in full, on the host's account. If Stripe does not
+      // answer, the late-payment sweep pays it back (the booking is not confirmed and carries the intent).
+      const refund = await refundUnconfirmedPayment(deps, account.accountId, piId);
+      if (refund.refunded) {
+        await recordLateOutcome(deps, bookingId, { action: "refunded", refund_id: refund.refundId, payment_intent_id: piId });
+      }
       return refuse("paid_not_confirmed",
-        "The payment went through but the booking could not be confirmed. The payment stays on the host's Stripe account under payment_intent_id for the host to refund.",
-        { booking_id: bookingId, guest_token: guestToken, payment_intent_id: piId });
+        refund.refunded
+          ? "The payment went through but the booking could not be confirmed. The full amount has been refunded to the guest on the host's Stripe account."
+          : "The payment went through but the booking could not be confirmed. The full amount will be refunded to the guest on the host's Stripe account.",
+        { booking_id: bookingId, guest_token: guestToken, payment_intent_id: piId, refund_status: refund.refunded ? "refunded" : "refund_pending" });
     }
 
     await deps.afterConfirmed?.(offer.propertyId, bookingId);
@@ -567,6 +590,150 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
   }
 }
 
+// ── A payment without a confirmed booking ────────────────────────────────────
+
+/** Intent states that can still turn into a charge; cancelled so a late payment cannot happen. */
+const CANCELLABLE_INTENT = new Set(["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture"]);
+
+/**
+ * Refunds a PaymentIntent in full on the host's own account (Stripe-Account), with an idempotency key
+ * per intent: asking twice never pays back twice. Never throws.
+ */
+export async function refundUnconfirmedPayment(
+  deps: MuseBookingDeps,
+  accountId: string,
+  piId: string,
+): Promise<{ refunded: true; refundId: string | null } | { refunded: false; error: string }> {
+  const body = new URLSearchParams();
+  body.append("payment_intent", piId);
+  body.append("metadata[reason]", "muse_payment_without_confirmed_booking");
+  try {
+    const resp = await deps.fetch("https://api.stripe.com/v1/refunds", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deps.stripeKey}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Stripe-Account": accountId,
+        "Idempotency-Key": `muse_unconfirmed_refund_${piId}`,
+      },
+      body: body.toString(),
+    });
+    const json = asRecord(await resp.json().catch(() => null));
+    if (resp.ok) return { refunded: true, refundId: typeof json?.id === "string" ? json.id : null };
+    const err = asRecord(json?.error);
+    // Already paid back in full (by the host or an earlier call): nothing is owed.
+    if (err?.code === "charge_already_refunded") return { refunded: true, refundId: null };
+    return { refunded: false, error: typeof err?.code === "string" ? err.code : `HTTP ${resp.status}` };
+  } catch (e) {
+    return { refunded: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** Writes what was done with a late payment, once (refund_outcome is null until then). */
+async function recordLateOutcome(deps: MuseBookingDeps, bookingId: string, outcome: JsonRecord): Promise<boolean> {
+  const now = deps.now ?? (() => new Date());
+  const { data, error } = await deps.db
+    .from("bookings")
+    .update({ refund_outcome: { kind: "muse_late_payment", ...outcome, at: now().toISOString() } })
+    .eq("id", bookingId)
+    .is("refund_outcome", null)
+    .select("id")
+    .maybeSingle();
+  if (error || !data) {
+    console.error(JSON.stringify({ event: "muse_late_outcome_not_recorded", bookingId, action: outcome.action }));
+    return false;
+  }
+  return true;
+}
+
+export type LatePaymentAction = "refunded" | "intent_cancelled" | "none" | "left";
+
+/**
+ * A Muse booking that is no longer pending and was never confirmed (expired after the hold, or
+ * cancelled after a failed payment), but carries a PaymentIntent: read the intent on the host's
+ * account. Succeeded: refund it in full. Still able to charge: cancel it, so it cannot charge late.
+ * Failed or cancelled: nothing is owed. Each outcome is written once to refund_outcome; an intent in
+ * processing, or a Stripe call that did not answer, is left for the next run.
+ * A charge someone already refunded in part is never touched: that is the host's decision.
+ */
+export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps): Promise<LatePaymentAction> {
+  const piId = row.stripe_payment_intent_id;
+  if (row.source !== MUSE_BOOKING_SOURCE) return "left";
+  if (row.status !== "expired" && row.status !== "cancelled") return "left";
+  if (row.payment_route != null || row.refund_outcome != null) return "left";
+  if (typeof piId !== "string" || !piId.startsWith("pi_")) return "left";
+  const mode = keyMode(deps.stripeKey);
+  if (!mode || (mode === "live" && !MUSE_BOOKING_LIVE)) return "left";
+  const account = await hostAccount(deps, String(row.property_id), mode);
+  if ("content" in account) return "left";
+  const bookingId = String(row.id);
+  const headers = { Authorization: `Bearer ${deps.stripeKey}`, "Stripe-Account": account.accountId };
+  let pi: JsonRecord | null = null;
+  try {
+    const resp = await deps.fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(piId)}?expand[]=latest_charge`, { headers });
+    if (resp.ok) pi = asRecord(await resp.json());
+  } catch {
+    pi = null;
+  }
+  if (!pi) return "left";
+  const status = typeof pi.status === "string" ? pi.status : "";
+  if (status === "succeeded") {
+    const charge = asRecord(pi.latest_charge);
+    const alreadyRefunded = typeof charge?.amount_refunded === "number" ? charge.amount_refunded : 0;
+    if (alreadyRefunded > 0) {
+      await recordLateOutcome(deps, bookingId, { action: "none", reason: "already_refunded_in_part_or_full", payment_intent_id: piId });
+      return "none";
+    }
+    const refund = await refundUnconfirmedPayment(deps, account.accountId, piId);
+    if (!refund.refunded) return "left";
+    await recordLateOutcome(deps, bookingId, { action: "refunded", refund_id: refund.refundId, payment_intent_id: piId });
+    console.warn(JSON.stringify({ event: "muse_late_payment_refunded", bookingId, piId }));
+    return "refunded";
+  }
+  if (CANCELLABLE_INTENT.has(status)) {
+    try {
+      const resp = await deps.fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(piId)}/cancel`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded", "Idempotency-Key": `muse_late_cancel_${piId}` },
+        body: "cancellation_reason=abandoned",
+      });
+      if (!resp.ok) return "left";
+    } catch {
+      return "left";
+    }
+    await recordLateOutcome(deps, bookingId, { action: "intent_cancelled", payment_intent_id: piId });
+    return "intent_cancelled";
+  }
+  if (status === "canceled") {
+    await recordLateOutcome(deps, bookingId, { action: "none", reason: "intent_canceled", payment_intent_id: piId });
+    return "none";
+  }
+  return "left";
+}
+
+/**
+ * The floor (api/muse-late-payments.ts, every 10 minutes while Muse's lock is open): Muse bookings of
+ * the last seven days that ended without confirmation, carry an intent and have no outcome yet.
+ */
+export async function sweepLatePayments(deps: MuseBookingDeps, limit = 25): Promise<Record<LatePaymentAction, number>> {
+  const now = deps.now ?? (() => new Date());
+  const counts: Record<LatePaymentAction, number> = { refunded: 0, intent_cancelled: 0, none: 0, left: 0 };
+  const { data, error } = await deps.db
+    .from("bookings")
+    .select("id, property_id, status, source, payment_route, refund_outcome, stripe_payment_intent_id")
+    .eq("source", MUSE_BOOKING_SOURCE)
+    .in("status", ["expired", "cancelled"])
+    .is("payment_route", null)
+    .is("refund_outcome", null)
+    .not("stripe_payment_intent_id", "is", null)
+    .gte("created_at", new Date(now().getTime() - 7 * 24 * 60 * 60 * 1000).toISOString())
+    .order("created_at", { ascending: true })
+    .limit(limit);
+  if (error || !Array.isArray(data)) return counts;
+  for (const row of data as JsonRecord[]) counts[await settleLatePayment(row, deps)]++;
+  return counts;
+}
+
 // ── hemmabo_get_booking ──────────────────────────────────────────────────────
 
 async function bookingFor(args: JsonRecord, deps: MuseBookingDeps): Promise<JsonRecord | ToolResult> {
@@ -575,7 +742,7 @@ async function bookingFor(args: JsonRecord, deps: MuseBookingDeps): Promise<Json
   if (!UUID.test(bookingId) || !guestToken) return refuse("invalid_arguments", "booking_id and guest_token are required.");
   const { data, error } = await deps.db
     .from("bookings")
-    .select("id, property_id, status, check_in_date, check_out_date, guests_count, total_price, currency, property_name_at_booking, refund_schedule_at_booking, stripe_payment_intent_id, payment_route, properties(domain)")
+    .select("id, property_id, status, source, check_in_date, check_out_date, guests_count, total_price, currency, property_name_at_booking, refund_schedule_at_booking, stripe_payment_intent_id, payment_route, refund_outcome, properties(domain)")
     .eq("id", bookingId)
     .eq("guest_token", guestToken)
     .maybeSingle();
@@ -616,9 +783,13 @@ export async function getBooking(args: JsonRecord, deps: MuseBookingDeps): Promi
   const row = await bookingFor(args, deps);
   if ("content" in row) return row as ToolResult;
   const status = await reconcilePending(row, deps);
+  // Ended without confirmation but carries an intent: a late payment is paid back here too.
+  const late = status === "expired" || status === "cancelled" ? await settleLatePayment(row, deps) : "left";
+  const lateOutcome = late !== "left" ? late : (asRecord(row.refund_outcome)?.action ?? null);
   return result({
     booking_id: row.id,
     status,
+    ...(lateOutcome === "refunded" ? { payment: { refunded_in_full: true } } : {}),
     stay: { check_in: row.check_in_date, check_out: row.check_out_date, guests: row.guests_count },
     total: row.total_price,
     currency: row.currency,
