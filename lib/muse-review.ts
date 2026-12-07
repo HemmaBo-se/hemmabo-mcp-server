@@ -20,8 +20,10 @@
  * The only production input is the host domain's public signed offer, read over HTTPS (read-only).
  * Every other caller of /mcp/muse is unchanged.
  *
- * Lock, code not environment: MUSE_REVIEW_ENABLED is false. Shut, no key opens anything. Opening it
- * is a CEO pull request, like the other locks. /acp/* (S22) is not touched by any of this.
+ * Lock, code not environment: MUSE_REVIEW_ENABLED. Opened by CEO pull request (2026-12-07) for Meta's
+ * review only. Open, the test account still does not exist until the separate test environment is
+ * configured in full (reviewEnvironment). Real bookings stay shut: MUSE_BOOKING_ENABLED,
+ * MUSE_BOOKING_LIVE and AGENT_TRANSACTIONS_ENABLED are unchanged and false. /acp/* (S22) is not touched by any of this.
  */
 import { timingSafeEqual } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -29,7 +31,7 @@ import type { MuseBookingDeps } from "./muse-booking.js";
 import { requestConfirmationEmail } from "./muse-booking.js";
 import type { ToolResult } from "./tools-base.js";
 
-export const MUSE_REVIEW_ENABLED = false;
+export const MUSE_REVIEW_ENABLED = true;
 
 /** A key shorter than this is treated as not set. */
 export const MUSE_REVIEW_KEY_MIN_LENGTH = 32;
