@@ -59,18 +59,28 @@ function fakeDb(answer: (op: Op) => Answer) {
   return { db: { from: (t: string) => new Q(t) } as unknown as MuseBookingDeps["db"], ops };
 }
 
-function signedOffer(overrides: Record<string, unknown> = {}): ToolResult {
+/**
+ * A vrp_get_verified_stay_offer result, in the shape measured on the HemmaBo MCP tool
+ * 2026-12-07 06:09 UTC (villaakerlyckan.se 2027-01-15–17, 2 guests), with test values.
+ */
+function signedOffer(summaryOverrides: Record<string, unknown> = {}, top: Record<string, unknown> = {}): ToolResult {
   const body = {
-    canonical_domain: DOMAIN,
-    valid_until: "2027-01-01T00:10:00Z",
-    property: { id: PROPERTY, name: "Test Stay", domain: DOMAIN },
-    availability: { available: true },
-    price: { currency: "SEK", total: 4900 },
-    source_authority: { payment_recipient: "host" },
-    rules: { refund_schedule: [{ hours_before_checkin: 336, refund_percent: 100 }] },
-    booking: { direct_booking_url: `https://${DOMAIN}/book?offer=x` },
+    domain: DOMAIN,
+    verified: true,
+    fresh: true,
     agent_citation: { quote_status: "official_host_domain_verified_offer", blocked_reason: null },
-    ...overrides,
+    official_offer_summary: {
+      property: { id: PROPERTY, name: "Test Stay", domain: DOMAIN },
+      available: true,
+      bookable: true,
+      price: { currency: "SEK", total: 4900, exact: true },
+      direct_booking_url: `https://${DOMAIN}/book?offer=x`,
+      valid_until: "2027-01-01T00:10:00Z",
+      source_authority: { payment_recipient: "host", booking_commission_pct: 0 },
+      refund_schedule: [{ hours_before_checkin: 336, refund_percent: 100 }],
+      ...summaryOverrides,
+    },
+    ...top,
   };
   return { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body };
 }
@@ -221,10 +231,24 @@ describe("Muse booking: payment options", () => {
     assert.equal(body(r).error, "network_profile_missing");
   });
 
+  it("refuses a stale offer, an inexact total and a payment to anyone but the host", async () => {
+    const { db } = hostDb();
+    const f = fakeFetch(() => ({ body: {} })).fetch;
+    for (const offer of [
+      signedOffer({}, { fresh: false }),
+      signedOffer({ price: { currency: "SEK", total: 4900, exact: false } }),
+      signedOffer({ source_authority: { payment_recipient: "platform" } }),
+      signedOffer({ property: { id: PROPERTY, name: "Test Stay", domain: "other-example.com" } }),
+    ]) {
+      const r = await getPaymentOptions(BOOK_ARGS, deps(db, f, { getOffer: async () => offer }));
+      assert.equal(body(r).error, "offer_not_verified");
+    }
+  });
+
   it("refuses an offer the host domain did not sign as quoteable", async () => {
     const { db } = hostDb();
     const r = await getPaymentOptions(BOOK_ARGS, deps(db, fakeFetch(() => ({ body: {} })).fetch, {
-      getOffer: async () => signedOffer({ agent_citation: { quote_status: "not_quoteable", blocked_reason: "stale" } }),
+      getOffer: async () => signedOffer({}, { agent_citation: { quote_status: "not_quoteable", blocked_reason: "stale" } }),
     }));
     assert.equal(body(r).error, "offer_not_verified");
   });

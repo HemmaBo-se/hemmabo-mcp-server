@@ -242,27 +242,26 @@ async function signedStay(stay: StayArgs, deps: MuseBookingDeps): Promise<Signed
   }
   const body = offerBody(raw);
   if (raw.isError || !body) return refuse("offer_unavailable", "The host's signed offer could not be read.");
+  // The vrp_get_verified_stay_offer result: verified, fresh, agent_citation, official_offer_summary.
   const citation = asRecord(body.agent_citation);
-  const availability = asRecord(body.availability);
-  const price = asRecord(body.price);
-  const property = asRecord(body.property);
-  const authority = asRecord(body.source_authority);
-  const rules = asRecord(body.rules);
-  const booking = asRecord(body.booking);
-  if (citation?.quote_status !== "official_host_domain_verified_offer") {
+  const summary = asRecord(body.official_offer_summary);
+  const price = asRecord(summary?.price);
+  const property = asRecord(summary?.property);
+  const authority = asRecord(summary?.source_authority);
+  if (body.verified !== true || body.fresh !== true || citation?.quote_status !== "official_host_domain_verified_offer" || !summary) {
     return refuse("offer_not_verified", "The host domain did not return a verified, signed offer for this stay.", {
       blocked_reason: citation?.blocked_reason ?? null,
     });
   }
-  if (availability?.available !== true) return refuse("not_available", "The stay is not available on these dates.");
+  if (summary.available !== true || summary.bookable === false) return refuse("not_available", "The stay is not available on these dates.");
   if (authority?.payment_recipient !== "host") return refuse("offer_not_verified", "The signed offer does not name the host as payment recipient.");
   const total = price?.total;
   const currency = price?.currency;
   const propertyId = property?.id;
-  if (typeof total !== "number" || !(total > 0) || typeof currency !== "string" || typeof propertyId !== "string" || !propertyId) {
-    return refuse("offer_not_verified", "The signed offer has no total, currency or property.");
+  if (price?.exact !== true || typeof total !== "number" || !(total > 0) || typeof currency !== "string" || typeof propertyId !== "string" || !propertyId) {
+    return refuse("offer_not_verified", "The signed offer has no exact total, currency or property.");
   }
-  const offerDomain = normDomain(property?.domain ?? body.canonical_domain);
+  const offerDomain = normDomain(property?.domain ?? body.domain);
   if (offerDomain !== stay.domain) return refuse("offer_not_verified", "The signed offer is for another domain.");
   return {
     propertyId,
@@ -270,9 +269,9 @@ async function signedStay(stay: StayArgs, deps: MuseBookingDeps): Promise<Signed
     domain: offerDomain,
     total,
     currency: currency.toUpperCase(),
-    refundSchedule: rules?.refund_schedule ?? null,
-    validUntil: typeof body.valid_until === "string" ? body.valid_until : null,
-    directBookingUrl: typeof booking?.direct_booking_url === "string" ? booking.direct_booking_url : null,
+    refundSchedule: summary.refund_schedule ?? null,
+    validUntil: typeof summary.valid_until === "string" ? summary.valid_until : null,
+    directBookingUrl: typeof summary.direct_booking_url === "string" ? summary.direct_booking_url : null,
   };
 }
 
