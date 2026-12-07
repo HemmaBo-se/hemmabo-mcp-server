@@ -687,3 +687,52 @@ export async function runMuseBookingTool(
     default: return refuse("unknown_tool", "Unknown tool.");
   }
 }
+
+/** What became of the guest's confirmation e-mail request (logged; the booking is never touched). */
+export type ConfirmationEmailResult =
+  | { done: true; status: number; reason?: string }
+  | { done: false; status: number | null; error: string; attempts: number };
+
+/**
+ * Ask the node's send-agent-booking-confirmation for the guest's e-mail, and read the answer.
+ * The node claims the send in its database before the e-mail goes out, so asking again never sends
+ * twice: 200 is final (sent, already sent, or refused and noted for the host), 202 means another
+ * call is sending it now. 503, a timeout or a network error means it may be asked again; this tries
+ * `attempts` times, then leaves it to the node's hourly sweep (process-scheduled-messages).
+ * 400/401/404/409 are not retried: asking again cannot change them.
+ */
+export async function requestConfirmationEmail(
+  fetchFn: (input: string, init?: RequestInit) => Promise<Response>,
+  url: string,
+  serviceKey: string,
+  bookingId: string,
+  opts: { attempts?: number; waitsMs?: number[]; timeoutMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<ConfirmationEmailResult> {
+  const attempts = opts.attempts ?? 3;
+  const waits = opts.waitsMs ?? [400, 1200];
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let last: { status: number | null; error: string } = { status: null, error: "not asked" };
+  for (let i = 0; i < attempts; i++) {
+    if (i > 0) await sleep(waits[Math.min(i - 1, waits.length - 1)] ?? 0);
+    try {
+      const res = await fetchFn(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}`, apikey: serviceKey },
+        body: JSON.stringify({ bookingId }),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
+      });
+      let body: JsonRecord = {};
+      try { body = (await res.json()) as JsonRecord; } catch { /* an empty or non-JSON answer */ }
+      if (res.status === 200 || res.status === 202) {
+        return { done: true, status: res.status, reason: typeof body.reason === "string" ? body.reason : undefined };
+      }
+      last = { status: res.status, error: typeof body.error === "string" ? body.error : `HTTP ${res.status}` };
+      if (res.status !== 503 && res.status < 500 && res.status !== 429) {
+        return { done: false, status: res.status, error: last.error, attempts: i + 1 };
+      }
+    } catch (e) {
+      last = { status: null, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  return { done: false, status: last.status, error: last.error, attempts };
+}

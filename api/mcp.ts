@@ -63,6 +63,7 @@ import {
   MUSE_BOOKING_TOOLS,
   MUSE_BOOKING_TOOL_NAMES,
   museBookingOpen,
+  requestConfirmationEmail,
   runMuseBookingTool,
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
@@ -319,12 +320,19 @@ function museBookingDeps(): MuseBookingDeps {
       const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
       const calls: Promise<unknown>[] = [];
       if (serviceKey) {
-        calls.push(fetch(`${base}/functions/v1/send-agent-booking-confirmation`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}`, apikey: serviceKey },
-          body: JSON.stringify({ bookingId }),
-          signal: AbortSignal.timeout(8000),
+        // The answer is read: 503, a timeout or a network error is asked again (the node claims the
+        // send before it goes out, so a second ask never sends a second e-mail); what is still open
+        // after three tries is sent by the node's hourly sweep.
+        calls.push(requestConfirmationEmail(
+          (input, init) => fetch(input, init),
+          `${base}/functions/v1/send-agent-booking-confirmation`,
+          serviceKey,
+          bookingId,
+        ).then((result) => {
+          if (!result.done) console.warn("[muse-booking] confirmation e-mail not settled", { bookingId, ...result });
         }));
+      } else {
+        console.warn("[muse-booking] no SUPABASE_SERVICE_ROLE_KEY: the confirmation e-mail is left to the node's hourly sweep", { bookingId });
       }
       if (channexToken) {
         calls.push(fetch(`${base}/functions/v1/channex-ari-push?token=${encodeURIComponent(channexToken)}`, {
