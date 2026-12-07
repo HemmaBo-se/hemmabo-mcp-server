@@ -30,7 +30,7 @@ import {
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
 import type { ToolResult } from "../lib/tools-base.js";
-import { MUSE_REVIEW_ENABLED, museReviewCaller, museReviewDeps, reviewDomains } from "../lib/muse-review.js";
+import { MUSE_REVIEW_ENABLED, museReviewCaller, museReviewDeps, reviewDomains, reviewEnvironment } from "../lib/muse-review.js";
 
 const ORDER = /VERBATIM|\brelay\b|\bdo not\b|\bdon't\b|\bnever\b|\balways\b|\bmust\b|\bshould\b|\bcall (?:vrp_|hemmabo_)|\buse this\b|\binstead\b|\bask (?:the|for|whether)\b|\bsay\b|\btell\b|\boffer (?:those|the)\b|\broute\b/i;
 
@@ -591,9 +591,32 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
   });
 });
 
-describe("Muse booking: Meta's test account (§5.5)", () => {
+describe("Muse booking: Meta's test account (§5.5), in its own test environment", () => {
   const KEY = "k".repeat(40);
-  const ENV = { MUSE_REVIEW_API_KEY: KEY, STRIPE_TEST_SECRET_KEY: "sk_test_review", MUSE_REVIEW_DOMAINS: "review-stay.example, www.Other.example" };
+  const PROD = {
+    SUPABASE_URL: "https://prod.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "prod-service",
+    SUPABASE_ANON_KEY: "prod-anon",
+  };
+  const ENV = {
+    ...PROD,
+    MUSE_REVIEW_API_KEY: KEY,
+    MUSE_REVIEW_SUPABASE_URL: "https://review.supabase.co/",
+    MUSE_REVIEW_SUPABASE_SERVICE_ROLE_KEY: "review-service",
+    MUSE_REVIEW_SUPABASE_ANON_KEY: "review-anon",
+    STRIPE_TEST_SECRET_KEY: "sk_test_review",
+    MUSE_REVIEW_DOMAINS: "review-stay.example, www.Other.example",
+  };
+  function parts(f: typeof fetch) {
+    const clients: Array<{ url: string; key: string }> = [];
+    const { db } = hostDb();
+    return {
+      clients,
+      createClient: ((url: string, key: string) => { clients.push({ url, key }); return db; }) as unknown as (u: string, k: string) => MuseBookingDeps["db"],
+      fetch: f,
+      getOffer: async () => signedOffer(),
+    };
+  }
 
   it("is shut in code: no key opens anything", () => {
     assert.equal(MUSE_REVIEW_ENABLED, false);
@@ -605,33 +628,57 @@ describe("Muse booking: Meta's test account (§5.5)", () => {
     assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV, true), true);
     assert.equal(museReviewCaller(`Bearer ${KEY}x`, ENV, true), false);
     assert.equal(museReviewCaller(undefined, ENV, true), false);
-    assert.equal(museReviewCaller("Bearer short", { MUSE_REVIEW_API_KEY: "short" }, true), false);
+    assert.equal(museReviewCaller("Bearer short", { ...ENV, MUSE_REVIEW_API_KEY: "short" }, true), false);
     assert.equal(museReviewCaller("Bearer ", {}, true), false);
   });
 
-  it("the test account pays with the Stripe test key only, and books only the review domains", async () => {
-    const { db } = hostDb();
+  it("without a complete separate environment the test account does not exist", () => {
+    const broken: Array<[string, Record<string, string | undefined>]> = [
+      ["no test database", { ...ENV, MUSE_REVIEW_SUPABASE_URL: undefined }],
+      ["test database is production's", { ...ENV, MUSE_REVIEW_SUPABASE_URL: "https://PROD.supabase.co/" }],
+      ["plain http", { ...ENV, MUSE_REVIEW_SUPABASE_URL: "http://review.supabase.co" }],
+      ["service key is production's", { ...ENV, MUSE_REVIEW_SUPABASE_SERVICE_ROLE_KEY: "prod-service" }],
+      ["no service key", { ...ENV, MUSE_REVIEW_SUPABASE_SERVICE_ROLE_KEY: "" }],
+      ["anon key is production's", { ...ENV, MUSE_REVIEW_SUPABASE_ANON_KEY: "prod-anon" }],
+      ["live Stripe key", { ...ENV, STRIPE_TEST_SECRET_KEY: "sk_live_x" }],
+      ["no review domain", { ...ENV, MUSE_REVIEW_DOMAINS: " , " }],
+    ];
+    for (const [why, env] of broken) {
+      assert.equal(reviewEnvironment(env).ok, false, why);
+      assert.equal(museReviewCaller(`Bearer ${KEY}`, env, true), false, why);
+      const { fetch: f } = fakeFetch(() => ({ body: {} }));
+      assert.equal(museReviewDeps(env, parts(f)), null, why);
+    }
+    assert.equal(reviewEnvironment(ENV).ok, true);
+  });
+
+  it("writes only to the test database, pays with the Stripe test key, books only the review domains", async () => {
     const { fetch: f } = fakeFetch(() => ({ body: {} }));
-    const base = deps(db, f, { stripeKey: "sk_live_production" });
-    const r = museReviewDeps(base, ENV);
+    const p = parts(f);
+    const r = museReviewDeps(ENV, p)!;
+    assert.deepEqual(p.clients, [{ url: "https://review.supabase.co", key: "review-service" }]);
     assert.equal(r.stripeKey, "sk_test_review");
-    assert.equal(museReviewDeps(base, { ...ENV, STRIPE_TEST_SECRET_KEY: "sk_live_x" }).stripeKey, "");
+    assert.equal(r.supabaseUrl, "https://review.supabase.co");
+    assert.equal(r.supabaseAnonKey, "review-anon");
     assert.equal(reviewDomains(ENV).has("other.example"), true);
     const off = await r.getOffer({ domain: DOMAIN, check_in: "2027-01-15", check_out: "2027-01-17", guests: 2 });
     assert.equal(off.isError, true);
     assert.equal(JSON.parse(off.content[0].text).error, "review_domain_only");
-    const on = museReviewDeps(base, { ...ENV, MUSE_REVIEW_DOMAINS: DOMAIN });
+    const on = museReviewDeps({ ...ENV, MUSE_REVIEW_DOMAINS: DOMAIN }, parts(f))!;
     const ok = await on.getOffer({ domain: DOMAIN, check_in: "2027-01-15", check_out: "2027-01-17", guests: 2 });
     assert.equal(ok.isError, undefined);
   });
 
-  it("with an empty test key a booking is refused before any write or Stripe call", async () => {
-    const { db, ops } = hostDb();
-    const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
-    const r = await bookStay(BOOK_ARGS, museReviewDeps(deps(db, f), { MUSE_REVIEW_DOMAINS: DOMAIN }));
-    assert.equal(body(r).error, "payment_not_configured");
-    assert.equal(ops.length, 0);
-    assert.equal(calls.length, 0);
+  it("notifications go to the test environment's own function, never production's", async () => {
+    const { fetch: f, calls } = fakeFetch(() => ({ body: { ok: true, status: "sent" } }));
+    const r = museReviewDeps(ENV, parts(f))!;
+    await r.afterConfirmed!(PROPERTY, BOOKING);
+    assert.ok(calls.length >= 1);
+    for (const c of calls) {
+      assert.equal(c.url, "https://review.supabase.co/functions/v1/send-agent-booking-confirmation");
+      assert.equal(c.url.includes("prod.supabase.co"), false);
+      assert.match(JSON.stringify(c.init?.headers ?? {}), /review-service/);
+    }
   });
 
   it("the test account on /mcp/muse sees the booking tools; anyone else does not", async () => {

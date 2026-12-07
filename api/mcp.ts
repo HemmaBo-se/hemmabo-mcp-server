@@ -300,6 +300,22 @@ function getSupabase() {
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
 /** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only while Muse's lock is open. */
+/** The host domain's public signed offer (read over HTTPS, no database). */
+export const museOfferReader: MuseBookingDeps["getOffer"] = (stay) => executeTool("vrp_get_verified_stay_offer", {
+  domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
+}, { supabase: null as never, reader: null as never });
+
+/** Meta's test account: its own test environment only (lib/muse-review.ts). */
+export function museReviewBookingDeps(): MuseBookingDeps {
+  const deps = museReviewDeps(process.env, {
+    createClient: (url, key) => createClient(url, key),
+    fetch: (input, init) => fetch(input, init),
+    getOffer: museOfferReader,
+  });
+  if (!deps) throw new Error("The Muse test environment is not configured.");
+  return deps;
+}
+
 export function museBookingDeps(): MuseBookingDeps {
   const supabaseUrl = process.env.SUPABASE_URL;
   const channexToken = process.env.CHANNEX_PUSH_TOKEN;
@@ -307,9 +323,7 @@ export function museBookingDeps(): MuseBookingDeps {
     db: getSupabase(),
     stripeKey: process.env.STRIPE_SECRET_KEY ?? "",
     fetch: (input, init) => fetch(input, init),
-    getOffer: (stay) => executeTool("vrp_get_verified_stay_offer", {
-      domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
-    }, { supabase: null as never, reader: null as never }),
+    getOffer: museOfferReader,
     supabaseUrl,
     supabaseAnonKey: process.env.SUPABASE_ANON_KEY,
     // The guest's confirmation e-mail (the node's send-agent-booking-confirmation, the same receipt
@@ -468,7 +482,8 @@ export async function handleJsonRpc(
           result: await runMuseBookingTool(
             toolName,
             (toolArgs && typeof toolArgs === "object" ? toolArgs : {}) as Record<string, unknown>,
-            ctx.museReview === true ? () => museReviewDeps(museBookingDeps(), process.env) : museBookingDeps,
+            // Meta's test account: built from the separate test environment alone, never production's.
+            ctx.museReview === true ? museReviewBookingDeps : museBookingDeps,
             museBookingOpen() || ctx.museReview === true,
           ),
         };
