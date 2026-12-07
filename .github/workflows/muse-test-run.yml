@@ -30,5 +30,10 @@ jobs:
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
           MUSE_TEST_PROFILE: ${{ inputs.profile }}
         run: |
-          node scripts/muse-test-run.mjs | tee report.json
+          set -o pipefail
+          status=0
+          node scripts/muse-test-run.mjs > report.json || status=$?
           { echo '```json'; cat report.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # One annotation per step, readable through the check-run API.
+          node -e 'const r=JSON.parse(require("fs").readFileSync("report.json","utf8"));for(const s of r.steps){const {name,ok,...f}=s;console.log(`::${ok?"notice":"error"} title=${ok?"OK":"FAIL"} ${name}::${JSON.stringify(f)}`)}'
+          exit $status
