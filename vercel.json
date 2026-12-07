@@ -10,6 +10,7 @@
   },
   "rewrites": [
     { "source": "/mcp/chatgpt", "destination": "/api/mcp-chatgpt" },
+    { "source": "/mcp/muse", "destination": "/api/mcp-muse" },
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/health", "destination": "/api/health" },
     { "source": "/.well-known/glama.json", "destination": "/glama-connector.json" },

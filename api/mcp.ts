@@ -52,6 +52,14 @@ import {
 import { VERIFIED_STAY_OFFER_HTML, VERIFIED_STAY_OFFER_NATIVE_HTML } from "../lib/apps-widget-html.js";
 import { chatgptToolDefinition, shapeChatgptToolResult } from "../lib/chatgpt-surface.js";
 import {
+  MUSE_OFF_SURFACE_ERROR,
+  MUSE_SERVER_DESCRIPTION,
+  MUSE_SERVER_INSTRUCTIONS,
+  MUSE_TOOL_NAMES,
+  museToolDefinition,
+  shapeMuseToolResult,
+} from "../lib/muse-surface.js";
+import {
   MCP_ASSUMED_PROTOCOL_VERSION,
   MCP_PROTOCOL_VERSIONS,
   acceptsEventStream,
@@ -141,7 +149,11 @@ export const TOOLS = TOOL_SPECS.map((t) => {
 // SCOPED + ADDITIVE: the default "full" surface (/mcp) — and therefore npm /
 // MCP registry / Smithery / Glama / every other client — stays byte-for-byte
 // unchanged. Do NOT reuse this set to gate any other surface.
-export type McpSurface = "full" | "chatgpt";
+// /mcp/muse (api/mcp-muse.ts, lib/muse-surface.ts) is the Meta Muse surface:
+// the four read-only tools with factual descriptions and results without
+// agent-directed text. Additive like the ChatGPT surface; /mcp and
+// /mcp/chatgpt are unchanged.
+export type McpSurface = "full" | "chatgpt" | "muse";
 
 export const CHATGPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "hemmabo_search_properties",
@@ -320,11 +332,15 @@ export async function handleJsonRpc(
             // /mcp/chatgpt keeps the serverInfo OpenAI reviewed, byte for byte.
             ...(surface === "chatgpt" ? {} : { title: SERVER_TITLE }),
             version: SERVER_VERSION,
-            description: surface === "chatgpt" ? CHATGPT_SERVER_DESCRIPTION : SERVER_DESCRIPTION,
+            description: surface === "chatgpt"
+              ? CHATGPT_SERVER_DESCRIPTION
+              : surface === "muse" ? MUSE_SERVER_DESCRIPTION : SERVER_DESCRIPTION,
             ...(surface === "chatgpt" ? {} : { icons: SERVER_ICONS, websiteUrl: SERVER_WEBSITE_URL }),
           },
           configSchema: CONFIG_SCHEMA,
-          instructions: surface === "chatgpt" ? CHATGPT_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
+          instructions: surface === "chatgpt"
+            ? CHATGPT_SERVER_INSTRUCTIONS
+            : surface === "muse" ? MUSE_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
         },
       };
 
@@ -335,7 +351,9 @@ export async function handleJsonRpc(
       return {
         jsonrpc: "2.0", id,
         result: {
-          tools: surface === "chatgpt"
+          tools: surface === "muse"
+            ? TOOLS.filter((t) => MUSE_TOOL_NAMES.has(t.name)).map(museToolDefinition)
+            : surface === "chatgpt"
             ? TOOLS.filter((t) => CHATGPT_TOOL_NAMES.has(t.name)).map((t) =>
                 // ChatGPT renders the design-guidelines-native template
                 // variant; every other surface keeps the premium v9 template.
@@ -379,6 +397,12 @@ export async function handleJsonRpc(
           },
         };
       }
+      if (surface === "muse" && (typeof toolName !== "string" || !MUSE_TOOL_NAMES.has(toolName))) {
+        return {
+          jsonrpc: "2.0", id,
+          result: { content: [{ type: "text", text: JSON.stringify(MUSE_OFF_SURFACE_ERROR) }], isError: true },
+        };
+      }
       const start = Date.now();
       let ok = true;
       let errMsg: string | undefined;
@@ -418,6 +442,8 @@ export async function handleJsonRpc(
             });
         // ADR 0020: on /mcp/chatgpt the model reads a short summary; the
         // widget reads the full result from _meta.
+        // /mcp/muse: facts only, no agent-directed keys (lib/muse-surface.ts).
+        if (surface === "muse") return { jsonrpc: "2.0", id, result: shapeMuseToolResult(toolName, rawResult) };
         const result = surface === "chatgpt" ? shapeChatgptToolResult(toolName, rawResult) : rawResult;
         if (
           surface === "chatgpt" &&
@@ -464,7 +490,10 @@ export async function handleJsonRpc(
       return {
         jsonrpc: "2.0", id,
         result: {
-          prompts: surface === "chatgpt"
+          // /mcp/muse serves no prompts: they are instructions, not facts.
+          prompts: surface === "muse"
+            ? []
+            : surface === "chatgpt"
             ? PROMPTS.filter((p) => p.name !== "host_start")
             : PROMPTS,
         },
@@ -475,7 +504,8 @@ export async function handleJsonRpc(
         jsonrpc: "2.0",
         id,
         result: {
-          resources: [
+          // /mcp/muse renders no widget.
+          resources: surface === "muse" ? [] : [
             surface === "chatgpt"
               ? buildNativeWidgetResource(ctx.mcpEndpointUrl)
               : buildWidgetResource(ctx.mcpEndpointUrl),
@@ -485,6 +515,9 @@ export async function handleJsonRpc(
 
     case "resources/read": {
       const uri = (params as { uri?: string })?.uri ?? "";
+      if (surface === "muse") {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown resource URI: ${uri}` } };
+      }
       const result = readResource(
         uri,
         ctx.mcpEndpointUrl,
@@ -502,6 +535,9 @@ export async function handleJsonRpc(
 
     case "prompts/get": {
       const promptName = (params as { name: string })?.name;
+      if (surface === "muse") {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown prompt: ${promptName}` } };
+      }
       const promptArgs = (params as { arguments?: Record<string, string> })?.arguments ?? {};
       const result = getPromptMessages(promptName, promptArgs);
       if (!result) {
@@ -665,7 +701,8 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
   // ChatGPT surface: the only callable tools are the three anonymous read-only
   // ones; every other tool is rejected in handleJsonRpc before any execution,
   // so the Bearer gate is unnecessary here (the allowlist replaces it).
-  const requiresAuth = surface === "chatgpt" ? false : requestMessages.some(isAuthRequiredMessage);
+  // The same holds for /mcp/muse: its four tools are anonymous and read-only.
+  const requiresAuth = surface === "chatgpt" || surface === "muse" ? false : requestMessages.some(isAuthRequiredMessage);
   if (requiresAuth) {
     const authorization = Array.isArray(req.headers["authorization"])
       ? req.headers["authorization"][0]
