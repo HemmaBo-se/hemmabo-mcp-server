@@ -861,7 +861,7 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     agent: ((req.headers["user-agent"] as string | undefined) ?? "unknown").slice(0, 80),
     mcpEndpointUrl: mcpEndpointFromBaseUrl(baseUrl(req)),
     surface,
-    // Meta's test account on /mcp/muse: false while MUSE_REVIEW_ENABLED is shut, whatever is sent.
+    // Meta's test account on /mcp/muse: only its exact key, only with the full separate test environment.
     museReview: surface === "muse" && museReviewCaller(
       Array.isArray(req.headers["authorization"]) ? req.headers["authorization"][0] : req.headers["authorization"],
       process.env,

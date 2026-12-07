@@ -1,0 +1,33 @@
+# Meta's test account: the whole journey through the deployed /mcp/muse (scripts/muse-review-run.mjs).
+# Needs the repo secrets MUSE_REVIEW_API_KEY and STRIPE_TEST_SECRET_KEY. Writes only to the separate
+# test database and charges nothing real. Run by hand.
+name: Muse review run (test account)
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "The host's Stripe profile id (profile_…), when it exists"
+        required: false
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Run
+        env:
+          MUSE_REVIEW_API_KEY: ${{ secrets.MUSE_REVIEW_API_KEY }}
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          MUSE_TEST_PROFILE: ${{ inputs.profile }}
+        run: |
+          set -o pipefail
+          status=0
+          node scripts/muse-review-run.mjs > report.json || status=$?
+          { echo '```json'; cat report.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          node -e 'const r=JSON.parse(require("fs").readFileSync("report.json","utf8"));for(const s of r.steps){const {name,ok,...f}=s;console.log(`::${ok?"notice":"error"} title=${ok?"OK":"FAIL"} ${name}::${JSON.stringify(f)}`)}'
+          exit $status

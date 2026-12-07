@@ -618,10 +618,13 @@ describe("Muse booking: Meta's test account (§5.5), in its own test environment
     };
   }
 
-  it("is shut in code: no key opens anything", () => {
-    assert.equal(MUSE_REVIEW_ENABLED, false);
-    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = false;/);
-    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), false);
+  it("open for Meta's review only; real bookings stay shut", () => {
+    assert.equal(MUSE_REVIEW_ENABLED, true);
+    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = true;/);
+    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), true);
+    assert.equal(museReviewCaller(`Bearer ${KEY}`, { ...ENV, MUSE_REVIEW_SUPABASE_URL: undefined }), false);
+    assert.equal(museBookingOpen(), false);
+    assert.equal(AGENT_TRANSACTIONS_ENABLED, false);
   });
 
   it("open, only the exact key of at least 32 characters is the test account", () => {
