@@ -1,0 +1,682 @@
+/**
+ * Booking and payment inside Meta Muse, on the host's own Stripe account.
+ *
+ * Decision: hemmabo-smart-stays docs/DECISIONS/2026-12-07-muse-booking-direct-charge.md.
+ *
+ * Muse's connector guidelines (platform.muse.ai/docs §1.1, §2) count a booking
+ * as completed only when Muse itself makes the reservation and takes the
+ * payment. Muse pays with a Stripe Shared Payment Token (SPT) from Link. This
+ * module books a stay and charges that token as a DIRECT CHARGE on the host's
+ * own connected Stripe account (Stripe-Account header): the host is the seller
+ * and merchant of record, HemmaBo takes no application fee and never holds the
+ * money. Refunds run through the node's own cancel-booking, on the same account.
+ *
+ * Two locks, both code, neither an environment variable:
+ *   1. AGENT_TRANSACTIONS_ENABLED (lib/agent-transactions.ts, S22) is false:
+ *      the four tools are not listed on /mcp/muse and every call is refused.
+ *   2. MUSE_BOOKING_LIVE is false: even with (1) open, a live Stripe key is
+ *      refused before any database write or Stripe call. Only a test key
+ *      (sk_test_ / rk_test_) runs.
+ * Opening either is a CEO pull request under a new decision.
+ *
+ * Every dependency is injected so the whole flow is tested without a database
+ * or Stripe (src/muse-booking.contract.test.ts).
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { AGENT_TRANSACTIONS_ENABLED } from "./agent-transactions.js";
+import { readNodeNetworkProfile, classifySptRedemptionError } from "./stripe-network-profile.js";
+import { acquireBookingLock, releaseBookingLock } from "./booking-locks.js";
+import { checkAvailability } from "./availability.js";
+import { fingerprint } from "./idempotency.js";
+import {
+  classifyPaymentIntentOutcome,
+  readStripeBody,
+  sptApiVersion,
+  stripeErrorMessage,
+  toStripeMinorUnits,
+} from "../src/stripe.js";
+import type { ToolResult } from "./tools-base.js";
+
+/** Second lock: live Stripe keys are refused even when the agent gate is open. */
+export const MUSE_BOOKING_LIVE = false;
+
+/** The tools exist on /mcp/muse only while the agent gate is open. */
+export function museBookingOpen(): boolean {
+  return AGENT_TRANSACTIONS_ENABLED;
+}
+
+export const MUSE_BOOKING_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "hemmabo_get_payment_options",
+  "hemmabo_book_stay",
+  "hemmabo_get_booking",
+  "hemmabo_cancel_booking",
+]);
+
+/** How long a pending booking holds its nights if the payment never settles. */
+export const PENDING_HOLD_MS = 15 * 60 * 1000;
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ACCOUNT_ID = /^acct_[A-Za-z0-9]{1,64}$/;
+const REQUEST_ID = /^[A-Za-z0-9._:-]{1,100}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ── Tool definitions (factual descriptions, Muse §3.2) ───────────────────────
+
+type JsonRecord = Record<string, unknown>;
+
+const STAY_INPUT = {
+  domain: { type: "string", description: "The host's own domain, as returned by hemmabo_search_properties or vrp_verify_node." },
+  checkIn: { type: "string", format: "date", description: "Arrival date, YYYY-MM-DD." },
+  checkOut: { type: "string", format: "date", description: "Departure date, YYYY-MM-DD." },
+  guests: { type: "integer", minimum: 1, maximum: 50, description: "Number of guests." },
+};
+
+export const MUSE_BOOKING_TOOLS = [
+  {
+    name: "hemmabo_get_payment_options",
+    title: "Payment options for a stay",
+    description:
+      "Returns the seller (the host), the signed total and currency for the stay, the payment method the host accepts (Stripe Shared Payment Token) and the host's Stripe network profile id for minting that token. Reads only; nothing is booked or charged.",
+    inputSchema: { type: "object", properties: STAY_INPUT, required: ["domain", "checkIn", "checkOut", "guests"], additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: "hemmabo_book_stay",
+    title: "Book and pay for a stay",
+    description:
+      "Books the stay with the host and charges the Shared Payment Token on the host's own Stripe account for the signed total. The host is the seller and merchant of record; HemmaBo takes no fee. Returns the booking id, a guest token for later reads, and the status: confirmed, pending (payment in progress or needs authentication) or failed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...STAY_INPUT,
+        quoted_total: { type: "number", description: "The total shown to the guest, from hemmabo_get_payment_options. The booking is refused when it differs from the signed total." },
+        currency: { type: "string", pattern: "^[A-Za-z]{3}$", description: "ISO currency code of quoted_total." },
+        guest_name: { type: "string", minLength: 1, maxLength: 200, description: "The guest's full name." },
+        guest_email: { type: "string", maxLength: 320, description: "The guest's email address." },
+        guest_phone: { type: "string", maxLength: 40, description: "The guest's phone number (optional)." },
+        payment_token: { type: "string", description: "Stripe Shared Payment Token (spt_…) minted for the host's network profile id." },
+        request_id: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,100}$", description: "Unique id of this booking attempt. A repeated call with the same id and token does not charge twice." },
+      },
+      required: ["domain", "checkIn", "checkOut", "guests", "quoted_total", "currency", "guest_name", "guest_email", "payment_token", "request_id"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: "hemmabo_get_booking",
+    title: "Booking status",
+    description: "Returns the status, dates, total and cancellation terms of a booking made with hemmabo_book_stay.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        booking_id: { type: "string", description: "Booking id from hemmabo_book_stay." },
+        guest_token: { type: "string", description: "Guest token from hemmabo_book_stay." },
+      },
+      required: ["booking_id", "guest_token"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "hemmabo_cancel_booking",
+    title: "Cancel a booking",
+    description:
+      "Without approved_refund_amount: returns the refund a cancellation gives now under the booking's terms, and changes nothing. With approved_refund_amount equal to that refund: cancels the booking and refunds that amount on the host's Stripe account.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        booking_id: { type: "string", description: "Booking id from hemmabo_book_stay." },
+        guest_token: { type: "string", description: "Guest token from hemmabo_book_stay." },
+        approved_refund_amount: { type: "number", description: "The refund amount the guest approved, as returned without this field." },
+        reason: { type: "string", maxLength: 500, description: "The guest's reason (optional)." },
+      },
+      required: ["booking_id", "guest_token"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  },
+] as const;
+
+// ── Dependencies ─────────────────────────────────────────────────────────────
+
+export interface MuseBookingDeps {
+  /** Service-role client: bookings and host_direct_charge_accounts are server-only. */
+  db: SupabaseClient;
+  stripeKey: string;
+  /** Stripe and the node's edge functions. */
+  fetch: typeof fetch;
+  /** The raw vrp_get_verified_stay_offer result for the stay. */
+  getOffer: (args: { domain: string; check_in: string; check_out: string; guests: number }) => Promise<ToolResult>;
+  now?: () => Date;
+  /** Base URL of the node's Supabase project, for cancel-booking. */
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  /** After a confirmation: tell the channel manager (Channex). Never throws. */
+  afterConfirmed?: (propertyId: string, bookingId: string) => void;
+  acquireLock?: typeof acquireBookingLock;
+  releaseLock?: typeof releaseBookingLock;
+  availability?: typeof checkAvailability;
+  networkProfile?: typeof readNodeNetworkProfile;
+}
+
+// ── Results ──────────────────────────────────────────────────────────────────
+
+function result(body: JsonRecord, isError = false): ToolResult {
+  const r: ToolResult = { content: [{ type: "text", text: JSON.stringify(body, null, 2) }], structuredContent: body };
+  if (isError) r.isError = true;
+  return r;
+}
+
+function refuse(code: string, message: string, extra: JsonRecord = {}): ToolResult {
+  return result({ error: code, message, ...extra }, true);
+}
+
+export const MUSE_BOOKING_CLOSED = Object.freeze({
+  error: "agent_transactions_closed",
+  message: "Booking and payment through this connector are not enabled. The stay is booked on the host's own website.",
+});
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function keyMode(key: string): "test" | "live" | null {
+  if (/^(sk|rk)_test_/.test(key)) return "test";
+  if (/^(sk|rk)_live_/.test(key)) return "live";
+  return null;
+}
+
+function normDomain(d: unknown): string {
+  return typeof d === "string" ? d.trim().toLowerCase().replace(/^www\./, "").replace(/\.$/, "") : "";
+}
+
+function asRecord(v: unknown): JsonRecord | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as JsonRecord) : null;
+}
+
+function offerBody(r: ToolResult): JsonRecord | null {
+  if (r.structuredContent) return r.structuredContent;
+  const text = r.content.find((c) => c.type === "text")?.text;
+  if (!text) return null;
+  try {
+    return asRecord(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+interface StayArgs { domain: string; check_in: string; check_out: string; guests: number }
+
+function readStayArgs(args: JsonRecord): StayArgs | ToolResult {
+  const domain = normDomain(args.domain);
+  const check_in = args.checkIn;
+  const check_out = args.checkOut;
+  const guests = args.guests;
+  if (!domain) return refuse("invalid_arguments", "domain is required.");
+  if (typeof check_in !== "string" || typeof check_out !== "string" || !ISO_DATE.test(check_in) || !ISO_DATE.test(check_out) || check_in >= check_out) {
+    return refuse("invalid_arguments", "checkIn and checkOut are YYYY-MM-DD, checkIn before checkOut.");
+  }
+  if (typeof guests !== "number" || !Number.isInteger(guests) || guests < 1 || guests > 50) {
+    return refuse("invalid_arguments", "guests is a whole number from 1 to 50.");
+  }
+  return { domain, check_in, check_out, guests };
+}
+
+/** The signed offer as facts this module needs, or a refusal. */
+interface SignedStay {
+  propertyId: string;
+  propertyName: string;
+  domain: string;
+  total: number;
+  currency: string;
+  refundSchedule: unknown;
+  validUntil: string | null;
+  directBookingUrl: string | null;
+}
+
+async function signedStay(stay: StayArgs, deps: MuseBookingDeps): Promise<SignedStay | ToolResult> {
+  let raw: ToolResult;
+  try {
+    raw = await deps.getOffer(stay);
+  } catch {
+    return refuse("offer_unavailable", "The host's signed offer could not be read.");
+  }
+  const body = offerBody(raw);
+  if (raw.isError || !body) return refuse("offer_unavailable", "The host's signed offer could not be read.");
+  const citation = asRecord(body.agent_citation);
+  const availability = asRecord(body.availability);
+  const price = asRecord(body.price);
+  const property = asRecord(body.property);
+  const authority = asRecord(body.source_authority);
+  const rules = asRecord(body.rules);
+  const booking = asRecord(body.booking);
+  if (citation?.quote_status !== "official_host_domain_verified_offer") {
+    return refuse("offer_not_verified", "The host domain did not return a verified, signed offer for this stay.", {
+      blocked_reason: citation?.blocked_reason ?? null,
+    });
+  }
+  if (availability?.available !== true) return refuse("not_available", "The stay is not available on these dates.");
+  if (authority?.payment_recipient !== "host") return refuse("offer_not_verified", "The signed offer does not name the host as payment recipient.");
+  const total = price?.total;
+  const currency = price?.currency;
+  const propertyId = property?.id;
+  if (typeof total !== "number" || !(total > 0) || typeof currency !== "string" || typeof propertyId !== "string" || !propertyId) {
+    return refuse("offer_not_verified", "The signed offer has no total, currency or property.");
+  }
+  const offerDomain = normDomain(property?.domain ?? body.canonical_domain);
+  if (offerDomain !== stay.domain) return refuse("offer_not_verified", "The signed offer is for another domain.");
+  return {
+    propertyId,
+    propertyName: typeof property?.name === "string" ? property.name : "",
+    domain: offerDomain,
+    total,
+    currency: currency.toUpperCase(),
+    refundSchedule: rules?.refund_schedule ?? null,
+    validUntil: typeof body.valid_until === "string" ? body.valid_until : null,
+    directBookingUrl: typeof booking?.direct_booking_url === "string" ? booking.direct_booking_url : null,
+  };
+}
+
+/** The host's own Stripe account, ready to take payments in this key's mode. */
+async function hostAccount(
+  deps: MuseBookingDeps,
+  propertyId: string,
+  mode: "test" | "live",
+): Promise<{ accountId: string } | ToolResult> {
+  const { data, error } = await deps.db
+    .from("host_direct_charge_accounts")
+    .select("stripe_account_id, livemode, charges_ready_at")
+    .eq("property_id", propertyId)
+    .maybeSingle();
+  if (error) return refuse("host_payment_account_unreadable", "The host's payment account could not be read. Nothing was charged.");
+  const row = asRecord(data);
+  const accountId = row?.stripe_account_id;
+  if (!row || typeof accountId !== "string" || !ACCOUNT_ID.test(accountId)) {
+    return refuse("host_payment_account_missing", "The host has not connected an own Stripe account. The stay is booked on the host's website.");
+  }
+  if (row.livemode !== (mode === "live")) {
+    return refuse("host_payment_account_mode", "The host's Stripe account is in another mode than this server.");
+  }
+  if (!row.charges_ready_at) {
+    return refuse("host_payment_account_not_ready", "The host's Stripe account cannot take payments yet.");
+  }
+  return { accountId };
+}
+
+function modeOrRefuse(stripeKey: string): "test" | "live" | ToolResult {
+  const mode = keyMode(stripeKey);
+  if (!mode) return refuse("payment_not_configured", "No Stripe key is configured.");
+  if (mode === "live" && !MUSE_BOOKING_LIVE) {
+    return refuse("live_mode_not_enabled", "Booking and payment through this connector run in Stripe test mode only.");
+  }
+  return mode;
+}
+
+// ── Confirmation of a paid booking ───────────────────────────────────────────
+
+/**
+ * Confirms a pending booking whose PaymentIntent on the host's account succeeded, then writes the
+ * original payment once (migration 20261207090000, source agent_checkout): cancel-booking refunds on
+ * that account. A missing payment record is logged; the confirmation stands, and cancel-booking
+ * refuses to refund on a guess until it is written.
+ */
+async function confirmPaid(deps: MuseBookingDeps, bookingId: string, piId: string, accountId: string): Promise<boolean> {
+  const now = deps.now ?? (() => new Date());
+  const { data: confirmed, error: confErr } = await deps.db
+    .from("bookings")
+    .update({ status: "confirmed", stripe_payment_intent_id: piId, expires_at: null })
+    .eq("id", bookingId)
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
+  if (confErr || !confirmed) return false;
+  const { error: originErr } = await deps.db
+    .from("bookings")
+    .update({
+      payment_route: "direct_charge",
+      payment_account_id: accountId,
+      payment_origin_intent_id: piId,
+      payment_origin_source: "agent_checkout",
+      payment_origin_recorded_at: now().toISOString(),
+    })
+    .eq("id", bookingId)
+    .is("payment_route", null);
+  if (originErr) console.error(JSON.stringify({ event: "muse_payment_origin_not_recorded", bookingId }));
+  return true;
+}
+
+// ── hemmabo_get_payment_options ──────────────────────────────────────────────
+
+export async function getPaymentOptions(args: JsonRecord, deps: MuseBookingDeps): Promise<ToolResult> {
+  const stay = readStayArgs(args);
+  if ("content" in stay) return stay;
+  const mode = modeOrRefuse(deps.stripeKey);
+  if (typeof mode !== "string") return mode;
+  const offer = await signedStay(stay, deps);
+  if ("content" in offer) return offer;
+  const account = await hostAccount(deps, offer.propertyId, mode);
+  if ("content" in account) return account;
+  const profile = await (deps.networkProfile ?? readNodeNetworkProfile)(deps.db, offer.propertyId);
+  if (!profile) {
+    return refuse("network_profile_missing", "The host has no Stripe network profile id, so a Shared Payment Token cannot be minted for this host.");
+  }
+  return result({
+    seller: { name: offer.propertyName, domain: offer.domain, role: "seller_and_merchant_of_record" },
+    stay: { check_in: stay.check_in, check_out: stay.check_out, guests: stay.guests },
+    total: offer.total,
+    currency: offer.currency,
+    total_is_all_inclusive: true,
+    platform_fee: 0,
+    signed_offer_valid_until: offer.validUntil,
+    cancellation: { refund_schedule: offer.refundSchedule },
+    payment_methods: [
+      {
+        type: "stripe_shared_payment_token",
+        network_business_profile: profile,
+        amount_minor: toStripeMinorUnits(offer.total),
+        currency: offer.currency.toLowerCase(),
+      },
+    ],
+    stripe_mode: mode,
+  });
+}
+
+// ── hemmabo_book_stay ────────────────────────────────────────────────────────
+
+export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise<ToolResult> {
+  const stay = readStayArgs(args);
+  if ("content" in stay) return stay;
+  const quoted = args.quoted_total;
+  const currencyIn = typeof args.currency === "string" ? args.currency.toUpperCase() : "";
+  const guestName = typeof args.guest_name === "string" ? args.guest_name.trim() : "";
+  const guestEmail = typeof args.guest_email === "string" ? args.guest_email.trim() : "";
+  const guestPhone = typeof args.guest_phone === "string" && args.guest_phone.trim() ? args.guest_phone.trim() : null;
+  const token = typeof args.payment_token === "string" ? args.payment_token.trim() : "";
+  const requestId = typeof args.request_id === "string" ? args.request_id : "";
+  if (typeof quoted !== "number" || !/^[A-Z]{3}$/.test(currencyIn)) {
+    return refuse("invalid_arguments", "quoted_total is a number and currency an ISO code.");
+  }
+  if (!guestName || guestName.length > 200 || !EMAIL.test(guestEmail) || guestEmail.length > 320) {
+    return refuse("invalid_arguments", "guest_name and a valid guest_email are required.");
+  }
+  if (!token.startsWith("spt_")) return refuse("invalid_arguments", "payment_token is a Stripe Shared Payment Token (spt_…).");
+  if (!REQUEST_ID.test(requestId)) return refuse("invalid_arguments", "request_id is 1–100 characters of A–Z, a–z, 0–9, . _ : -.");
+
+  const mode = modeOrRefuse(deps.stripeKey);
+  if (typeof mode !== "string") return mode;
+
+  // The signed offer decides the price: the guest pays exactly what the host's domain signed.
+  const offer = await signedStay(stay, deps);
+  if ("content" in offer) return offer;
+  if (offer.currency !== currencyIn || toStripeMinorUnits(offer.total) !== toStripeMinorUnits(quoted)) {
+    return refuse("price_changed", "The quoted total is not the host's signed total. Nothing was booked or charged.", {
+      signed_total: offer.total,
+      currency: offer.currency,
+    });
+  }
+
+  const { data: prop, error: propErr } = await deps.db
+    .from("properties")
+    .select("id, name, domain, host_id")
+    .eq("id", offer.propertyId)
+    .maybeSingle();
+  const property = asRecord(prop);
+  if (propErr || !property) return refuse("property_unreadable", "The host's property could not be read. Nothing was charged.");
+  if (normDomain(property.domain) !== stay.domain) return refuse("offer_not_verified", "The property does not belong to this domain.");
+
+  const account = await hostAccount(deps, offer.propertyId, mode);
+  if ("content" in account) return account;
+  const profile = await (deps.networkProfile ?? readNodeNetworkProfile)(deps.db, offer.propertyId);
+  if (!profile) return refuse("network_profile_missing", "The host has no Stripe network profile id. Nothing was charged.");
+
+  const acquire = deps.acquireLock ?? acquireBookingLock;
+  const release = deps.releaseLock ?? releaseBookingLock;
+  const available = deps.availability ?? checkAvailability;
+  const now = deps.now ?? (() => new Date());
+
+  const lock = await acquire(deps.db, offer.propertyId, stay.check_in, stay.check_out);
+  if ("lockError" in lock) {
+    return lock.lockError === "conflict"
+      ? refuse("dates_locked", "Another booking for these dates is in progress. Nothing was charged.")
+      : refuse("lock_failed", "The dates could not be held. Nothing was charged.");
+  }
+
+  let bookingId: string | null = null;
+  try {
+    const avail = await available(deps.db, offer.propertyId, stay.check_in, stay.check_out, undefined, lock.lockId);
+    if (!avail.available) return refuse("not_available", "The stay is no longer available. Nothing was charged.");
+
+    // Pending first, holding the nights for PENDING_HOLD_MS; confirmation_lock_id lets the
+    // database's paid-confirmation guard accept this lock at confirmation.
+    const { data: inserted, error: insErr } = await deps.db
+      .from("bookings")
+      .insert({
+        property_id: offer.propertyId,
+        host_id: property.host_id,
+        check_in_date: stay.check_in,
+        check_out_date: stay.check_out,
+        guests_count: stay.guests,
+        guest_name: guestName,
+        guest_email: guestEmail,
+        guest_phone: guestPhone,
+        total_price: offer.total,
+        currency: offer.currency,
+        status: "pending",
+        expires_at: new Date(now().getTime() + PENDING_HOLD_MS).toISOString(),
+        property_name_at_booking: property.name ?? offer.propertyName,
+        refund_schedule_at_booking: offer.refundSchedule,
+        confirmation_lock_id: lock.lockId,
+      })
+      .select("id, guest_token")
+      .single();
+    const booking = asRecord(inserted);
+    if (insErr || !booking || typeof booking.id !== "string") {
+      return refuse("booking_not_created", "The booking could not be created. Nothing was charged.");
+    }
+    bookingId = booking.id;
+    const guestToken = booking.guest_token;
+
+    // Direct charge on the host's account: Stripe-Account header, no application fee, no transfer.
+    const amountMinor = toStripeMinorUnits(offer.total);
+    const currency = offer.currency.toLowerCase();
+    const piBody = new URLSearchParams();
+    piBody.append("amount", String(amountMinor));
+    piBody.append("currency", currency);
+    piBody.append("confirm", "true");
+    piBody.append("payment_method_data[shared_payment_granted_token]", token);
+    piBody.append("metadata[booking_id]", bookingId);
+    piBody.append("metadata[property_id]", offer.propertyId);
+    piBody.append("metadata[payment_route]", "direct_charge");
+    piBody.append("metadata[agent_checkout]", "muse");
+    const piResp = await deps.fetch("https://api.stripe.com/v1/payment_intents", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${deps.stripeKey}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Stripe-Account": account.accountId,
+        "Stripe-Version": sptApiVersion(),
+        "Idempotency-Key": `muse_book_${requestId}_${amountMinor}_${currency}_${fingerprint(token).slice(0, 24)}`,
+      },
+      body: piBody.toString(),
+    });
+    const { body: piJson, raw: piRaw, parsed: piParsed } = await readStripeBody(piResp);
+
+    if (!piResp.ok) {
+      await deps.db.from("bookings").update({ status: "cancelled" }).eq("id", bookingId).eq("status", "pending");
+      const binding = classifySptRedemptionError(piJson) === "binding_mismatch";
+      return refuse(binding ? "payment_token_wrong_seller" : "payment_failed",
+        binding
+          ? "The payment token was minted for another Stripe profile than the host's. Nothing was charged and the booking was not made."
+          : "Stripe did not take the payment. The booking was not made.",
+        { stripe_error: stripeErrorMessage(piJson, piRaw, piResp, piParsed), ...(binding ? { network_business_profile: profile } : {}) });
+    }
+
+    const pi = asRecord(piJson) ?? {};
+    const piId = typeof pi.id === "string" ? pi.id : null;
+    const outcome = classifyPaymentIntentOutcome(pi.status);
+    if (piId) {
+      const { error: piErr } = await deps.db.from("bookings").update({ stripe_payment_intent_id: piId }).eq("id", bookingId);
+      if (piErr) console.error(JSON.stringify({ event: "muse_pi_id_not_saved", bookingId }));
+    }
+
+    if (outcome === "in_flight" || pi.status === "requires_action") {
+      return result({
+        booking_id: bookingId,
+        guest_token: guestToken,
+        status: "pending",
+        payment_status: pi.status,
+        next_action: pi.status === "requires_action" ? (pi.next_action ?? null) : null,
+        seller: { name: property.name ?? offer.propertyName, domain: offer.domain },
+      });
+    }
+    if (outcome !== "succeeded" || !piId) {
+      await deps.db.from("bookings").update({ status: "cancelled" }).eq("id", bookingId).eq("status", "pending");
+      return refuse("payment_failed", "Stripe did not take the payment. The booking was not made.", { payment_status: pi.status ?? null });
+    }
+
+    // Paid: confirm (the database re-checks availability under the lock in the same write).
+    const confirmed = await confirmPaid(deps, bookingId, piId, account.accountId);
+    if (!confirmed) {
+      console.error(JSON.stringify({ event: "muse_paid_not_confirmed", bookingId, piId }));
+      return refuse("paid_not_confirmed",
+        "The payment went through but the booking could not be confirmed. The payment stays on the host's Stripe account under payment_intent_id for the host to refund.",
+        { booking_id: bookingId, guest_token: guestToken, payment_intent_id: piId });
+    }
+
+    deps.afterConfirmed?.(offer.propertyId, bookingId);
+
+    return result({
+      booking_id: bookingId,
+      guest_token: guestToken,
+      status: "confirmed",
+      stay: { check_in: stay.check_in, check_out: stay.check_out, guests: stay.guests },
+      total: offer.total,
+      currency: offer.currency,
+      seller: { name: property.name ?? offer.propertyName, domain: offer.domain, role: "seller_and_merchant_of_record" },
+      payment: { paid_to: "host_stripe_account", payment_intent_id: piId, platform_fee: 0 },
+      cancellation: { refund_schedule: offer.refundSchedule },
+    });
+  } finally {
+    await release(deps.db, lock.lockId);
+  }
+}
+
+// ── hemmabo_get_booking ──────────────────────────────────────────────────────
+
+async function bookingFor(args: JsonRecord, deps: MuseBookingDeps): Promise<JsonRecord | ToolResult> {
+  const bookingId = typeof args.booking_id === "string" ? args.booking_id : "";
+  const guestToken = typeof args.guest_token === "string" ? args.guest_token : "";
+  if (!UUID.test(bookingId) || !guestToken) return refuse("invalid_arguments", "booking_id and guest_token are required.");
+  const { data, error } = await deps.db
+    .from("bookings")
+    .select("id, property_id, status, check_in_date, check_out_date, guests_count, total_price, currency, property_name_at_booking, refund_schedule_at_booking, stripe_payment_intent_id, payment_route, properties(domain)")
+    .eq("id", bookingId)
+    .eq("guest_token", guestToken)
+    .maybeSingle();
+  if (error) return refuse("booking_unreadable", "The booking could not be read.");
+  const row = asRecord(data);
+  if (!row) return refuse("booking_not_found", "No booking matches this id and guest token.");
+  return row;
+}
+
+/**
+ * A pending booking with a PaymentIntent (in progress or authenticated later): read the intent on
+ * the host's account and confirm the booking when Stripe says it succeeded. Answers the status.
+ */
+async function reconcilePending(row: JsonRecord, deps: MuseBookingDeps): Promise<unknown> {
+  const piId = row.stripe_payment_intent_id;
+  if (row.status !== "pending" || typeof piId !== "string" || !piId.startsWith("pi_")) return row.status;
+  const mode = keyMode(deps.stripeKey);
+  if (!mode || (mode === "live" && !MUSE_BOOKING_LIVE)) return row.status;
+  const account = await hostAccount(deps, String(row.property_id), mode);
+  if ("content" in account) return row.status;
+  let pi: JsonRecord | null = null;
+  try {
+    const resp = await deps.fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(piId)}`, {
+      headers: { Authorization: `Bearer ${deps.stripeKey}`, "Stripe-Account": account.accountId },
+    });
+    if (resp.ok) pi = asRecord(await resp.json());
+  } catch {
+    pi = null;
+  }
+  if (!pi || classifyPaymentIntentOutcome(pi.status) !== "succeeded") return row.status;
+  const done = await confirmPaid(deps, String(row.id), piId, account.accountId);
+  if (!done) return row.status;
+  deps.afterConfirmed?.(String(row.property_id), String(row.id));
+  return "confirmed";
+}
+
+export async function getBooking(args: JsonRecord, deps: MuseBookingDeps): Promise<ToolResult> {
+  const row = await bookingFor(args, deps);
+  if ("content" in row) return row as ToolResult;
+  const status = await reconcilePending(row, deps);
+  return result({
+    booking_id: row.id,
+    status,
+    stay: { check_in: row.check_in_date, check_out: row.check_out_date, guests: row.guests_count },
+    total: row.total_price,
+    currency: row.currency,
+    seller: { name: row.property_name_at_booking, domain: asRecord(row.properties)?.domain ?? null },
+    cancellation: { refund_schedule: row.refund_schedule_at_booking ?? null },
+  });
+}
+
+// ── hemmabo_cancel_booking (the node's own cancel-booking) ───────────────────
+
+export async function cancelBooking(args: JsonRecord, deps: MuseBookingDeps): Promise<ToolResult> {
+  const row = await bookingFor(args, deps);
+  if ("content" in row) return row as ToolResult;
+  if (!deps.supabaseUrl || !deps.supabaseAnonKey) return refuse("cancel_not_configured", "Cancellation is not configured on this server.");
+  const bookingId = row.id as string;
+  const guestToken = args.guest_token as string;
+  const approved = args.approved_refund_amount;
+  const reason = typeof args.reason === "string" ? args.reason.slice(0, 500) : undefined;
+  const body = typeof approved === "number"
+    ? { bookingId, guestToken, approvedRefundAmount: approved, ...(reason ? { reason } : {}) }
+    : { quote: { bookingId, guestToken } };
+  let resp: Response;
+  try {
+    resp = await deps.fetch(`${deps.supabaseUrl.replace(/\/+$/, "")}/functions/v1/cancel-booking`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${deps.supabaseAnonKey}`,
+        apikey: deps.supabaseAnonKey,
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return refuse("cancel_unreachable", "The host's cancellation service could not be reached. Nothing was changed.");
+  }
+  let json: JsonRecord | null = null;
+  try {
+    json = asRecord(await resp.json());
+  } catch {
+    json = null;
+  }
+  if (!resp.ok || !json || json.success === false) {
+    return refuse(typeof json?.code === "string" ? json.code : "cancel_refused",
+      typeof json?.error === "string" ? json.error : "The cancellation was refused. Nothing was changed.");
+  }
+  // cancel-booking's answer passes through as facts; its wording is the node's own.
+  return result({ booking_id: bookingId, quote_only: typeof approved !== "number", ...json });
+}
+
+// ── Entry for api/mcp.ts ─────────────────────────────────────────────────────
+
+/** Runs one booking tool. Closed gate: refused before any dependency is built. */
+export async function runMuseBookingTool(
+  name: string,
+  args: JsonRecord,
+  makeDeps: () => MuseBookingDeps,
+  open: boolean = museBookingOpen(),
+): Promise<ToolResult> {
+  if (!open) return result({ ...MUSE_BOOKING_CLOSED }, true);
+  const deps = makeDeps();
+  switch (name) {
+    case "hemmabo_get_payment_options": return getPaymentOptions(args, deps);
+    case "hemmabo_book_stay": return bookStay(args, deps);
+    case "hemmabo_get_booking": return getBooking(args, deps);
+    case "hemmabo_cancel_booking": return cancelBooking(args, deps);
+    default: return refuse("unknown_tool", "Unknown tool.");
+  }
+}
