@@ -59,6 +59,9 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ACCOUNT_ID = /^acct_[A-Za-z0-9]{1,64}$/;
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,100}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** The twelve languages of the guest's confirmation e-mail (hemmabo-smart-stays _shared/guest-confirmation-email.ts). */
+export const GUEST_LANGUAGES = ["sv", "en", "de", "fr", "es", "nl", "it", "da", "no", "fi", "pl", "ar"] as const;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ── Tool definitions (factual descriptions, Muse §3.2) ───────────────────────
@@ -95,6 +98,7 @@ export const MUSE_BOOKING_TOOLS = [
         guest_name: { type: "string", minLength: 1, maxLength: 200, description: "The guest's full name." },
         guest_email: { type: "string", maxLength: 320, description: "The guest's email address." },
         guest_phone: { type: "string", maxLength: 40, description: "The guest's phone number (optional)." },
+        guest_language: { type: "string", enum: [...GUEST_LANGUAGES], description: "Language of the guest's confirmation e-mail (optional, default en)." },
         payment_token: { type: "string", description: "Stripe Shared Payment Token (spt_…) minted for the host's network profile id." },
         request_id: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,100}$", description: "Unique id of this booking attempt. A repeated call with the same id and token does not charge twice." },
       },
@@ -152,8 +156,8 @@ export interface MuseBookingDeps {
   /** Base URL of the node's Supabase project, for cancel-booking. */
   supabaseUrl?: string;
   supabaseAnonKey?: string;
-  /** After a confirmation: tell the channel manager (Channex). Never throws. */
-  afterConfirmed?: (propertyId: string, bookingId: string) => void;
+  /** After a confirmation: the guest's confirmation e-mail and the channel manager (Channex). Never throws. */
+  afterConfirmed?: (propertyId: string, bookingId: string) => Promise<void> | void;
   acquireLock?: typeof acquireBookingLock;
   releaseLock?: typeof releaseBookingLock;
   availability?: typeof checkAvailability;
@@ -388,6 +392,9 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
   const currencyIn = typeof args.currency === "string" ? args.currency.toUpperCase() : "";
   const guestName = typeof args.guest_name === "string" ? args.guest_name.trim() : "";
   const guestEmail = typeof args.guest_email === "string" ? args.guest_email.trim() : "";
+  const guestLanguage = typeof args.guest_language === "string" && (GUEST_LANGUAGES as readonly string[]).includes(args.guest_language)
+    ? args.guest_language
+    : "en";
   const guestPhone = typeof args.guest_phone === "string" && args.guest_phone.trim() ? args.guest_phone.trim() : null;
   const token = typeof args.payment_token === "string" ? args.payment_token.trim() : "";
   const requestId = typeof args.request_id === "string" ? args.request_id : "";
@@ -457,6 +464,7 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
         guest_name: guestName,
         guest_email: guestEmail,
         guest_phone: guestPhone,
+        guest_language: guestLanguage,
         total_price: offer.total,
         currency: offer.currency,
         status: "pending",
@@ -541,7 +549,7 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
         { booking_id: bookingId, guest_token: guestToken, payment_intent_id: piId });
     }
 
-    deps.afterConfirmed?.(offer.propertyId, bookingId);
+    await deps.afterConfirmed?.(offer.propertyId, bookingId);
 
     return result({
       booking_id: bookingId,
@@ -600,7 +608,7 @@ async function reconcilePending(row: JsonRecord, deps: MuseBookingDeps): Promise
   if (!pi || classifyPaymentIntentOutcome(pi.status) !== "succeeded") return row.status;
   const done = await confirmPaid(deps, String(row.id), piId, account.accountId);
   if (!done) return row.status;
-  deps.afterConfirmed?.(String(row.property_id), String(row.id));
+  await deps.afterConfirmed?.(String(row.property_id), String(row.id));
   return "confirmed";
 }
 

@@ -7,6 +7,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { handleJsonRpc, type McpSurface } from "../api/mcp.js";
 import { AGENT_TRANSACTIONS_ENABLED } from "../lib/agent-transactions.js";
 import {
@@ -290,6 +292,22 @@ describe("Muse booking: book and pay", () => {
     );
     assert.deepEqual(d.released, [LOCK]);
     assert.deepEqual(d.pinged, [PROPERTY]);
+  });
+
+  it("stores the guest's language for the confirmation e-mail: one of the twelve, else English", async () => {
+    for (const [given, stored] of [["de", "de"], ["xx", "en"], [undefined, "en"]] as const) {
+      const { db, ops } = hostDb();
+      const { fetch: f } = fakeFetch(() => ({ body: { id: "pi_test_1", status: "succeeded" } }));
+      await bookStay({ ...BOOK_ARGS, ...(given ? { guest_language: given } : {}) }, deps(db, f));
+      assert.equal(ops.find((o) => o.kind === "insert")?.payload?.guest_language, stored);
+    }
+  });
+
+  it("after a confirmation the server asks the node for the guest's receipt e-mail, with the service key", () => {
+    const src = readFileSync(join(process.cwd(), "api", "mcp.ts"), "utf8");
+    assert.match(src, /functions\/v1\/send-agent-booking-confirmation/);
+    assert.match(src, /Authorization: `Bearer \$\{serviceKey\}`/);
+    assert.match(src, /await Promise\.allSettled\(calls\)/);
   });
 
   it("refuses a quoted total that is not the signed total, before any write", async () => {
