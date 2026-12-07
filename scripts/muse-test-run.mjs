@@ -7,17 +7,19 @@
 // https://www.hemmabo.com/mcp. The database is an in-memory stand-in: no booking row, e-mail, push or
 // channel-manager call is made in production. No real charge can happen: the key must be sk_test_/rk_test_.
 //
-// Env: STRIPE_TEST_SECRET_KEY (required), MUSE_TEST_ACCOUNT (default the villa's acct_1UjkmIB1iPyQHmbF),
-// MUSE_TEST_DOMAIN (default villaakerlyckan.se), MUSE_TEST_PROFILE (the host's Stripe profile id, if any).
-// Prints one JSON report; never prints the key.
+// Env: STRIPE_TEST_SECRET_KEY (required), MUSE_TEST_PROFILE (the host's Stripe profile id, if any).
+// Prints one JSON report built only from Stripe's and the booking code's answers; nothing read from
+// the environment is printed.
 import { bookStay, getPaymentOptions, refundUnconfirmedPayment, settleLatePayment, MUSE_BOOKING_SOURCE } from "../dist/lib/muse-booking.js";
 import { sptApiVersion } from "../dist/src/stripe.js";
 
 const KEY = process.env.STRIPE_TEST_SECRET_KEY ?? "";
-const ACCOUNT = process.env.MUSE_TEST_ACCOUNT || "acct_1UjkmIB1iPyQHmbF";
-const DOMAIN = process.env.MUSE_TEST_DOMAIN || "villaakerlyckan.se";
+// The pilot: Villa Åkerlyckan's own Stripe account and domain. Fixed here, never read from the
+// environment, so the report below carries nothing that came from it.
+const ACCOUNT = "acct_1UjkmIB1iPyQHmbF";
+const DOMAIN = "villaakerlyckan.se";
 const PROFILE = process.env.MUSE_TEST_PROFILE || null;
-const report = { started_at: new Date().toISOString(), mode: "test", account: ACCOUNT, domain: DOMAIN, steps: [] };
+const report = { started_at: new Date().toISOString(), mode: "test", account: "acct_1UjkmIB1iPyQHmbF", domain: "villaakerlyckan.se", steps: [] };
 const step = (name, ok, facts = {}) => { report.steps.push({ name, ok, ...facts }); if (!ok) finish(1); };
 function finish(code) {
   report.finished_at = new Date().toISOString();
@@ -28,7 +30,7 @@ function finish(code) {
 if (!/^(sk|rk)_test_/.test(KEY)) { report.steps.push({ name: "test key", ok: false, error: "STRIPE_TEST_SECRET_KEY is not a test key" }); finish(1); }
 
 // Dates far ahead, so the real offer is for nights nobody books: 2027-11-10–12, 2 guests.
-const STAY = { domain: DOMAIN, checkIn: process.env.MUSE_TEST_CHECKIN || "2027-11-10", checkOut: process.env.MUSE_TEST_CHECKOUT || "2027-11-12", guests: 2 };
+const STAY = { domain: DOMAIN, checkIn: "2027-11-10", checkOut: "2027-11-12", guests: 2 };
 
 async function stripe(method, path, form, account = ACCOUNT, version) {
   const headers = { Authorization: `Bearer ${KEY}`, "Stripe-Account": account };
