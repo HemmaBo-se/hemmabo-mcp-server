@@ -63,6 +63,7 @@ import {
   MUSE_BOOKING_TOOLS,
   MUSE_BOOKING_TOOL_NAMES,
   museBookingOpen,
+  requestConfirmationEmail,
   runMuseBookingTool,
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
@@ -310,14 +311,40 @@ function museBookingDeps(): MuseBookingDeps {
     }, { supabase: null as never, reader: null as never }),
     supabaseUrl,
     supabaseAnonKey: process.env.SUPABASE_ANON_KEY,
-    // The node's channex-ari-push, as its own booking paths ping it; the nightly sweep is the floor.
-    afterConfirmed: (propertyId) => {
-      if (!supabaseUrl || !channexToken) return;
-      fetch(`${supabaseUrl.replace(/\/+$/, "")}/functions/v1/channex-ari-push?token=${encodeURIComponent(channexToken)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "push", property_id: propertyId, triggered_by: "MUSE-BOOKING" }),
-      }).catch(() => undefined);
+    // The guest's confirmation e-mail (the node's send-agent-booking-confirmation, the same receipt
+    // stripe-webhook sends, once per booking) and the node's channex-ari-push, as its own booking
+    // paths ping it; the nightly sweep is the floor.
+    afterConfirmed: async (propertyId, bookingId) => {
+      if (!supabaseUrl) return;
+      const base = supabaseUrl.replace(/\/+$/, "");
+      const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const calls: Promise<unknown>[] = [];
+      if (serviceKey) {
+        // The answer is read: 503, a timeout or a network error is asked again (the node claims the
+        // send before it goes out, so a second ask never sends a second e-mail); what is still open
+        // after three tries is sent by the node's hourly sweep.
+        calls.push(requestConfirmationEmail(
+          (input, init) => fetch(input, init),
+          `${base}/functions/v1/send-agent-booking-confirmation`,
+          serviceKey,
+          bookingId,
+        ).then((result) => {
+          if (!result.done) console.warn("[muse-booking] confirmation e-mail not settled", { bookingId, ...result });
+        }));
+      } else {
+        console.warn("[muse-booking] no SUPABASE_SERVICE_ROLE_KEY: the confirmation e-mail is left to the node's hourly sweep", { bookingId });
+      }
+      if (channexToken) {
+        calls.push(fetch(`${base}/functions/v1/channex-ari-push?token=${encodeURIComponent(channexToken)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "push", property_id: propertyId, triggered_by: "MUSE-BOOKING" }),
+          signal: AbortSignal.timeout(8000),
+        }));
+      }
+      // Awaited so the serverless function does not end before the calls leave; a failure never
+      // touches the booking, which is confirmed and paid.
+      await Promise.allSettled(calls);
     },
   };
 }

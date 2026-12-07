@@ -7,6 +7,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { handleJsonRpc, type McpSurface } from "../api/mcp.js";
 import { AGENT_TRANSACTIONS_ENABLED } from "../lib/agent-transactions.js";
 import {
@@ -17,6 +19,7 @@ import {
   cancelBooking,
   getBooking,
   getPaymentOptions,
+  requestConfirmationEmail,
   runMuseBookingTool,
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
@@ -290,6 +293,72 @@ describe("Muse booking: book and pay", () => {
     );
     assert.deepEqual(d.released, [LOCK]);
     assert.deepEqual(d.pinged, [PROPERTY]);
+  });
+
+  it("stores the guest's language for the confirmation e-mail: one of the twelve, else English", async () => {
+    for (const [given, stored] of [["de", "de"], ["xx", "en"], [undefined, "en"]] as const) {
+      const { db, ops } = hostDb();
+      const { fetch: f } = fakeFetch(() => ({ body: { id: "pi_test_1", status: "succeeded" } }));
+      await bookStay({ ...BOOK_ARGS, ...(given ? { guest_language: given } : {}) }, deps(db, f));
+      assert.equal(ops.find((o) => o.kind === "insert")?.payload?.guest_language, stored);
+    }
+  });
+
+  it("after a confirmation the server asks the node for the guest's receipt e-mail, with the service key", () => {
+    const src = readFileSync(join(process.cwd(), "api", "mcp.ts"), "utf8");
+    assert.match(src, /functions\/v1\/send-agent-booking-confirmation/);
+    assert.match(src, /requestConfirmationEmail\(/);
+    assert.match(src, /await Promise\.allSettled\(calls\)/);
+  });
+
+  describe("the confirmation e-mail request reads the node's answer", () => {
+    const URL = "https://node.example/functions/v1/send-agent-booking-confirmation";
+    const noSleep = async () => {};
+    const answers = (...steps: Array<number | Error>) => {
+      const seen: Array<{ input: string; init?: RequestInit }> = [];
+      let i = 0;
+      const f = async (input: string, init?: RequestInit) => {
+        seen.push({ input, init });
+        const step = steps[Math.min(i++, steps.length - 1)];
+        if (step instanceof Error) throw step;
+        return new Response(JSON.stringify(step === 503 ? { ok: false, retryable: true, error: "try again" } : { ok: true, sent: step === 200 }), { status: step });
+      };
+      return { f, seen };
+    };
+
+    it("asks once when the node answers 200, with the service key and the booking id", async () => {
+      const { f, seen } = answers(200);
+      const r = await requestConfirmationEmail(f, URL, "svc", BOOKING, { sleep: noSleep });
+      assert.deepEqual(r, { done: true, status: 200, reason: undefined });
+      assert.equal(seen.length, 1);
+      assert.equal((seen[0].init?.headers as Record<string, string>).Authorization, "Bearer svc");
+      assert.deepEqual(JSON.parse(String(seen[0].init?.body)), { bookingId: BOOKING });
+    });
+
+    it("asks again on 503, a timeout or a network error, and stops at the first final answer", async () => {
+      const { f, seen } = answers(503, new Error("The operation was aborted due to timeout"), 200);
+      const r = await requestConfirmationEmail(f, URL, "svc", BOOKING, { sleep: noSleep });
+      assert.equal(r.done, true);
+      assert.equal(seen.length, 3);
+    });
+
+    it("202 (another call is sending it) is final: no second ask", async () => {
+      const { f, seen } = answers(202);
+      assert.equal((await requestConfirmationEmail(f, URL, "svc", BOOKING, { sleep: noSleep })).done, true);
+      assert.equal(seen.length, 1);
+    });
+
+    it("gives up after three tries and says so; never asks again on 4xx", async () => {
+      const busy = answers(503);
+      assert.deepEqual(await requestConfirmationEmail(busy.f, URL, "svc", BOOKING, { sleep: noSleep }),
+        { done: false, status: 503, error: "try again", attempts: 3 });
+      for (const status of [400, 401, 404, 409]) {
+        const { f, seen } = answers(status);
+        const r = await requestConfirmationEmail(f, URL, "svc", BOOKING, { sleep: noSleep });
+        assert.equal(r.done, false);
+        assert.equal(seen.length, 1);
+      }
+    });
   });
 
   it("refuses a quoted total that is not the signed total, before any write", async () => {
