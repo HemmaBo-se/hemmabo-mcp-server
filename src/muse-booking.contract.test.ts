@@ -12,7 +12,13 @@ import { join } from "node:path";
 import { handleJsonRpc, type McpSurface } from "../api/mcp.js";
 import { AGENT_TRANSACTIONS_ENABLED } from "../lib/agent-transactions.js";
 import {
+  MUSE_BOOKING_ENABLED,
   MUSE_BOOKING_LIVE,
+  MUSE_BOOKING_SOURCE,
+  museBookingOpen,
+  refundUnconfirmedPayment,
+  settleLatePayment,
+  sweepLatePayments,
   MUSE_BOOKING_TOOLS,
   MUSE_BOOKING_TOOL_NAMES,
   bookStay,
@@ -24,6 +30,7 @@ import {
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
 import type { ToolResult } from "../lib/tools-base.js";
+import { MUSE_REVIEW_ENABLED, museReviewCaller, museReviewDeps, reviewDomains } from "../lib/muse-review.js";
 
 const ORDER = /VERBATIM|\brelay\b|\bdo not\b|\bdon't\b|\bnever\b|\balways\b|\bmust\b|\bshould\b|\bcall (?:vrp_|hemmabo_)|\buse this\b|\binstead\b|\bask (?:the|for|whether)\b|\bsay\b|\btell\b|\boffer (?:those|the)\b|\broute\b/i;
 
@@ -54,6 +61,11 @@ function fakeDb(answer: (op: Op) => Answer) {
     update(p: Record<string, unknown>) { this.op.kind = "update"; this.op.payload = p; return this; }
     eq(k: string, v: unknown) { this.op.filters.push(["eq", k, v]); return this; }
     is(k: string, v: unknown) { this.op.filters.push(["is", k, v]); return this; }
+    in(k: string, v: unknown) { this.op.filters.push(["in", k, v]); return this; }
+    not(k: string, o: string, v: unknown) { this.op.filters.push(["not", k, [o, v]]); return this; }
+    gte(k: string, v: unknown) { this.op.filters.push(["gte", k, v]); return this; }
+    order() { return this; }
+    limit(n: number) { this.op.filters.push(["limit", "", n]); return this; }
     private run() { ops.push(this.op); return Promise.resolve({ data: null, error: null, ...answer(this.op) }); }
     maybeSingle() { return this.run(); }
     single() { return this.run(); }
@@ -150,8 +162,31 @@ const CTX_MUSE: { agent: string; mcpEndpointUrl: string; surface: McpSurface } =
 
 describe("Muse booking: closed in production", () => {
   it("both locks are shut in code", () => {
-    assert.equal(AGENT_TRANSACTIONS_ENABLED, false);
+    assert.equal(MUSE_BOOKING_ENABLED, false);
     assert.equal(MUSE_BOOKING_LIVE, false);
+    assert.equal(museBookingOpen(), false);
+    const src = readFileSync(join(process.cwd(), "lib", "muse-booking.ts"), "utf8");
+    assert.match(src, /export const MUSE_BOOKING_ENABLED = false;/);
+    assert.match(src, /export const MUSE_BOOKING_LIVE = false;/);
+  });
+
+  it("Muse's lock is its own: it never reads S22, and /acp/* keeps S22 alone", () => {
+    assert.equal(AGENT_TRANSACTIONS_ENABLED, false);
+    const muse = readFileSync(join(process.cwd(), "lib", "muse-booking.ts"), "utf8");
+    assert.doesNotMatch(muse, /agent-transactions/);
+    assert.match(muse, /export function museBookingOpen\(\): boolean \{\n  return MUSE_BOOKING_ENABLED;\n\}/);
+    const acp = readFileSync(join(process.cwd(), "api", "acp.ts"), "utf8");
+    assert.match(acp, /agentTransactionsClosed\(res\)/);
+    assert.doesNotMatch(acp, /muse-booking|MUSE_BOOKING/);
+  });
+
+  it("the late-payment cron does nothing while Muse's lock is shut", async () => {
+    const { default: handler } = await import("../api/muse-late-payments.js");
+    let status = 0; let sent: any = null;
+    const res = { setHeader() {}, status(n: number) { status = n; return this; }, json(b: unknown) { sent = b; } } as any;
+    await handler({ headers: {} } as any, res);
+    assert.equal(status, 200);
+    assert.deepEqual(sent, { ran: false, reason: "muse_booking_closed" });
   });
 
   it("/mcp/muse lists no booking tool while the gate is shut", async () => {
@@ -431,5 +466,178 @@ describe("Muse booking: status and cancellation", () => {
     const c = await cancelBooking({ booking_id: BOOKING, guest_token: "gt-1", approved_refund_amount: 4900 }, d);
     assert.equal(body(c).quote_only, false);
     assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { bookingId: BOOKING, guestToken: "gt-1", approvedRefundAmount: 4900 });
+  });
+});
+
+describe("Muse booking: a payment without a confirmed booking is paid back", () => {
+  const PI = "pi_test_late";
+  const LATE_ROW = { id: BOOKING, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: PI };
+
+  it("a Muse booking is written with source muse", async () => {
+    const { db, ops } = hostDb();
+    const { fetch: f } = fakeFetch(() => ({ body: { id: PI, status: "succeeded" } }));
+    await bookStay(BOOK_ARGS, deps(db, f));
+    const ins = ops.find((o) => o.table === "bookings" && o.kind === "insert");
+    assert.equal(ins?.payload?.source, "muse");
+  });
+
+  it("paid but not confirmed: refunded at once, in full, on the host's account, once per intent", async () => {
+    const { db, ops } = hostDb({ confirm: { data: null } });
+    const { fetch: f, calls } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_1" } } : { body: { id: PI, status: "succeeded" } });
+    const r = await bookStay(BOOK_ARGS, deps(db, f));
+    const b = body(r);
+    assert.equal(b.error, "paid_not_confirmed");
+    assert.equal(b.refund_status, "refunded");
+    const refund = calls.find((c) => c.url.endsWith("/v1/refunds"));
+    assert.ok(refund);
+    const h = refund!.init!.headers as Record<string, string>;
+    assert.equal(h["Stripe-Account"], ACCOUNT);
+    assert.equal(h["Idempotency-Key"], `muse_unconfirmed_refund_${PI}`);
+    const sent = new URLSearchParams(String(refund!.init!.body));
+    assert.equal(sent.get("payment_intent"), PI);
+    assert.equal(sent.get("amount"), null, "full refund: no amount");
+    const rec = ops.find((o) => o.kind === "update" && o.payload?.refund_outcome);
+    assert.equal((rec?.payload?.refund_outcome as any).action, "refunded");
+    assert.ok(rec?.filters.some(([k, f2, v]) => k === "is" && f2 === "refund_outcome" && v === null));
+  });
+
+  it("paid but not confirmed, Stripe silent: the answer says the refund is pending and nothing is recorded", async () => {
+    const { db, ops } = hostDb({ confirm: { data: null } });
+    const { fetch: f } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { status: 500, body: {} } : { body: { id: PI, status: "succeeded" } });
+    const b = body(await bookStay(BOOK_ARGS, deps(db, f)));
+    assert.equal(b.refund_status, "refund_pending");
+    assert.equal(ops.some((o) => o.payload?.refund_outcome), false);
+  });
+
+  it("an intent already refunded in full counts as paid back", async () => {
+    const { db } = hostDb();
+    const { fetch: f } = fakeFetch(() => ({ status: 400, body: { error: { code: "charge_already_refunded" } } }));
+    const r = await refundUnconfirmedPayment(deps(db, f), ACCOUNT, PI);
+    assert.equal(r.refunded, true);
+  });
+
+  it("expired after the hold, then paid: refunded and recorded", async () => {
+    const { db, ops } = hostDb({ booking: { data: { id: BOOKING } } });
+    const { fetch: f, calls } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_2" } } : { body: { id: PI, status: "succeeded", latest_charge: { amount_refunded: 0 } } });
+    const out = await settleLatePayment({ ...LATE_ROW }, deps(db, f));
+    assert.equal(out, "refunded");
+    assert.ok(calls[0].url.includes(`/v1/payment_intents/${PI}`));
+    assert.equal((calls[0].init!.headers as Record<string, string>)["Stripe-Account"], ACCOUNT);
+    assert.ok(ops.some((o) => (o.payload?.refund_outcome as any)?.action === "refunded"));
+  });
+
+  it("expired with an intent that could still charge: the intent is cancelled", async () => {
+    for (const st of ["requires_action", "requires_payment_method", "requires_confirmation", "requires_capture"]) {
+      const { db, ops } = hostDb({ booking: { data: { id: BOOKING } } });
+      const { fetch: f, calls } = fakeFetch(() => ({ body: { id: PI, status: st } }));
+      assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "intent_cancelled", st);
+      assert.ok(calls.some((c) => c.url.endsWith(`/v1/payment_intents/${PI}/cancel`)));
+      assert.equal(calls.some((c) => c.url.endsWith("/v1/refunds")), false);
+      assert.ok(ops.some((o) => (o.payload?.refund_outcome as any)?.action === "intent_cancelled"));
+    }
+  });
+
+  it("a charge someone already refunded in part is never touched", async () => {
+    const { db } = hostDb({ booking: { data: { id: BOOKING } } });
+    const { fetch: f, calls } = fakeFetch(() => ({ body: { id: PI, status: "succeeded", latest_charge: { amount_refunded: 100 } } }));
+    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "none");
+    assert.equal(calls.some((c) => c.url.endsWith("/v1/refunds")), false);
+  });
+
+  it("processing or an unanswered Stripe is left for the next run, unrecorded", async () => {
+    for (const respond of [() => ({ body: { id: PI, status: "processing" } }), () => ({ status: 500, body: {} })]) {
+      const { db, ops } = hostDb();
+      const { fetch: f } = fakeFetch(respond);
+      assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "left");
+      assert.equal(ops.some((o) => o.payload?.refund_outcome), false);
+    }
+  });
+
+  it("leaves confirmed, other-source, recorded, live-key and pending bookings alone, without Stripe", async () => {
+    const rows = [
+      { ...LATE_ROW, status: "confirmed" },
+      { ...LATE_ROW, status: "pending" },
+      { ...LATE_ROW, source: "ai-agent" },
+      { ...LATE_ROW, source: null },
+      { ...LATE_ROW, payment_route: "direct_charge" },
+      { ...LATE_ROW, refund_outcome: { action: "refunded" } },
+      { ...LATE_ROW, stripe_payment_intent_id: null },
+    ];
+    for (const row of rows) {
+      const { db } = hostDb();
+      const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
+      assert.equal(await settleLatePayment(row, deps(db, f)), "left", JSON.stringify(row));
+      assert.equal(calls.length, 0);
+    }
+    const { db } = hostDb();
+    const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
+    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f, { stripeKey: "sk_live_1" })), "left");
+    assert.equal(calls.length, 0);
+  });
+
+  it("the sweep asks only for unsettled Muse bookings of the last seven days", async () => {
+    const { db, ops } = hostDb({ booking: { data: [{ ...LATE_ROW }] } });
+    const { fetch: f } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_3" } } : { body: { id: PI, status: "succeeded", latest_charge: { amount_refunded: 0 } } });
+    const counts = await sweepLatePayments(deps(db, f));
+    assert.equal(counts.refunded, 1);
+    const q = ops.find((o) => o.table === "bookings" && o.kind === "select")!;
+    const has = (k: string, f2: string, v: unknown) => q.filters.some((x) => x[0] === k && x[1] === f2 && JSON.stringify(x[2]) === JSON.stringify(v));
+    assert.ok(has("eq", "source", "muse"));
+    assert.ok(has("in", "status", ["expired", "cancelled"]));
+    assert.ok(has("is", "payment_route", null));
+    assert.ok(has("is", "refund_outcome", null));
+    assert.ok(has("not", "stripe_payment_intent_id", ["is", null]));
+    assert.ok(has("gte", "created_at", "2026-11-30T10:00:00.000Z"));
+  });
+});
+
+describe("Muse booking: Meta's test account (§5.5)", () => {
+  const KEY = "k".repeat(40);
+  const ENV = { MUSE_REVIEW_API_KEY: KEY, STRIPE_TEST_SECRET_KEY: "sk_test_review", MUSE_REVIEW_DOMAINS: "review-stay.example, www.Other.example" };
+
+  it("is shut in code: no key opens anything", () => {
+    assert.equal(MUSE_REVIEW_ENABLED, false);
+    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = false;/);
+    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), false);
+  });
+
+  it("open, only the exact key of at least 32 characters is the test account", () => {
+    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV, true), true);
+    assert.equal(museReviewCaller(`Bearer ${KEY}x`, ENV, true), false);
+    assert.equal(museReviewCaller(undefined, ENV, true), false);
+    assert.equal(museReviewCaller("Bearer short", { MUSE_REVIEW_API_KEY: "short" }, true), false);
+    assert.equal(museReviewCaller("Bearer ", {}, true), false);
+  });
+
+  it("the test account pays with the Stripe test key only, and books only the review domains", async () => {
+    const { db } = hostDb();
+    const { fetch: f } = fakeFetch(() => ({ body: {} }));
+    const base = deps(db, f, { stripeKey: "sk_live_production" });
+    const r = museReviewDeps(base, ENV);
+    assert.equal(r.stripeKey, "sk_test_review");
+    assert.equal(museReviewDeps(base, { ...ENV, STRIPE_TEST_SECRET_KEY: "sk_live_x" }).stripeKey, "");
+    assert.equal(reviewDomains(ENV).has("other.example"), true);
+    const off = await r.getOffer({ domain: DOMAIN, check_in: "2027-01-15", check_out: "2027-01-17", guests: 2 });
+    assert.equal(off.isError, true);
+    assert.equal(JSON.parse(off.content[0].text).error, "review_domain_only");
+    const on = museReviewDeps(base, { ...ENV, MUSE_REVIEW_DOMAINS: DOMAIN });
+    const ok = await on.getOffer({ domain: DOMAIN, check_in: "2027-01-15", check_out: "2027-01-17", guests: 2 });
+    assert.equal(ok.isError, undefined);
+  });
+
+  it("with an empty test key a booking is refused before any write or Stripe call", async () => {
+    const { db, ops } = hostDb();
+    const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
+    const r = await bookStay(BOOK_ARGS, museReviewDeps(deps(db, f), { MUSE_REVIEW_DOMAINS: DOMAIN }));
+    assert.equal(body(r).error, "payment_not_configured");
+    assert.equal(ops.length, 0);
+    assert.equal(calls.length, 0);
+  });
+
+  it("the test account on /mcp/muse sees the booking tools; anyone else does not", async () => {
+    const list = async (museReview: boolean) => ((await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { ...CTX_MUSE, museReview })) as any)
+      .result.tools.map((t: { name: string }) => t.name) as string[];
+    assert.equal((await list(true)).includes("hemmabo_book_stay"), true);
+    assert.equal((await list(false)).includes("hemmabo_book_stay"), false);
   });
 });

@@ -67,6 +67,7 @@ import {
   runMuseBookingTool,
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
+import { museReviewCaller, museReviewDeps } from "../lib/muse-review.js";
 import {
   MCP_ASSUMED_PROTOCOL_VERSION,
   MCP_PROTOCOL_VERSIONS,
@@ -298,8 +299,8 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
-/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only when the gate is open. */
-function museBookingDeps(): MuseBookingDeps {
+/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only while Muse's lock is open. */
+export function museBookingDeps(): MuseBookingDeps {
   const supabaseUrl = process.env.SUPABASE_URL;
   const channexToken = process.env.CHANNEX_PUSH_TOKEN;
   return {
@@ -365,7 +366,7 @@ function getSupabaseReader() {
 
 export async function handleJsonRpc(
   msg: { jsonrpc: string; method: string; id?: number | string; params?: Record<string, unknown> },
-  ctx: { agent: string; mcpEndpointUrl: string; surface?: McpSurface } = {
+  ctx: { agent: string; mcpEndpointUrl: string; surface?: McpSurface; museReview?: boolean } = {
     agent: "unknown",
     mcpEndpointUrl: HEMMABO_CANONICAL_MCP_ENDPOINT,
   }
@@ -413,8 +414,9 @@ export async function handleJsonRpc(
           tools: surface === "muse"
             ? [
                 ...TOOLS.filter((t) => MUSE_TOOL_NAMES.has(t.name)).map(museToolDefinition),
-                // Booking and payment in Muse: listed only while the agent gate (S22) is open.
-                ...(museBookingOpen() ? MUSE_BOOKING_TOOLS : []),
+                // Booking and payment in Muse: listed only while Muse's own lock (MUSE_BOOKING_ENABLED) is open.
+                // Meta's test account (lib/muse-review.ts) sees them too, in Stripe test mode.
+                ...(museBookingOpen() || ctx.museReview === true ? MUSE_BOOKING_TOOLS : []),
               ]
             : surface === "chatgpt"
             ? TOOLS.filter((t) => CHATGPT_TOOL_NAMES.has(t.name)).map((t) =>
@@ -466,7 +468,8 @@ export async function handleJsonRpc(
           result: await runMuseBookingTool(
             toolName,
             (toolArgs && typeof toolArgs === "object" ? toolArgs : {}) as Record<string, unknown>,
-            museBookingDeps,
+            ctx.museReview === true ? () => museReviewDeps(museBookingDeps(), process.env) : museBookingDeps,
+            museBookingOpen() || ctx.museReview === true,
           ),
         };
       }
@@ -843,6 +846,11 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     agent: ((req.headers["user-agent"] as string | undefined) ?? "unknown").slice(0, 80),
     mcpEndpointUrl: mcpEndpointFromBaseUrl(baseUrl(req)),
     surface,
+    // Meta's test account on /mcp/muse: false while MUSE_REVIEW_ENABLED is shut, whatever is sent.
+    museReview: surface === "muse" && museReviewCaller(
+      Array.isArray(req.headers["authorization"]) ? req.headers["authorization"][0] : req.headers["authorization"],
+      process.env,
+    ),
   };
 
   try {
