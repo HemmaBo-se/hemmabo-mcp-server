@@ -1,0 +1,34 @@
+# Muse pilot: one run in Stripe TEST mode, from price to refund, on the host's own account.
+# scripts/muse-test-run.mjs. Needs the repo secret STRIPE_TEST_SECRET_KEY (a test key only; the
+# script refuses anything else). Writes nothing in production and charges nothing real.
+name: Muse test run (Stripe test mode)
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "The host's Stripe profile id (profile_…), when it exists"
+        required: false
+  push:
+    branches: [claude/project-thread-sb0oc8-muse-gate]
+    paths: [scripts/muse-test-run.mjs, .github/workflows/muse-test-run.yml]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Run
+        env:
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          MUSE_TEST_PROFILE: ${{ inputs.profile }}
+        run: |
+          node scripts/muse-test-run.mjs | tee report.json
+          { echo '```json'; cat report.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
