@@ -25,6 +25,7 @@ jobs:
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
         run: node scripts/muse-review-diag.mjs
       - name: Run
+        if: false
         env:
           MUSE_REVIEW_API_KEY: ${{ secrets.MUSE_REVIEW_API_KEY }}
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
