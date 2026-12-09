@@ -102,4 +102,4 @@ jobs:
       # id-token, and provenance is attached automatically. Tokens can no
       # longer expire and break releases.
       - name: Publish to npm
-        run: node "$RUNNER_TEMP/npm-cli/node_modules/npm/bin/npm-cli.js" publish release/package.tgz --ignore-scripts --provenance --access public
+        run: node "$RUNNER_TEMP/npm-cli/node_modules/npm/bin/npm-cli.js" publish ./release/package.tgz --ignore-scripts --provenance --access public
