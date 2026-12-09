@@ -346,6 +346,14 @@ export function verifyCompactJws(
   const header = parseBase64urlJson(encodedHeader);
   const payload = parseBase64urlJson(encodedPayload);
   if (header.alg !== VRP_JWS_ALG) throw new Error(`Unsupported JWS alg: ${String(header.alg)}`);
+  // RFC 7515 §4.1.11: every name in `crit` is an extension the recipient must
+  // understand and support, or the JWS is invalid. This verifier supports
+  // none, so a header that carries `crit`, well-formed or not, is refused
+  // before any key is tried, for every caller (offers, AP2 mandates,
+  // receipts). A header parameter that `crit` does not list is ignored.
+  if (Object.prototype.hasOwnProperty.call(header, "crit")) {
+    throw new Error(`Unsupported critical JWS header extension: ${JSON.stringify(header.crit)}`);
+  }
 
   const keys = Array.isArray(jwks.keys) ? jwks.keys : [];
   const kid = stringValue(header.kid);
