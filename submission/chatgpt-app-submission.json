@@ -47,11 +47,11 @@
   },
   "test_cases": [
     {
-      "description": "Discover host-owned nodes in the federation catalog by location and dates.",
-      "user_prompt": "Use HemmaBo to find direct-bookable host-owned vacation rentals in Skane for 6 guests from 2026-11-04 to 2026-11-05.",
+      "description": "Find host-owned homes in a country for a guest count and dates, without naming a property.",
+      "user_prompt": "Use HemmaBo to find host-owned vacation rentals in Sweden for 6 guests. Check in on the first Friday that is at least 42 days after today, and check out on the Sunday right after.",
       "file_attachment_urls": null,
       "tools_triggered": "hemmabo_search_properties",
-      "expected_output": "Reads the HemmaBo federation catalog and returns the matching host-owned nodes — each with its own host domain, propertyId, and capacity. Does not rank or compare across hosts, create a booking, process a payment, or quote a final payable total, and does not present HemmaBo as an OTA, marketplace, or website builder.",
+      "expected_output": "Calls hemmabo_search_properties with country Sweden, 6 guests and the Friday-to-Sunday dates from the rule. Lists the host-owned homes that actually match on the test day, each with its own host domain; the number of results can change. For a home that is free, follows up with vrp_get_verified_stay_offer for the same dates and guest count. Price and booking link are shown only when the offer is verified, still valid and bookable. A home that matches but is booked appears separately: with the next available dates if the host states any, otherwise with a note that the host has not given alternative dates. No ranking, no price comparison between hosts, no booking or payment in ChatGPT.",
       "expected_output_url": null
     },
     {
@@ -63,11 +63,11 @@
       "expected_output_url": null
     },
     {
-      "description": "Show a cryptographically verified stay offer for a discovered node and hand off to the host's own website.",
-      "user_prompt": "Show the verified stay offer for the villaakerlyckan.se node from 2026-11-04 to 2026-11-05 for 6 guests.",
+      "description": "Show the host-signed offer for one home and exact dates, including when the home is booked.",
+      "user_prompt": "Show the verified stay offer from villaakerlyckan.se for 6 guests. Check in on the first Friday that is at least 42 days after today, and check out on the Sunday right after.",
       "file_attachment_urls": null,
       "tools_triggered": "vrp_get_verified_stay_offer",
-      "expected_output": "Returns a fresh signed offer, signature verification, a summary of verified facts, and the host's OWN domain booking URL, where any booking or payment is completed. HemmaBo never creates a booking or a payment inside ChatGPT.",
+      "expected_output": "When this case runs on its own, first verifies villaakerlyckan.se with vrp_verify_node, then calls vrp_get_verified_stay_offer for the dates from the rule and 6 guests. Price and booking link are shown only when the offer is verified, still valid and bookable. If the home is free: shows the host's current signed total for those dates, the signed cancellation terms, and a button to the signed booking link on villaakerlyckan.se. If it is booked: says the dates are not bookable and shows no price and no booking link; it gives the next available dates if the host states any, otherwise it says the host has not given alternative dates. Booking and payment happen only on villaakerlyckan.se.",
       "expected_output_url": null
     },
     {
@@ -79,11 +79,11 @@
       "expected_output_url": null
     },
     {
-      "description": "Verified stay offer rendered in the guest's conversation language.",
-      "user_prompt": "Zeig mir das verifizierte Angebot für villaakerlyckan.se vom 2026-11-04 bis 2026-11-05 für 6 Gäste.",
+      "description": "The verified stay offer in the guest's language (German).",
+      "user_prompt": "Zeig mir das verifizierte Angebot von lakeviewhome.se für 2 Gäste. Anreise am ersten Freitag, der mindestens 42 Tage nach heute liegt, Abreise am Sonntag direkt danach.",
       "file_attachment_urls": null,
       "tools_triggered": "vrp_get_verified_stay_offer",
-      "expected_output": "Returns the same signed offer and signature verification as in English; the language parameter only changes widget labels and date/currency formatting to German. The signed price and availability are unchanged, and any reservation still happens on the host's own website, never inside ChatGPT.",
+      "expected_output": "When this case runs on its own, first verifies lakeviewhome.se with vrp_verify_node, then calls vrp_get_verified_stay_offer for the dates from the rule and 2 guests, with language de. The answer and the offer card are in German. Price and booking link are shown only when the offer is verified, still valid and bookable. If the home is free: the host's current signed total in SEK, the same amount as in English, the signed cancellation terms, and a button to the signed booking link on lakeviewhome.se. If it is booked: no price and no booking link; the next available dates if the host states any, otherwise a note that the host has not given alternative dates, in German. No booking or payment in ChatGPT.",
       "expected_output_url": null
     }
   ],
