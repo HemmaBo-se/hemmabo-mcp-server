@@ -97,14 +97,17 @@ describe("ChatGPT Apps verified stay widget", () => {
   });
 
   it("serves EVERY historical widget URI (frozen app snapshots depend on it)", () => {
-    // v1..v11 without holes plus the legacy alias: a published ChatGPT app is
+    // v1..v13 without holes plus the legacy alias: a published ChatGPT app is
     // frozen on the URI it was approved with — a missing version = red
     // "Failed to fetch template" for real users (observed live 2026-07-25).
-    for (let v = 1; v <= 11; v += 1) {
+    for (let v = 1; v <= 13; v += 1) {
       assert.ok(
         HEMMABO_ALL_WIDGET_URIS.includes(`ui://hemmabo/verified-stay-offer-v${v}.html`),
         `v${v} must stay readable forever`
       );
+    }
+    for (let v = 1; v <= 4; v += 1) {
+      assert.ok(HEMMABO_ALL_WIDGET_URIS.includes(`ui://hemmabo/verified-stay-offer-native-v${v}.html`));
     }
     assert.ok(HEMMABO_ALL_WIDGET_URIS.includes(HEMMABO_LEGACY_WIDGET_URI));
     assert.equal(readResource("ui://hemmabo/verified-stay-offer-v999.html"), null);
@@ -184,7 +187,7 @@ describe("ChatGPT Apps verified stay widget", () => {
 
     const widgetHtml = readFileSync(new URL("../lib/apps-widget-html.ts", import.meta.url), "utf8");
     assert.doesNotMatch(widgetHtml, /search, quote, or verified stay offer tool/);
-    assert.match(widgetHtml, /Open direct booking URL/);
+    assert.match(widgetHtml, /id="bookLink"[^>]+href="/);
     assert.doesNotMatch(widgetHtml, /Stripe ACP checkout/);
     assert.doesNotMatch(widgetHtml, /Agent-ready checkout/i);
     assert.doesNotMatch(widgetHtml, /booking lifecycle/i);
