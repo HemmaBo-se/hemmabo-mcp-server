@@ -294,7 +294,10 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     .photo { width: 100%; min-width: 0; height: 150px; }
     .lname { white-space: normal; }
     .hbcoin { right: 16px; bottom: 16px; width: 46px; height: 46px; }
+    #root[dir="rtl"] .hbcoin { right: auto; left: 16px; }
   }
+  [dir="rtl"] .hbcoin { right: auto; left: 26px; }
+  [dir="rtl"] .price { unicode-bidi: isolate; direction: ltr; }
 </style>
 </head>
 <body>
@@ -784,7 +787,8 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       checkout: "Utcheckning",
       noWord: "nej",
       cancelFree: "Avboka fritt till {h} h före incheckning",
-      cancelRow: "{p} % återbetalning senast {h} h före incheckning"
+      cancelRow: "{p} % återbetalning senast {h} h före incheckning",
+      cancelAtArrival: "{p} % återbetalning vid avbokning före incheckning"
     },
     en: {
       pricePending: "Final price pending",
@@ -809,7 +813,8 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       checkout: "Check-out",
       noWord: "no",
       cancelFree: "Free cancellation until {h}h before check-in",
-      cancelRow: "{p}% refund at least {h}h before check-in"
+      cancelRow: "{p}% refund at least {h}h before check-in",
+      cancelAtArrival: "{p}% refund if cancelled before check-in"
     },
     de: {
       pricePending: "Endpreis steht noch aus",
@@ -836,8 +841,260 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       cancelFree: "Kostenlose Stornierung bis {h} Stunden vor der Anreise",
       cancelRow: "{p} % Erstattung bei Stornierung mindestens {h} Stunden vor der Anreise",
       cancelAtArrival: "{p} % Erstattung bei Stornierung bis zur Anreise"
+    },
+    fr: {
+      pricePending: "Prix final en attente",
+      loading: "Chargement de l’offre vérifiée…",
+      verifying: "Vérification de {domain}…",
+      verifiedOffer: "Offre de séjour vérifiée",
+      rental: "Location de vacances",
+      guest: "voyageur",
+      guests: "voyageurs",
+      cta: "Continuer sur le site de l’hôte →",
+      more: "En savoir plus sur le logement ▾",
+      less: "Afficher moins ▴",
+      night: "nuit",
+      nights: "nuits",
+      upTo: "jusqu’à",
+      datesTbc: "Dates à préciser",
+      goodToKnow: "Bon à savoir",
+      included: "Inclus dans le prix",
+      termsHead: "Conditions",
+      minAge: "Âge minimum",
+      checkin: "Arrivée",
+      checkout: "Départ",
+      noWord: "non",
+      cancelFree: "Annulation gratuite jusqu’à {h} h avant l’arrivée",
+      cancelRow: "{p} % remboursés en cas d’annulation au moins {h} h avant l’arrivée",
+      cancelAtArrival: "{p} % remboursés en cas d’annulation avant l’arrivée"
+    },
+    da: {
+      pricePending: "Endelig pris afventer",
+      loading: "Indlæser det verificerede tilbud…",
+      verifying: "Verificerer {domain}…",
+      verifiedOffer: "Verificeret tilbud",
+      rental: "Feriebolig",
+      guest: "gæst",
+      guests: "gæster",
+      cta: "Fortsæt på værtens side →",
+      more: "Mere om boligen ▾",
+      less: "Vis mindre ▴",
+      night: "nat",
+      nights: "nætter",
+      upTo: "op til",
+      datesTbc: "Datoer afklares",
+      goodToKnow: "Godt at vide",
+      included: "Inkluderet i prisen",
+      termsHead: "Vilkår",
+      minAge: "Minimumsalder",
+      checkin: "Indtjekning",
+      checkout: "Udtjekning",
+      noWord: "nej",
+      cancelFree: "Gratis afbestilling indtil {h} timer før indtjekning",
+      cancelRow: "{p} % refusion ved afbestilling mindst {h} timer før indtjekning",
+      cancelAtArrival: "{p} % refusion ved afbestilling før indtjekning"
+    },
+    no: {
+      pricePending: "Endelig pris venter",
+      loading: "Laster det verifiserte tilbudet…",
+      verifying: "Verifiserer {domain}…",
+      verifiedOffer: "Verifisert tilbud",
+      rental: "Feriebolig",
+      guest: "gjest",
+      guests: "gjester",
+      cta: "Fortsett på vertens side →",
+      more: "Mer om boligen ▾",
+      less: "Vis mindre ▴",
+      night: "natt",
+      nights: "netter",
+      upTo: "opptil",
+      datesTbc: "Datoer avklares",
+      goodToKnow: "Greit å vite",
+      included: "Inkludert i prisen",
+      termsHead: "Vilkår",
+      minAge: "Minstealder",
+      checkin: "Innsjekking",
+      checkout: "Utsjekking",
+      noWord: "nei",
+      cancelFree: "Gratis avbestilling inntil {h} timer før innsjekking",
+      cancelRow: "{p} % refusjon ved avbestilling minst {h} timer før innsjekking",
+      cancelAtArrival: "{p} % refusjon ved avbestilling før innsjekking"
+    },
+    fi: {
+      pricePending: "Lopullinen hinta odottaa",
+      loading: "Ladataan varmennettua tarjousta…",
+      verifying: "Varmennetaan {domain}…",
+      verifiedOffer: "Varmennettu majoitustarjous",
+      rental: "Loma-asunto",
+      guest: "vieras",
+      guests: "vierasta",
+      cta: "Jatka isännän sivulle →",
+      more: "Lisää majoituksesta ▾",
+      less: "Näytä vähemmän ▴",
+      night: "yö",
+      nights: "yötä",
+      upTo: "enintään",
+      datesTbc: "Päivät tarkentuvat",
+      goodToKnow: "Hyvä tietää",
+      included: "Sisältyy hintaan",
+      termsHead: "Ehdot",
+      minAge: "Vähimmäisikä",
+      checkin: "Sisäänkirjautuminen",
+      checkout: "Uloskirjautuminen",
+      noWord: "ei",
+      cancelFree: "Maksuton peruutus {h} h ennen sisäänkirjautumista",
+      cancelRow: "{p} %:n hyvitys, kun peruutat vähintään {h} h ennen sisäänkirjautumista",
+      cancelAtArrival: "{p} %:n hyvitys, kun peruutat ennen sisäänkirjautumista"
+    },
+    nl: {
+      pricePending: "Eindprijs volgt",
+      loading: "Geverifieerd aanbod laden…",
+      verifying: "{domain} wordt geverifieerd…",
+      verifiedOffer: "Geverifieerd verblijfsaanbod",
+      rental: "Vakantiewoning",
+      guest: "gast",
+      guests: "gasten",
+      cta: "Verder op de site van de host →",
+      more: "Meer over de woning ▾",
+      less: "Minder tonen ▴",
+      night: "nacht",
+      nights: "nachten",
+      upTo: "tot",
+      datesTbc: "Data nog open",
+      goodToKnow: "Goed om te weten",
+      included: "Inbegrepen in de prijs",
+      termsHead: "Voorwaarden",
+      minAge: "Minimumleeftijd",
+      checkin: "Inchecken",
+      checkout: "Uitchecken",
+      noWord: "nee",
+      cancelFree: "Gratis annuleren tot {h} uur voor het inchecken",
+      cancelRow: "{p}% terugbetaling bij annulering minstens {h} uur voor het inchecken",
+      cancelAtArrival: "{p}% terugbetaling bij annulering vóór het inchecken"
+    },
+    es: {
+      pricePending: "Precio final pendiente",
+      loading: "Cargando la oferta verificada…",
+      verifying: "Verificando {domain}…",
+      verifiedOffer: "Oferta de estancia verificada",
+      rental: "Alojamiento vacacional",
+      guest: "huésped",
+      guests: "huéspedes",
+      cta: "Continuar en el sitio del anfitrión →",
+      more: "Más sobre el alojamiento ▾",
+      less: "Mostrar menos ▴",
+      night: "noche",
+      nights: "noches",
+      upTo: "hasta",
+      datesTbc: "Fechas por concretar",
+      goodToKnow: "Conviene saber",
+      included: "Incluido en el precio",
+      termsHead: "Condiciones",
+      minAge: "Edad mínima",
+      checkin: "Entrada",
+      checkout: "Salida",
+      noWord: "no",
+      cancelFree: "Cancelación gratuita hasta {h} h antes de la entrada",
+      cancelRow: "Reembolso del {p} % si cancelas al menos {h} h antes de la entrada",
+      cancelAtArrival: "Reembolso del {p} % si cancelas antes de la entrada"
+    },
+    it: {
+      pricePending: "Prezzo finale in attesa",
+      loading: "Caricamento dell’offerta verificata…",
+      verifying: "Verifica di {domain}…",
+      verifiedOffer: "Offerta di soggiorno verificata",
+      rental: "Casa vacanze",
+      guest: "ospite",
+      guests: "ospiti",
+      cta: "Continua sul sito dell’host →",
+      more: "Scopri di più sull’alloggio ▾",
+      less: "Mostra meno ▴",
+      night: "notte",
+      nights: "notti",
+      upTo: "fino a",
+      datesTbc: "Date da definire",
+      goodToKnow: "Buono a sapersi",
+      included: "Incluso nel prezzo",
+      termsHead: "Condizioni",
+      minAge: "Età minima",
+      checkin: "Check-in",
+      checkout: "Check-out",
+      noWord: "no",
+      cancelFree: "Cancellazione gratuita fino a {h} ore prima del check-in",
+      cancelRow: "Rimborso del {p}% se annulli almeno {h} ore prima del check-in",
+      cancelAtArrival: "Rimborso del {p}% se annulli prima del check-in"
+    },
+    pl: {
+      pricePending: "Cena końcowa w przygotowaniu",
+      loading: "Ładowanie zweryfikowanej oferty…",
+      verifying: "Weryfikacja {domain}…",
+      verifiedOffer: "Zweryfikowana oferta pobytu",
+      rental: "Obiekt wakacyjny",
+      guest: "gość",
+      guests: "gości",
+      cta: "Przejdź na stronę gospodarza →",
+      more: "Więcej o obiekcie ▾",
+      less: "Pokaż mniej ▴",
+      night: "noc",
+      nights: "nocy",
+      nightForms: { one: "{n} noc", few: "{n} noce", many: "{n} nocy", other: "{n} nocy" },
+      upTo: "do",
+      datesTbc: "Daty do ustalenia",
+      goodToKnow: "Dobrze wiedzieć",
+      included: "W cenie",
+      termsHead: "Warunki",
+      minAge: "Minimalny wiek",
+      checkin: "Zameldowanie",
+      checkout: "Wymeldowanie",
+      noWord: "nie",
+      cancelFree: "Bezpłatne anulowanie do {h} godz. przed zameldowaniem",
+      cancelRow: "Zwrot {p}% przy anulowaniu co najmniej {h} godz. przed zameldowaniem",
+      cancelAtArrival: "Zwrot {p}% przy anulowaniu przed zameldowaniem"
+    },
+    ar: {
+      pricePending: "السعر النهائي قيد الانتظار",
+      loading: "جارٍ تحميل العرض الموثَّق…",
+      verifying: "جارٍ التحقق من {domain}…",
+      verifiedOffer: "عرض إقامة موثَّق",
+      rental: "مسكن لقضاء العطلات",
+      guest: "ضيف",
+      guests: "ضيوف",
+      guestForms: { one: "ضيف واحد", two: "ضيفان", few: "{n} ضيوف", many: "{n} ضيفًا", other: "{n} ضيف" },
+      cta: "تابع إلى موقع المضيف ←",
+      more: "المزيد عن مكان الإقامة ▾",
+      less: "عرض أقل ▴",
+      night: "ليلة",
+      nights: "ليالٍ",
+      nightForms: { one: "ليلة واحدة", two: "ليلتان", few: "{n} ليالٍ", many: "{n} ليلة", other: "{n} ليلة" },
+      upTo: "حتى",
+      datesTbc: "التواريخ غير محددة بعد",
+      goodToKnow: "من المفيد معرفته",
+      included: "مشمول في السعر",
+      termsHead: "الشروط",
+      minAge: "الحد الأدنى للعمر",
+      checkin: "تسجيل الوصول",
+      checkout: "تسجيل المغادرة",
+      noWord: "لا",
+      cancelFree: "إلغاء مجاني حتى {h} ساعة قبل تسجيل الوصول",
+      cancelRow: "استرداد {p}٪ عند الإلغاء قبل {h} ساعة على الأقل من تسجيل الوصول",
+      cancelAtArrival: "استرداد {p}٪ عند الإلغاء قبل تسجيل الوصول"
     }
   };
+
+  /** «{n} nights» / «{n} guests» in the language's plural forms. A form
+   *  table (nightForms / guestForms) carries «{n}» where the number goes
+   *  (Arabic one/two carry the count in the word itself); without a table,
+   *  the number stands before the singular or plural word. */
+  function countPhrase(n, kind, T, lang) {
+    var forms = T[kind + "Forms"];
+    if (forms) {
+      var rule = "other";
+      try { rule = new Intl.PluralRules(localeForLanguage(lang) || "en").select(n); } catch (e) {}
+      var form = forms[rule] || forms.other;
+      return form.replace("{n}", String(n));
+    }
+    return n + " " + (n === 1 ? T[kind] : T[kind + "s"]);
+  }
 
   function widgetStrings(language) {
     var lang = baseLanguage(language);
@@ -850,16 +1107,16 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
   // map fall back to the same humanizer the amenity row uses — a machine
   // key never renders raw.
   var TERM_LABELS = {
-    linens_included: { sv: "Sängkläder ingår", en: "Bed linens included", de: "Bettwäsche" },
-    towels_included: { sv: "Handdukar ingår", en: "Towels included", de: "Handtücher" },
-    breakfast_included: { sv: "Frukost ingår", en: "Breakfast included", de: "Frühstück" },
-    final_cleaning_included: { sv: "Slutstädning", en: "Final cleaning", de: "Endreinigung" },
-    wifi: { sv: "WiFi", en: "WiFi", de: "WLAN" },
-    welcome_package: { sv: "Välkomstpaket", en: "Welcome package", de: "Willkommenspaket" },
-    pets_dogs: { sv: "Hundar", en: "Dogs", de: "Hunde" },
-    pets_cats: { sv: "Katter", en: "Cats", de: "Katzen" },
-    smoking_indoor: { sv: "Rökning inomhus", en: "Indoor smoking", de: "Rauchen im Haus" },
-    smoking_outdoor: { sv: "Rökning utomhus", en: "Outdoor smoking", de: "Rauchen im Freien" }
+    linens_included: { sv: "Sängkläder ingår", en: "Bed linens included", de: "Bettwäsche", fr: "Linge de lit", da: "Sengetøj", no: "Sengetøy", fi: "Vuodevaatteet", nl: "Beddengoed", es: "Ropa de cama", it: "Biancheria da letto", pl: "Pościel", ar: "أغطية الأسرّة" },
+    towels_included: { sv: "Handdukar ingår", en: "Towels included", de: "Handtücher", fr: "Serviettes", da: "Håndklæder", no: "Håndklær", fi: "Pyyhkeet", nl: "Handdoeken", es: "Toallas", it: "Asciugamani", pl: "Ręczniki", ar: "المناشف" },
+    breakfast_included: { sv: "Frukost ingår", en: "Breakfast included", de: "Frühstück", fr: "Petit-déjeuner", da: "Morgenmad", no: "Frokost", fi: "Aamiainen", nl: "Ontbijt", es: "Desayuno", it: "Colazione", pl: "Śniadanie", ar: "الفطور" },
+    final_cleaning_included: { sv: "Slutstädning", en: "Final cleaning", de: "Endreinigung", fr: "Ménage de fin de séjour", da: "Slutrengøring", no: "Sluttrengjøring", fi: "Loppusiivous", nl: "Eindschoonmaak", es: "Limpieza final", it: "Pulizia finale", pl: "Sprzątanie końcowe", ar: "التنظيف النهائي" },
+    wifi: { sv: "WiFi", en: "WiFi", de: "WLAN", fr: "WiFi", da: "WiFi", no: "WiFi", fi: "WiFi", nl: "WiFi", es: "WiFi", it: "WiFi", pl: "WiFi", ar: "واي فاي" },
+    welcome_package: { sv: "Välkomstpaket", en: "Welcome package", de: "Willkommenspaket", fr: "Panier de bienvenue", da: "Velkomstpakke", no: "Velkomstpakke", fi: "Tervetuliaispaketti", nl: "Welkomstpakket", es: "Paquete de bienvenida", it: "Kit di benvenuto", pl: "Pakiet powitalny", ar: "حزمة ترحيب" },
+    pets_dogs: { sv: "Hundar", en: "Dogs", de: "Hunde", fr: "Chiens", da: "Hunde", no: "Hunder", fi: "Koirat", nl: "Honden", es: "Perros", it: "Cani", pl: "Psy", ar: "الكلاب" },
+    pets_cats: { sv: "Katter", en: "Cats", de: "Katzen", fr: "Chats", da: "Katte", no: "Katter", fi: "Kissat", nl: "Katten", es: "Gatos", it: "Gatti", pl: "Koty", ar: "القطط" },
+    smoking_indoor: { sv: "Rökning inomhus", en: "Indoor smoking", de: "Rauchen im Haus", fr: "Fumer à l’intérieur", da: "Rygning indendørs", no: "Røyking innendørs", fi: "Tupakointi sisällä", nl: "Binnen roken", es: "Fumar dentro", it: "Fumare all’interno", pl: "Palenie w środku", ar: "التدخين في الداخل" },
+    smoking_outdoor: { sv: "Rökning utomhus", en: "Outdoor smoking", de: "Rauchen im Freien", fr: "Fumer à l’extérieur", da: "Rygning udendørs", no: "Røyking utendørs", fi: "Tupakointi ulkona", nl: "Buiten roken", es: "Fumar fuera", it: "Fumare all’esterno", pl: "Palenie na zewnątrz", ar: "التدخين في الخارج" }
   };
 
   function humanizeKey(key) {
@@ -958,6 +1215,8 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       var locale = String(data.language || hostLocaleSignal()).toLowerCase().split("-")[0];
       var messages = Object.prototype.hasOwnProperty.call(statusMessages, locale) ? statusMessages[locale] : statusMessages.en;
       root.className = "notice";
+      root.lang = locale;
+      root.dir = locale === "ar" ? "rtl" : "ltr";
       root.textContent = Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : messages.unknown;
       return;
     }
@@ -965,6 +1224,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     var offer = normalizeOffer(data);
     var T = widgetStrings(offer.language);
     root.lang = offer.language;
+    root.dir = baseLanguage(offer.language) === "ar" ? "rtl" : "ltr";
     document.title = T.verifiedOffer;
     var location = [offer.city, offer.region].filter(Boolean).join(" · ") || cleanDomain(offer.domain);
     var heroList = asArray(offer.images).length ? asArray(offer.images) : (offer.image ? [offer.image] : []);
@@ -1002,9 +1262,9 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     var dateBits = [];
     if (offer.checkIn || offer.checkOut) dateBits.push(formatRange(offer.checkIn, offer.checkOut, offer.language));
     else dateBits.push(T.datesTbc);
-    if (offer.nights) dateBits.push(offer.nights + " " + (offer.nights === 1 ? T.night : T.nights));
-    if (offer.guests) dateBits.push(offer.guests + " " + (offer.guests === 1 ? T.guest : T.guests));
-    else if (offer.maxGuests) dateBits.push(T.upTo + " " + offer.maxGuests + " " + (offer.maxGuests === 1 ? T.guest : T.guests));
+    if (offer.nights) dateBits.push(countPhrase(offer.nights, "night", T, offer.language));
+    if (offer.guests) dateBits.push(countPhrase(offer.guests, "guest", T, offer.language));
+    else if (offer.maxGuests) dateBits.push(T.upTo + " " + countPhrase(offer.maxGuests, "guest", T, offer.language));
     var dateLine = dateBits.join(" · ");
     var bookUrl = offer.directUrl;
     var verifyUrl = "https://vacationrentalprotocol.com/verify?domain=" + encodeURIComponent(cleanDomain(offer.domain) || "");
@@ -1031,7 +1291,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
         ? '<div class="chips2">' + asArray(offer.amenities).map(function (a) { return '<span>' + esc(a) + '</span>'; }).join("") + '</div>'
         : "");
     var factBits = [];
-    if (offer.maxGuests) factBits.push(T.upTo + " " + offer.maxGuests + " " + (offer.maxGuests === 1 ? T.guest : T.guests));
+    if (offer.maxGuests) factBits.push(T.upTo + " " + countPhrase(offer.maxGuests, "guest", T, offer.language));
     factBits.push(offer.propertyType || T.rental);
     var factsHtml = factBits.length ? '<div class="fact2">' + esc(factBits.join(" · ")) + '</div>' : "";
     var pitch = guestWelcome(offer.name, offer.language);

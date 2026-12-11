@@ -26,14 +26,14 @@ import { amenitiesFromDiscovery } from "../lib/vrp.js";
 describe("formatAmenityLabel — no raw snake_case token reaches a guest surface", () => {
   it("formats canonical tokens as human labels", () => {
     assert.equal(formatAmenityLabel("hot_tub"), "Hot tub");
-    assert.equal(formatAmenityLabel("crib_available"), "Crib available");
+    assert.equal(formatAmenityLabel("crib_available"), "Crib");
     assert.equal(formatAmenityLabel("fireplace"), "Fireplace");
   });
 
   it("keeps the initialism special-cases", () => {
     assert.equal(formatAmenityLabel("wifi"), "WiFi");
-    assert.equal(formatAmenityLabel("ev_charging"), "EV charging");
-    assert.equal(formatAmenityLabel("bbq"), "BBQ");
+    assert.equal(formatAmenityLabel("ev_charging"), "EV charger");
+    assert.equal(formatAmenityLabel("bbq"), "BBQ/Grill");
     assert.equal(formatAmenityLabel("tv"), "TV");
   });
 
@@ -52,20 +52,20 @@ describe("formatAmenityLabel — no raw snake_case token reaches a guest surface
 describe("formatAmenityLabel(token, language) — 2026-07-26 fix: widget amenity row was English-only", () => {
   it("REGRESSION: a guest recording showed 'Breakfast included · EV charging · … · WiFi' inside an otherwise-Swedish card — the formatter never saw the requested language", () => {
     assert.equal(formatAmenityLabel("wifi", "sv"), "WiFi");
-    assert.equal(formatAmenityLabel("hot_tub", "sv"), "Spabad");
-    assert.equal(formatAmenityLabel("breakfast_included", "sv"), "Frukost ingår");
-    assert.equal(formatAmenityLabel("ev_charging", "sv"), "Elbilsladdning");
+    assert.equal(formatAmenityLabel("hot_tub", "sv"), "Spabad / Badtunna");
+    assert.equal(formatAmenityLabel("breakfast_included", "sv"), "Frukost");
+    assert.equal(formatAmenityLabel("ev_charging", "sv"), "Laddare för elbil");
     assert.equal(formatAmenityLabel("garden", "sv"), "Trädgård");
     assert.equal(formatAmenityLabel("terrace", "sv"), "Terrass");
-    assert.equal(formatAmenityLabel("grill", "sv"), "Grill");
+    assert.equal(formatAmenityLabel("grill", "sv"), "Grillplats");
   });
 
   it("also translates to German/French/Danish/Dutch/Norwegian when a real translation exists", () => {
     assert.equal(formatAmenityLabel("hot_tub", "de"), "Whirlpool");
-    assert.equal(formatAmenityLabel("hot_tub", "fr"), "Jacuzzi");
-    assert.equal(formatAmenityLabel("hot_tub", "da"), "Boblebad");
-    assert.equal(formatAmenityLabel("hot_tub", "nl"), "Jacuzzi");
-    assert.equal(formatAmenityLabel("hot_tub", "no"), "Boblebad");
+    assert.equal(formatAmenityLabel("hot_tub", "fr"), "Bain à remous");
+    assert.equal(formatAmenityLabel("hot_tub", "da"), "Boblebad / Badekar");
+    assert.equal(formatAmenityLabel("hot_tub", "nl"), "Jacuzzi / Bubbelbad");
+    assert.equal(formatAmenityLabel("hot_tub", "no"), "Boblebad / Badekar");
   });
 
   it("omitting language, or passing 'en', keeps today's English behaviour byte-for-byte", () => {
@@ -76,11 +76,23 @@ describe("formatAmenityLabel(token, language) — 2026-07-26 fix: widget amenity
     }
   });
 
-  it("a token with no ported translation falls back to the English label — never a guess", () => {
-    // sound_system has no reviewed translation anywhere in the codebase yet;
-    // a fix here must never invent one.
-    assert.equal(formatAmenityLabel("sound_system", "sv"), "Sound system");
-    assert.equal(formatAmenityLabel("sound_system", "de"), "Sound system");
+  it("a token with no platform label falls back to the English humanizer — never a guess", () => {
+    // sound_system now has its platform label (smart-stays amenity-labels.ts);
+    // a token the platform table does not know still gets no invented translation.
+    assert.equal(formatAmenityLabel("sound_system", "sv"), "Ljudanläggning");
+    assert.equal(formatAmenityLabel("rooftop_cinema", "sv"), "Rooftop cinema");
+    assert.equal(formatAmenityLabel("rooftop_cinema", "de"), "Rooftop cinema");
+  });
+
+  it("every guest language gets the platform label (twelve languages)", () => {
+    for (const lang of ["sv", "en", "de", "fr", "da", "no", "fi", "nl", "es", "it", "pl", "ar"]) {
+      for (const key of ["hot_tub", "breakfast_included", "ev_charging", "sound_system", "garden", "grill", "terrace", "wifi", "towels_included", "parking"]) {
+        const label = formatAmenityLabel(key, lang);
+        assert.ok(label && !label.includes("_"), `${key} ${lang}`);
+      }
+    }
+    assert.equal(formatAmenityLabel("hot_tub", "ar"), "حوض استحمام ساخن");
+    assert.equal(formatAmenityLabel("hot_tub", "nb-NO"), formatAmenityLabel("hot_tub", "no"));
   });
 
   it("an unsupported language code falls back to English, not a crash", () => {
@@ -119,7 +131,7 @@ describe("amenitiesFromDiscovery — the widget/offer amenity list", () => {
       { amenities: ["wifi", "hot_tub", "garden", "ev_charging"] },
       "sv",
     );
-    assert.deepEqual(labels, ["WiFi", "Spabad", "Trädgård", "Elbilsladdning"]);
+    assert.deepEqual(labels, ["WiFi", "Spabad / Badtunna", "Trädgård", "Laddare för elbil"]);
   });
 });
 
