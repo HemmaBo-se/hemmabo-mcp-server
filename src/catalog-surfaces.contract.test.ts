@@ -36,6 +36,9 @@ function read(relPath: string): string {
 const COUNT_SENTENCE =
   "6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools.";
 
+const REGISTRY_DESCRIPTION =
+  "Find vacation rentals that book direct on the host's own site, check dates, get a VRP-signed total.";
+
 const SIX_TOOLS = [
   "hemmabo_search_properties",
   "hemmabo_check_availability",
@@ -75,8 +78,9 @@ const SURFACES: Record<string, string> = {
 const TOOL_LISTS = ["README.md", "llms.txt", "glama.json", "project.faf"];
 
 describe("catalog surfaces contract", () => {
-  it("every catalog surface carries the exact count sentence", () => {
+  it("every catalog surface but server.json carries the exact count sentence", () => {
     for (const [name, text] of Object.entries(SURFACES)) {
+      if (name === "server.json") continue; // guest-intent sentence, see below (CEO 2026-12-11)
       assert.ok(text.includes(COUNT_SENTENCE), `${name} must carry: ${COUNT_SENTENCE}`);
     }
   });
@@ -88,9 +92,12 @@ describe("catalog surfaces contract", () => {
     }
   });
 
-  it("server.json description is the count sentence and fits the MCP Registry limit", () => {
+  // CEO order 2026-12-11 («bygg»): the registry blurb leads with what a guest's
+  // agent is looking for, not with the tool count. The count sentence stays on
+  // every other surface and in the runtime instructions.
+  it("server.json description is the guest-intent sentence and fits the MCP Registry limit", () => {
     const description = String(JSON.parse(SURFACES["server.json"]).description);
-    assert.equal(description, `${COUNT_SENTENCE} Not an OTA.`);
+    assert.equal(description, REGISTRY_DESCRIPTION);
     assert.ok(description.length <= 100, "MCP Registry caps description at 100 characters");
   });
 
