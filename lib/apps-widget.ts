@@ -111,7 +111,7 @@ const WIDGET_DESCRIPTION =
 // line, and the widget resource describes itself with the same words, so the
 // model hears one voice: the widget presents the offer, the model does not.
 export const CHATGPT_WIDGET_MODEL_LINE =
-  "HemmaBo’s widget shows the host’s photos, signed total and booking button only for a current bookable offer. Otherwise it shows why a current offer is unavailable. Write at most two sentences. Do not repeat these details, and do not add images or a card of your own.";
+  "HemmaBo’s widget shows the host’s photos, signed total and booking button only for a current bookable offer. Otherwise it shows why a current offer is unavailable. For a bookable offer, start your reply with guest_message: it states, in the guest’s language, that the stay is available and the same signed total as the widget. Add at most one sentence of your own. Do not repeat other details, do not mention when the offer expires, and do not add images or a card of your own. Never say that a booking has been made or that the home is held for the guest: the guest books on the host’s own page.";
 
 // ChatGPT expects the same HTTPS origin in the standard field and its
 // compatibility alias. Claude uses its default sandbox when ui.domain is absent.
