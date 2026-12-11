@@ -12,6 +12,8 @@
     "!dist/**/*.test.d.ts",
     "!dist/src/stdio.js",
     "!dist/src/stdio.d.ts",
+    "!dist/src/stdio-forward.js",
+    "!dist/src/stdio-forward.d.ts",
     "README.md",
     "LICENSE"
   ],
