@@ -33,18 +33,25 @@ import { VERIFIED_STAY_OFFER_HTML } from "../lib/apps-widget-html.js";
 import { HEMMABO_PREVIOUS_WIDGET_URI, HEMMABO_WIDGET_URI } from "../lib/apps-widget.js";
 
 describe("CEO-locked guest welcome copy (mirror of smart-stays vrp-trust-copy)", () => {
-  it("sv is character-exact (CEO-locked 2026-07-08)", () => {
+  it("sv is character-exact (CEO-locked 2026-07-08, clause struck 2026-10-31)", () => {
     assert.equal(
       sourceBoundaryGuestBlock("sv", "Villa Åkerlyckan"),
-      "Välkommen till Villa Åkerlyckans egen officiella bokningssida. Här bokar du direkt hos värden – utan mellanhänder. Priset du ser kommer direkt från värden och betalningen går direkt till värden. All information på denna sida kan verifieras – även av AI-assistenter.",
+      "Välkommen till Villa Åkerlyckans egen officiella bokningssida. Här bokar du direkt hos värden. Priset du ser kommer direkt från värden och betalningen går direkt till värden. All information på denna sida kan verifieras – även av AI-assistenter.",
     );
   });
 
-  it("en is character-exact (CEO-locked 2026-07-08)", () => {
+  it("en is character-exact (CEO-locked 2026-07-08, clause struck 2026-10-31)", () => {
     assert.equal(
       sourceBoundaryGuestBlock("en", "Villa Åkerlyckan"),
-      "Welcome to Villa Åkerlyckan's own official booking page. Here you book directly with the host – no middlemen. The price you see comes directly from the host and your payment goes directly to the host. Everything on this page can be verified – including by AI assistants.",
+      "Welcome to Villa Åkerlyckan's own official booking page. Here you book directly with the host. The price you see comes directly from the host and your payment goes directly to the host. Everything on this page can be verified – including by AI assistants.",
     );
+  });
+
+  it("no locale names middlemen (CEO 2026-10-31, smart-stays CANONICAL_TRUST_LAYER_COPY.md 4b)", () => {
+    const struck = /mellanh|middlemen|Zwischenh|interm\u00e9diaires|mellemled|mellomledd|v\u00e4lik\u00e4si|tussenpersonen|intermediari|bez po\u015bredni|\u0648\u0633\u0637\u0627\u0621/;
+    for (const [locale, template] of Object.entries(SOURCE_BOUNDARY_GUEST)) {
+      assert.ok(!struck.test(template), `${locale} still names middlemen`);
+    }
   });
 
   it("genitive template rule: names already ending in s/x/z get no extra s", () => {
