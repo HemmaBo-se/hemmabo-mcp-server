@@ -483,7 +483,7 @@ describe("VRP MCP tools", () => {
     // labeled via the same formatter as the amenity row.
     assert.deepEqual(parsed.official_offer_summary.property.starred_amenities, [
       "Hot tub",
-      "EV charging",
+      "EV charger",
     ]);
     assert.ok(parsed.agent_guardrails.verifiability.attested.includes("policy_claims"));
 
@@ -580,11 +580,11 @@ describe("VRP MCP tools", () => {
     assert.equal(requestedLanguages[0], "sv", "the host offer endpoint must still see the requested language");
     assert.equal(parsed.language, "sv", "the requested language must be echoed back for the widget to read");
     assert.deepEqual(parsed.official_offer_summary.property.starred_amenities, [
-      "Frukost ingår",
-      "Elbilsladdning",
+      "Frukost",
+      "Laddare för elbil",
       "Trädgård",
     ]);
-    assert.deepEqual(parsed.official_offer_summary.property.amenities, ["WiFi", "Spabad", "Grill"]);
+    assert.deepEqual(parsed.official_offer_summary.property.amenities, ["WiFi", "Spabad / Badtunna", "Grillplats"]);
 
     // Omitting language keeps today's English behaviour byte-for-byte —
     // this fix must never change output for existing callers.
@@ -599,8 +599,8 @@ describe("VRP MCP tools", () => {
     assert.equal(requestedLanguages[1], null, "omitting language must not send one to the host either");
     assert.equal(englishParsed.language, undefined);
     assert.deepEqual(englishParsed.official_offer_summary.property.starred_amenities, [
-      "Breakfast included",
-      "EV charging",
+      "Breakfast",
+      "EV charger",
       "Garden",
     ]);
   });

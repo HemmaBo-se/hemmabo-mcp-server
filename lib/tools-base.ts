@@ -33,6 +33,7 @@ import {
   parseAmenityRequirements,
   requiredAmenityFacts,
 } from "./amenity-requirements.js";
+import { localizedAmenityLabel } from "./amenity-labels.js";
 import { resolveDirectionalTarget, propertyResolvesToRegion } from "./geo-directional-query.js";
 import {
   bareKey,
@@ -140,6 +141,11 @@ const AMENITY_LABEL_TRANSLATIONS: Record<string, Record<string, string>> = {
 export function formatAmenityLabel(token: string, language?: string): string {
   const t = String(token || "").trim();
   if (!t) return "";
+  // The platform's twelve-language table first (lib/amenity-labels.ts), the
+  // same words the host's own pages use; the older tables below only for a
+  // key that table does not know.
+  const platform = localizedAmenityLabel(t, language || "en");
+  if (platform) return platform;
   const lang = String(language || "").trim().toLowerCase().slice(0, 2);
   if (lang && lang !== "en") {
     const translated = AMENITY_LABEL_TRANSLATIONS[t.toLowerCase()]?.[lang];

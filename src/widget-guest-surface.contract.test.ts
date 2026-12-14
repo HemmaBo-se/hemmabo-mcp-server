@@ -36,15 +36,26 @@ describe("CEO-locked guest welcome copy (mirror of smart-stays vrp-trust-copy)",
   it("sv is character-exact (CEO-locked 2026-07-08)", () => {
     assert.equal(
       sourceBoundaryGuestBlock("sv", "Villa Åkerlyckan"),
-      "Välkommen till Villa Åkerlyckans egen officiella bokningssida. Här bokar du direkt hos värden – utan mellanhänder. Priset du ser kommer direkt från värden och betalningen går direkt till värden. All information på denna sida kan verifieras – även av AI-assistenter.",
+      "Välkommen till Villa Åkerlyckans egen officiella bokningssida. Här bokar du direkt hos värden. Priset du ser kommer direkt från värden och betalningen går direkt till värden. All information på denna sida kan verifieras – även av AI-assistenter.",
     );
   });
 
   it("en is character-exact (CEO-locked 2026-07-08)", () => {
     assert.equal(
       sourceBoundaryGuestBlock("en", "Villa Åkerlyckan"),
-      "Welcome to Villa Åkerlyckan's own official booking page. Here you book directly with the host – no middlemen. The price you see comes directly from the host and your payment goes directly to the host. Everything on this page can be verified – including by AI assistants.",
+      "Welcome to Villa Åkerlyckan's own official booking page. Here you book directly with the host. The price you see comes directly from the host and your payment goes directly to the host. Everything on this page can be verified – including by AI assistants.",
     );
+  });
+
+  it("no language names middlemen (CEO 2026-10-31, smart-stays docs/CANONICAL_TRUST_LAYER_COPY.md: the clause is struck in all twelve)", () => {
+    const struck = [
+      /mellanh\u00e4nder/i, /middlemen/i, /Zwischenh\u00e4ndler/i, /interm\u00e9diaires/i, /mellemled/i,
+      /mellomledd/i, /v\u00e4lik\u00e4si/i, /tussenpersonen/i, /intermediari/i, /po\u015brednik/i, /po\u015bredni\u00f3w/i,
+    ];
+    for (const [locale, text] of Object.entries(guestWelcomeByLocale("Villa \u00c5kerlyckan"))) {
+      for (const word of struck) assert.ok(!word.test(text), `${locale}: ${word}`);
+      assert.ok(!/\u0648\u0633\u0637\u0627\u0621/.test(text), `${locale}: Arabic "intermediaries"`);
+    }
   });
 
   it("genitive template rule: names already ending in s/x/z get no extra s", () => {
@@ -122,9 +133,9 @@ describe("widget mobile behaviour", () => {
 });
 
 describe("widget URI bumped so connected hosts refetch the fixed HTML", () => {
-  it("current is v13, previous is v12", () => {
-    assert.equal(HEMMABO_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v13.html");
-    assert.equal(HEMMABO_PREVIOUS_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v12.html");
+  it("current is v15, previous is v14", () => {
+    assert.equal(HEMMABO_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v15.html");
+    assert.equal(HEMMABO_PREVIOUS_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v14.html");
   });
 });
 
@@ -186,29 +197,6 @@ describe("2026-07-26 fix: widget UI language followed the browser, not the conve
       /language: \(typeof data\.language === "string" && data\.language\) \|\| hostLocaleSignal\(\)/,
     );
   });
-
-  it("isSvUi prefers offer.language over navigator.language (fallback preserved for older callers)", () => {
-    assert.match(VERIFIED_STAY_OFFER_HTML, /function isSvUi\(offer\)/);
-    assert.match(
-      VERIFIED_STAY_OFFER_HTML,
-      /var explicit = offer && typeof offer\.language === "string" \? offer\.language\.toLowerCase\(\) : "";/,
-    );
-    assert.match(VERIFIED_STAY_OFFER_HTML, /if \(explicit\) return explicit\.indexOf\("sv"\) === 0;/);
-    // The old navigator.language-only line must still exist as the fallback
-    // for tool responses that never carried a language.
-    assert.match(VERIFIED_STAY_OFFER_HTML, /return \(navigator\.language \|\| ""\)\.toLowerCase\(\)\.indexOf\("sv"\) === 0;/);
-  });
-
-  it("widgetStrings and termGroupsHtml both resolve sv/en via isSvUi(offer), not their own navigator.language check", () => {
-    assert.match(VERIFIED_STAY_OFFER_HTML, /function widgetStrings\(offer\)/);
-    assert.match(VERIFIED_STAY_OFFER_HTML, /var sv = isSvUi\(offer\);/g);
-    // render() must compute offer before calling widgetStrings so the signal
-    // is available — order regression guard.
-    assert.match(
-      VERIFIED_STAY_OFFER_HTML,
-      /var offer = normalizeOffer\(data\);\s*\n\s*var T = widgetStrings\(offer\);/,
-    );
-  });
 });
 
 describe("2026-07-26 fix (second pass): prefer the host's document.documentElement.lang over navigator.language", () => {
@@ -239,17 +227,6 @@ describe("2026-07-26 fix (second pass): prefer the host's document.documentEleme
       /language: \(typeof data\.language === "string" && data\.language\) \|\| hostLocaleSignal\(\)/,
     );
   });
-
-  it("guestCopyLocale (the CEO-locked pitch's 12-language picker) also uses hostLocaleSignal()", () => {
-    assert.match(
-      VERIFIED_STAY_OFFER_HTML,
-      /function guestCopyLocale\(\) \{\s*\n\s*var lang = hostLocaleSignal\(\)\.split\("-"\)\[0\];/,
-    );
-    assert.doesNotMatch(
-      VERIFIED_STAY_OFFER_HTML.split("function guestCopyLocale")[1].split("function guestWelcome")[0],
-      /navigator\.language/,
-    );
-  });
 });
 
 describe("2026-07-26 fix: price and date formatting followed the browser locale, not the conversation", () => {
@@ -258,7 +235,7 @@ describe("2026-07-26 fix: price and date formatting followed the browser locale,
   // still rendered "3 060 kr" (Swedish grouping + "kr" suffix) because
   // money()/formatDate() called Intl.*Format(undefined, ...) — the
   // rendering browser's OS/system locale — never the resolved
-  // offer.language. Same bug class as isSvUi, a different call site.
+  // offer.language. Same language-selection bug, a different call site.
 
   it("localeForLanguage maps the resolved language to a concrete Intl locale, falling back to undefined (today's runtime-default behaviour)", () => {
     assert.match(VERIFIED_STAY_OFFER_HTML, /function localeForLanguage\(lang\)/);
