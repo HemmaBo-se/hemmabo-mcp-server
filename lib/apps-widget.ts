@@ -43,17 +43,22 @@ export const HEMMABO_CHATGPT_WIDGET_DOMAIN = chatgptWidgetOriginFromMcpEndpoint(
 // pattern as every prior widget revision.
 // v12 and native v3 retire the price and booking action on refusal or expiry.
 // v13 and native v4 display the normalized ISO 4217 amount.
-export const HEMMABO_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v13.html";
+// v14 and native v5 localize the entire German offer card.
+// v15 and native v6 localize the whole offer card in all twelve languages,
+// Arabic right to left.
+export const HEMMABO_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v15.html";
 // ChatGPT caches the HTML by resource URI. Advertise a new key for the fixed
 // startup handshake, and keep the published v1 URI readable for older scans.
-export const HEMMABO_NATIVE_WIDGET_URI = "ui://hemmabo/verified-stay-offer-native-v4.html";
+export const HEMMABO_NATIVE_WIDGET_URI = "ui://hemmabo/verified-stay-offer-native-v6.html";
 export const HEMMABO_NATIVE_WIDGET_URIS: readonly string[] = [
   HEMMABO_NATIVE_WIDGET_URI,
+  "ui://hemmabo/verified-stay-offer-native-v5.html",
+  "ui://hemmabo/verified-stay-offer-native-v4.html",
   "ui://hemmabo/verified-stay-offer-native-v3.html",
   "ui://hemmabo/verified-stay-offer-native-v2.html",
   "ui://hemmabo/verified-stay-offer-native-v1.html",
 ];
-export const HEMMABO_PREVIOUS_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v12.html";
+export const HEMMABO_PREVIOUS_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v14.html";
 export const HEMMABO_V9_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v9.html";
 export const HEMMABO_V8_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v8.html";
 export const HEMMABO_V7_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v7.html";
@@ -77,6 +82,8 @@ export const HEMMABO_ALL_WIDGET_URIS: readonly string[] = [
   HEMMABO_WIDGET_URI,
   ...HEMMABO_NATIVE_WIDGET_URIS,
   HEMMABO_PREVIOUS_WIDGET_URI,
+  "ui://hemmabo/verified-stay-offer-v13.html",
+  "ui://hemmabo/verified-stay-offer-v12.html",
   "ui://hemmabo/verified-stay-offer-v11.html",
   "ui://hemmabo/verified-stay-offer-v10.html",
   HEMMABO_V9_WIDGET_URI,
@@ -108,7 +115,7 @@ const WIDGET_DESCRIPTION =
 // line, and the widget resource describes itself with the same words, so the
 // model hears one voice: the widget presents the offer, the model does not.
 export const CHATGPT_WIDGET_MODEL_LINE =
-  "HemmaBo’s widget shows the host’s photos, signed total and booking button only for a current bookable offer. Otherwise it shows why a current offer is unavailable. Write at most two sentences. Do not repeat these details, and do not add images or a card of your own.";
+  "HemmaBo’s widget shows the host’s photos, signed total and booking button only for a current bookable offer. Otherwise it shows why a current offer is unavailable. For a bookable offer, start your reply with guest_message: it states, in the guest’s language, that the stay is available and the same signed total as the widget. Add at most one sentence of your own. Do not repeat other details, do not mention when the offer expires, and do not add images or a card of your own. Never say that a booking has been made or that the home is held for the guest: the guest books on the host’s own page.";
 
 // ChatGPT expects the same HTTPS origin in the standard field and its
 // compatibility alias. Claude uses its default sandbox when ui.domain is absent.
