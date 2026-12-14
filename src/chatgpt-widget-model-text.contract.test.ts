@@ -5,7 +5,8 @@ import { parseFragment } from "parse5";
 import { runInNewContext } from "node:vm";
 import { handleJsonRpc, readResource } from "../api/mcp.js";
 import { CHATGPT_WIDGET_MODEL_LINE, HEMMABO_ALL_WIDGET_URIS, HEMMABO_NATIVE_WIDGET_URI } from "../lib/apps-widget.js";
-import { CHATGPT_WIDGET_TOOL_NAMES, WIDGET_PAYLOAD_META_KEY } from "../lib/chatgpt-surface.js";
+import { CHATGPT_NO_HOLD_CLAIM, CHATGPT_WIDGET_TOOL_NAMES, WIDGET_PAYLOAD_META_KEY } from "../lib/chatgpt-surface.js";
+import { GUEST_MESSAGE_LANGUAGES, bookableGuestMessage, formatGuestTotal, guestMessageLanguage } from "../lib/chatgpt-guest-message.js";
 import { BLOCKED_AGENT_CLAIMS } from "../lib/vrp.js";
 import { primeHostOwnedLists } from "../lib/host-owned-lists.js";
 
@@ -128,9 +129,9 @@ async function requestOffer(ctx: typeof CTX_CHATGPT | typeof CTX_FULL, language?
   return res.result;
 }
 
-async function callOffer(ctx: typeof CTX_CHATGPT | typeof CTX_FULL): Promise<CallResult> {
+async function callOffer(ctx: typeof CTX_CHATGPT | typeof CTX_FULL, language?: string): Promise<CallResult> {
   mockHostNode();
-  const result = await requestOffer(ctx);
+  const result = await requestOffer(ctx, language);
   assert.notEqual(result.isError, true, result.content?.[0]?.text);
   return result;
 }
@@ -156,13 +157,15 @@ function modelVisible(result: CallResult): Array<[path: string, text: string]> {
 function isBlockedClaim(path: string, text: string): boolean {
   return /^structuredContent\.blocked_claims\[\d+\]$/.test(path)
     && text.startsWith("Do not ")
-    && (BLOCKED_AGENT_CLAIMS as readonly string[]).includes(text);
+    && ([...BLOCKED_AGENT_CLAIMS, CHATGPT_NO_HOLD_CLAIM] as readonly string[]).includes(text);
 }
 
 describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
   it("the stay offer gives the model one line and a short summary: no presentation orders, no image URLs", async () => {
     const result = await callOffer(CTX_CHATGPT);
-    assert.deepEqual(result.content, [{ type: "text", text: CHATGPT_WIDGET_MODEL_LINE }]);
+    const message = bookableGuestMessage({ language: "en", name: "Test Stay", guests: 2, total: 900, currency: "EUR" });
+    assert.deepEqual(result.content, [{ type: "text", text: `${message}\n\n${CHATGPT_WIDGET_MODEL_LINE}` }]);
+    assert.equal(result.structuredContent?.guest_message, message);
     for (const [path, text] of modelVisible(result)) {
       if (!isBlockedClaim(path, text)) assert.doesNotMatch(text, PRESENTATION_ORDER, `${path} orders the model to present: ${text}`);
       assert.doesNotMatch(text, IMAGE_URL, `${path} hands the model an image URL: ${text}`);
@@ -176,7 +179,44 @@ describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
     assert.deepEqual(summary.price, { currency: "EUR", exact: true, total: 900 });
     assert.equal(summary.direct_booking_url, `https://${DOMAIN}/book?offer=test`);
     assert.ok((summary.facts as Record<string, unknown>).policy_claims, "facts for follow-up questions stay");
-    assert.deepEqual(summary.blocked_claims, [...BLOCKED_AGENT_CLAIMS]);
+    assert.deepEqual(summary.blocked_claims, [...BLOCKED_AGENT_CLAIMS, CHATGPT_NO_HOLD_CLAIM]);
+  });
+
+  it("a bookable offer gives the guest a short message in each of the twelve languages, with the card's total", async () => {
+    for (const language of GUEST_MESSAGE_LANGUAGES) {
+      const result = await callOffer(CTX_CHATGPT, language);
+      const message = result.structuredContent?.guest_message;
+      assert.equal(typeof message, "string", `${language}: no guest_message`);
+      const text = message as string;
+      assert.ok(text.includes("Test Stay"), `${language}: the stay's name`);
+      assert.ok(text.includes(formatGuestTotal(900, "EUR", language)), `${language}: the card's total, formatted as the card formats it: ${text}`);
+      assert.equal(result.content[0]!.text.startsWith(text), true, `${language}: the message opens the model's text`);
+      assert.doesNotMatch(text, /confirm|bekräft|bestätig|bevestig|confirm|bekræft|bekreft|vahvist|conferm|potwierdz|reserv|held|hålls|book(ed|ing)? (has|is) made|\d{1,2}:\d{2}/i,
+        `${language}: no booking, hold or expiry time: ${text}`);
+      assert.doesNotMatch(text, PRESENTATION_ORDER, `${language}: ${text}`);
+    }
+    assert.equal(guestMessageLanguage("nb-NO"), "no");
+    assert.equal(guestMessageLanguage("xx"), "en");
+  });
+
+  it("the guest message follows the guest count in each language's plural forms", () => {
+    const de = (guests: number) => bookableGuestMessage({ language: "de", name: "Lakeview Home", guests, total: 5400, currency: "SEK" });
+    assert.equal(de(2), `Lakeview Home ist für diese Daten verfügbar. Der verifizierte Gesamtpreis für 2 Gäste beträgt ${formatGuestTotal(5400, "SEK", "de")}.`);
+    assert.match(de(1) ?? "", /für 1 Gast beträgt/);
+    const pl = (guests: number) => bookableGuestMessage({ language: "pl", name: "X", guests, total: 1, currency: "EUR" }) ?? "";
+    assert.match(pl(1), /dla 1 gościa/);
+    assert.match(pl(5), /dla 5 gości/);
+    const ar = (guests: number) => bookableGuestMessage({ language: "ar", name: "X", guests, total: 1, currency: "EUR" }) ?? "";
+    assert.match(ar(1), /ضيف واحد/);
+    assert.match(ar(2), /ضيفين/);
+    assert.equal(bookableGuestMessage({ language: "de", name: "", guests: 2, total: 1, currency: "SEK" }), null, "no name, no message");
+  });
+
+  it("an offer that is not bookable carries no guest message and no total", async () => {
+    mockHostNode({ availability: { available: false, source: "official_host_domain", reason: "not_available" } });
+    const result = await requestOffer(CTX_CHATGPT, "de");
+    assert.equal(result.structuredContent?.guest_message, undefined);
+    assert.doesNotMatch(result.content[0]!.text, /verfügbar\. Der verifizierte/);
   });
 
   it("the widget still gets the full offer, photos included, only in _meta", async () => {
