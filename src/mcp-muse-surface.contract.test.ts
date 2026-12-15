@@ -144,10 +144,17 @@ async function callOffer(ctx = CTX_MUSE): Promise<any> {
 }
 
 describe("Muse surface (/mcp/muse)", () => {
-  it("tools/list serves exactly the four read-only tools", async () => {
-    const tools = (await rpc("tools/list", undefined)).result.tools as Array<{ name: string; annotations: { readOnlyHint?: boolean } }>;
+  it("tools/list serves exactly the four tools, three read-only, with the /mcp annotations", async () => {
+    const tools = (await rpc("tools/list", undefined)).result.tools as Array<{ name: string; annotations: Record<string, unknown> }>;
+    const full = (await rpc("tools/list", undefined, CTX_FULL)).result.tools as Array<{ name: string; annotations: Record<string, unknown> }>;
     assert.deepEqual(tools.map((t) => t.name).sort(), [...MUSE_TOOL_NAMES].sort());
-    for (const t of tools) assert.equal(t.annotations.readOnlyHint, true, `${t.name} is read-only`);
+    for (const t of tools) {
+      // Since hemmabo-smart-stays #4039 the offer tool's host node may store
+      // the signed price until the offer expires: a Write in Muse §3.2.
+      assert.equal(t.annotations.readOnlyHint, t.name !== "vrp_get_verified_stay_offer", `${t.name} readOnlyHint`);
+      assert.equal(t.annotations.destructiveHint, false, `${t.name} is not destructive`);
+      assert.deepEqual(t.annotations, full.find((f) => f.name === t.name)?.annotations, `${t.name}: same annotations as /mcp`);
+    }
   });
 
   it("tool descriptions and parameter descriptions state facts, no orders", async () => {

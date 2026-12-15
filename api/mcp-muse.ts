@@ -1,7 +1,7 @@
 /**
  * Meta Muse MCP surface — dedicated endpoint /mcp/muse.
  *
- * Serves the SAME server as /mcp, restricted to the four read-only tools in
+ * Serves the SAME server as /mcp, restricted to the four tools in
  * MUSE_TOOL_NAMES (lib/muse-surface.ts), with factual tool descriptions and
  * results that carry facts only: no text that instructs the agent (Muse
  * Connector Guidelines §3.2, platform.muse.ai/docs). /mcp and /mcp/chatgpt

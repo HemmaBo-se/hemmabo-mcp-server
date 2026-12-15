@@ -1,7 +1,7 @@
 /**
  * ChatGPT (OpenAI Apps) MCP surface — dedicated endpoint /mcp/chatgpt.
  *
- * Serves the SAME server as /mcp but restricted to the read-only discovery +
+ * Serves the SAME server as /mcp but restricted to the discovery +
  * cryptographic-verification tools in CHATGPT_TOOL_NAMES (api/mcp.ts).
  * No in-chat booking, checkout, or host onboarding — required
  * for OpenAI App Review (physical-goods-only / no digital services).
