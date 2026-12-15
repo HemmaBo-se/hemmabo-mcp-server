@@ -171,8 +171,12 @@ async function callOffer(surface: McpSurface): Promise<any> {
  * Returns the rendered booking link and what a click on it opens.
  */
 function runOfferCard(toolOutput: unknown, toolResponseMetadata: unknown) {
-  const script = /<script>([\s\S]*)<\/script>/.exec(VERIFIED_STAY_OFFER_NATIVE_HTML)?.[1];
-  assert.ok(script, "the card carries its script");
+  // Our own template has exactly one inline script: take the text between its
+  // opening and closing tag. Not a sanitizer, only a slice of a known string.
+  const open = VERIFIED_STAY_OFFER_NATIVE_HTML.indexOf("<script>");
+  const close = VERIFIED_STAY_OFFER_NATIVE_HTML.lastIndexOf("</script>");
+  assert.ok(open >= 0 && close > open, "the card carries its script");
+  const script = VERIFIED_STAY_OFFER_NATIVE_HTML.slice(open + "<script>".length, close);
   const opened: string[] = [];
   const clickHandlers: Function[] = [];
   function stub(): any {
