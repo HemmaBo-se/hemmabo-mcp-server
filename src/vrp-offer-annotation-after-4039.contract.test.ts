@@ -18,13 +18,31 @@
 import { afterEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { handleJsonRpc, type McpSurface } from "../api/mcp.js";
 import { primeHostOwnedLists } from "../lib/host-owned-lists.js";
+import { VERIFIED_STAY_OFFER_NATIVE_HTML } from "../lib/apps-widget-html.js";
 
 afterEach(() => mock.restoreAll());
 
 const DOMAIN = "stay-example.com";
+// The host node's property ids are UUIDs.
+const PROPERTY_ID = "123e4567-e89b-42d3-a456-426614174000";
+// Dates relative to the test run: a fixed date would expire and the offer
+// rules (lib/vrp.ts checkOfferRules) would then refuse the offer.
+function dayFromNow(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+}
+const CHECK_IN = dayFromNow(60);
+const NIGHT_2 = dayFromNow(61);
+const CHECK_OUT = dayFromNow(62);
+// The offer id the host's checkout accepts, copied from hemmabo-smart-stays
+// contracts/ts/held-offer.ts:43-44 @ d96433cc53f17d8e4e140a500fcb2b52c6129436
+// (SIGNED_OFFER_ID_RE). An id that does not match is refused there as
+// malformed_offer_id, so the fixture must match it.
+const HOST_CHECKOUT_OFFER_ID_RE =
+  /^vrp_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_([1-9]\d{0,2})_(\d{13})$/;
 const OFFER_TOOL = "vrp_get_verified_stay_offer";
 const OFFER_ANNOTATIONS = {
   title: "Get Verified Stay Offer",
@@ -91,9 +109,11 @@ function mockHostNode(): { offerRequests: string[]; issuedUrls: string[] } {
     if (url.pathname === "/api/verified-stay-offer") {
       offerRequests.push(url.toString());
       const n = offerRequests.length;
-      const offerId = `vrp_prop-test_2027-02-14_2027-02-16_2_${1_800_000_000_000 + n}`;
+      // As the node builds it (api/verified-stay-offer.ts:294): property,
+      // dates, guests and the signing time in milliseconds.
+      const offerId = `vrp_${PROPERTY_ID}_${CHECK_IN}_${CHECK_OUT}_2_${Date.now() + n}`;
       // A signed link with characters a careless rebuild would change.
-      const directBookingUrl = `https://${DOMAIN}/book?check_in=2027-02-14&check_out=2027-02-16&guests=2&channel=agent&offer_id=${offerId}`;
+      const directBookingUrl = `https://${DOMAIN}/book?check_in=${CHECK_IN}&check_out=${CHECK_OUT}&guests=2&channel=agent&offer_id=${offerId}`;
       issuedUrls.push(directBookingUrl);
       const offer = {
         kind: "verified_stay_offer",
@@ -102,8 +122,8 @@ function mockHostNode(): { offerRequests: string[]; issuedUrls: string[] } {
         node_id: DOMAIN,
         generated_at: new Date().toISOString(),
         valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
-        request: { check_in: "2027-02-14", check_out: "2027-02-16", nights: 2, guests: 2 },
-        property: { id: "prop-test", name: "Test Stay", domain: DOMAIN },
+        request: { check_in: CHECK_IN, check_out: CHECK_OUT, nights: 2, guests: 2 },
+        property: { id: PROPERTY_ID, name: "Test Stay", domain: DOMAIN },
         availability: { available: true, source: "official_host_domain", reason: null },
         price: {
           currency: "EUR",
@@ -113,8 +133,8 @@ function mockHostNode(): { offerRequests: string[]; issuedUrls: string[] } {
           exact: true,
           no_add_on_fees: true,
           breakdown: [
-            { date: "2027-02-14", nightly_rate: 450 },
-            { date: "2027-02-15", nightly_rate: 450 },
+            { date: CHECK_IN, nightly_rate: 450 },
+            { date: NIGHT_2, nightly_rate: 450 },
           ],
           adjustments: [],
           reconciliation: { nightly_subtotal: 900, adjustments_total: 0, computed_total: 900, matches_quoted_total: true },
@@ -138,10 +158,80 @@ function mockHostNode(): { offerRequests: string[]; issuedUrls: string[] } {
 async function callOffer(surface: McpSurface): Promise<any> {
   const res = await rpc(surface, "tools/call", {
     name: OFFER_TOOL,
-    arguments: { domain: DOMAIN, checkIn: "2027-02-14", checkOut: "2027-02-16", guests: 2, language: "en" },
+    arguments: { domain: DOMAIN, checkIn: CHECK_IN, checkOut: CHECK_OUT, guests: 2, language: "en" },
   });
   assert.notEqual(res.result?.isError, true, res.result?.content?.[0]?.text);
   return res.result;
+}
+
+/**
+ * Runs the ChatGPT offer card's own script (VERIFIED_STAY_OFFER_NATIVE_HTML)
+ * in a VM with a minimal stand-in DOM and window.openai, the way ChatGPT
+ * hands the tool result to the card (toolOutput + toolResponseMetadata).
+ * Returns the rendered booking link and what a click on it opens.
+ */
+function runOfferCard(toolOutput: unknown, toolResponseMetadata: unknown) {
+  const script = /<script>([\s\S]*)<\/script>/.exec(VERIFIED_STAY_OFFER_NATIVE_HTML)?.[1];
+  assert.ok(script, "the card carries its script");
+  const opened: string[] = [];
+  const clickHandlers: Function[] = [];
+  function stub(): any {
+    const target: any = function () { return stub(); };
+    return new Proxy(target, {
+      get(t, p) {
+        if (p === Symbol.toPrimitive) return () => "";
+        if (p === "length") return 0;
+        if (p in t && p !== "name") return t[p];
+        return stub();
+      },
+      set(t, p, v) { t[p] = v; return true; },
+      apply() { return stub(); },
+    });
+  }
+  const root: any = {
+    innerHTML: "", style: {}, classList: stub(), setAttribute() {}, addEventListener() {},
+    querySelectorAll: () => [], querySelector: () => null, appendChild() {}, getAttribute: () => null,
+  };
+  function bookLinkTag(): string | null {
+    return /<a[^>]*id="bookLink"[^>]*>/.exec(root.innerHTML)?.[0] ?? null;
+  }
+  const document: any = {
+    getElementById(id: string) {
+      if (id === "root") return root;
+      if (id !== "bookLink" || !bookLinkTag()) return null;
+      return { style: {}, classList: stub(), setAttribute() {}, addEventListener(type: string, fn: Function) { if (type === "click") clickHandlers.push(fn); } };
+    },
+    querySelectorAll: () => [], querySelector: () => null, documentElement: stub(), body: stub(),
+    createElement: () => stub(), addEventListener() {}, readyState: "complete",
+  };
+  const window: any = {
+    openai: { toolOutput, toolResponseMetadata, openExternal: ({ href }: { href: string }) => { opened.push(href); } },
+    addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    navigator: { language: "en" }, location: { href: "https://example.test/" },
+  };
+  window.parent = window;
+  const noTimer = () => 0;
+  vm.runInContext(script, vm.createContext({
+    window, document, navigator: window.navigator, console,
+    setTimeout: noTimer, clearTimeout() {}, setInterval: noTimer, clearInterval() {}, requestAnimationFrame: noTimer,
+    Date, Intl, JSON, Math, Number, String, Object, Array, URL, RegExp, Error, Promise,
+    encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isFinite,
+    Image: function () { return stub(); }, ResizeObserver: function () { return stub(); },
+    MutationObserver: function () { return stub(); }, IntersectionObserver: function () { return stub(); },
+  }));
+  const tag = bookLinkTag();
+  const rawHref = tag ? /href="([^"]*)"/.exec(tag)?.[1] ?? null : null;
+  // The attribute value as a browser reads it (the card escapes & as &amp;).
+  const href = rawHref === null ? null : rawHref.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  return {
+    href,
+    click(): boolean {
+      let prevented = false;
+      for (const fn of clickHandlers) fn({ preventDefault() { prevented = true; } });
+      return prevented;
+    },
+    opened,
+  };
 }
 
 const SURFACES: McpSurface[] = ["full", "chatgpt", "muse"];
@@ -230,6 +320,24 @@ describe("vrp_get_verified_stay_offer annotations after #4039", () => {
     assert.match(offer.description, /does not reserve the dates, create a booking or take payment/);
     assert.match(offer.description, /host capacity check/);
     assert.match(offer.description, /Route booking only to the signed direct_booking_url/);
+  });
+
+  it("H: the fixture's offer id and link are the ones the host's checkout accepts", async () => {
+    const node = mockHostNode();
+    await callOffer("full");
+    const offerId = new URL(node.issuedUrls[0]).searchParams.get("offer_id");
+    assert.match(String(offerId), HOST_CHECKOUT_OFFER_ID_RE);
+  });
+
+  it("H: on /mcp/chatgpt the offer card's booking button opens exactly the signed link", async () => {
+    const node = mockHostNode();
+    const result = await callOffer("chatgpt");
+    const signed = node.issuedUrls[0];
+    assert.equal(result.structuredContent.direct_booking_url, signed, "the model sees the signed link");
+    const card = runOfferCard(result.structuredContent, result._meta);
+    assert.equal(card.href, signed, "the card's button points at the signed link");
+    assert.equal(card.click(), true, "the click goes through ChatGPT's openExternal");
+    assert.deepEqual(card.opened, [signed], "and opens the signed link, unchanged");
   });
 
   it("J: two identical calls are two offers: this server neither caches nor deduplicates them (idempotentHint false)", async () => {
