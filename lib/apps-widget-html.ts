@@ -308,7 +308,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
   var initializeId;
   var TOOL_LABELS = [
     "Search", "Availability", "Similar", "Compare",
-    "Host price", "Direct URL", "Host domain", "Stripe host",
+    "Host price", "Direct URL", "Host domain",
     "Policy", "Status", "VRP", "Verify node", "Stay offer"
   ];
 

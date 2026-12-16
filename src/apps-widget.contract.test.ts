@@ -195,6 +195,9 @@ describe("ChatGPT Apps verified stay widget", () => {
     assert.doesNotMatch(widgetHtml, /Stripe ACP checkout/);
     assert.doesNotMatch(widgetHtml, /Agent-ready checkout/i);
     assert.doesNotMatch(widgetHtml, /booking lifecycle/i);
+    // Claude directory review, 2026-12-16: the card holds no payment code. The
+    // only payment word it carried was an unused "Stripe host" label.
+    assert.doesNotMatch(widgetHtml, /stripe/i);
   });
 
   it("hydrates from both MCP Apps notifications and ChatGPT globals", () => {
