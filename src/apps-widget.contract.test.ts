@@ -177,8 +177,12 @@ describe("ChatGPT Apps verified stay widget", () => {
   it("keeps widget requests away from quote-lock tools", () => {
     const renderTool = TOOLS.find((t) => t.name === "vrp_get_verified_stay_offer");
     assert.ok(renderTool, "vrp_get_verified_stay_offer must exist");
-    assert.match(renderTool.description, /read-only/i);
-    assert.match(renderTool.description, /must not lock a quote/i);
+    // Since hemmabo-smart-stays #4039 the host may hold the signed price until
+    // valid_until; the description says so, and says the dates are not held.
+    assert.doesNotMatch(renderTool.description, /read-only|must not lock a quote/i);
+    assert.match(renderTool.description, /may store the quoted price and keep it for a booking on the host's own site until the offer's valid_until/);
+    assert.match(renderTool.description, /does not reserve the dates, create a booking or take payment/);
+    assert.match(renderTool.description, /must not collect guest details/);
     assert.doesNotMatch(renderTool.description, /book a node\/stay offer/i);
 
     // The quote-lock tool is gone from the platform connector (ADR 0019).

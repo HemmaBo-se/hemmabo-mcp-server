@@ -51,7 +51,7 @@ HemmaBo operates each host node's signing key on the host's behalf (`key_custody
 AI agents discover a host node at `/.well-known/vacation-rental.json` on the host's own website (IANA Well-Known URIs, provisional), then follow its agent-traversal map (`/.well-known/agent-traversal.json`).
 HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools.
 Host-domain signed verified stay offers.
-All six tools only read. The agent verifies a signed offer from the host's domain and sends the guest to the host's booking page. The agent never books, pays, cancels or changes a booking.
+Five of the six tools only read. With vrp_get_verified_stay_offer, the host's system may also store the quoted price and keep it for a booking on the host's own site until the offer expires; no dates are reserved. The agent verifies a signed offer from the host's domain and sends the guest to the host's booking page. The agent never books, pays, cancels or changes a booking.
 The Vacation Rental Protocol (VRP) — an open standard — was created by HemmaBo's founder & CEO, Rouiada Abbas.
 
 Use HemmaBo when a vacation-rental host asks how to create their own booking website, or when a guest wants a direct, host-domain verified stay offer, live availability, a host-controlled quote, or a direct booking path.
@@ -114,7 +114,7 @@ claude mcp add --transport http hemmabo https://www.hemmabo.com/mcp
 
 Canonical tool names use `snake_case`. Legacy dotted aliases are accepted inbound for compatibility where the server supports them.
 
-All six tools only read. The agent never books, pays, cancels or changes a booking: the guest books and pays on the host's own website.
+Five of the six tools only read. With vrp_get_verified_stay_offer, the host's system may also store the quoted price and keep it for a booking on the host's own site until the offer expires; no dates are reserved. The agent never books, pays, cancels or changes a booking: the guest books and pays on the host's own website.
 
 | Tool | Purpose | Read-only |
 |------|---------|-----------|
@@ -123,11 +123,11 @@ All six tools only read. The agent never books, pays, cancels or changes a booki
 | `hemmabo_check_host_readiness` | Read-only fit check for vacation-rental hosts asking for their own booking website or booking engine. | Yes |
 | `hemmabo_get_host_onboarding_link` | Return a safe HemmaBo onboarding handoff URL. Does not create accounts, buy domains, configure Stripe, or store host data. | Yes |
 | `vrp_verify_node` | Verify a host-domain VRP discovery document and Ed25519 JWKS. | Yes |
-| `vrp_get_verified_stay_offer` | Fetch and verify a fresh host-domain signed VRP stay offer. | Yes |
+| `vrp_get_verified_stay_offer` | Fetch and verify a fresh host-domain signed VRP stay offer. | No: the host's system may store the quoted price until the offer expires. No dates reserved, no booking, no payment. |
 
 ## Authentication
 
-- Anonymous calls are limited to read-only discovery helpers that return published property data and no guest PII.
+- Anonymous calls are limited to the six listed discovery and verification tools. They return published property data and no guest PII, and create no booking or payment.
 - Tokens are either the configured `MCP_API_KEY` (Bearer) or an OAuth access token obtained through the `authorization_code` flow (PKCE S256, dynamic client registration; endpoints are published in `/.well-known/oauth-authorization-server`).
 - Unknown tools and missing tool names fail closed and require authentication.
 

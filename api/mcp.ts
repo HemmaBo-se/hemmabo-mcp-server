@@ -150,7 +150,9 @@ export const TOOLS = TOOL_SPECS.map((t) => {
 // OpenAI App Review requires the app surface to contain NO in-chat commerce
 // and NO digital-service/subscription onboarding (physical-goods-only rule).
 // The dedicated /mcp/chatgpt endpoint (api/mcp-chatgpt.ts) therefore exposes
-// ONLY the read-only discovery + cryptographic-verification tools listed below.
+// ONLY the discovery + cryptographic-verification tools listed below (none
+// books or pays; vrp_get_verified_stay_offer's host may store the quoted
+// price until the offer expires, hemmabo-smart-stays #4039).
 // Any booking/checkout/host-onboarding tool is invisible in tools/list and
 // rejected in tools/call on this surface; all booking/payment happens on the
 // host's own website (via vrp_get_verified_stay_offer's returned URL).
@@ -159,7 +161,7 @@ export const TOOLS = TOOL_SPECS.map((t) => {
 // MCP registry / Smithery / Glama / every other client — stays byte-for-byte
 // unchanged. Do NOT reuse this set to gate any other surface.
 // /mcp/muse (api/mcp-muse.ts, lib/muse-surface.ts) is the Meta Muse surface:
-// the four read-only tools with factual descriptions and results without
+// the four discovery and verification tools with factual descriptions and results without
 // agent-directed text. Additive like the ChatGPT surface; /mcp and
 // /mcp/chatgpt are unchanged.
 export type McpSurface = "full" | "chatgpt" | "muse";
@@ -653,9 +655,13 @@ export async function handleJsonRpc(
 registerToolSchemas(TOOLS);
 
 //
-// Tools that may be invoked without a Bearer token. These are pure read-only
-// discovery and pricing helpers; they perform no writes, no Stripe calls, and
-// return no PII. Canonical snake_case names are exposed via tools/list; the
+// Tools that may be invoked without a Bearer token. These are discovery,
+// verification and pricing helpers; they make no Stripe calls, create no
+// booking or payment, and return no PII. One is not read-only:
+// vrp_get_verified_stay_offer reaches the host's own public offer endpoint,
+// which may store a copy of the signed price until the offer expires
+// (hemmabo-smart-stays #4039). That endpoint is itself anonymous, so a token
+// here would protect nothing. Canonical snake_case names are exposed via tools/list; the
 // aliases in lib/tools.ts TOOL_NAME_ALIASES (dotted names, and the names before
 // the 6.0.0 rename) stay accepted inbound.
 //
@@ -779,20 +785,20 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     return res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: envelope.code, message: envelope.message } });
   }
 
-  // Auth model: public read; every listed tool is read-only (ADR 0019).
+  // Auth model: public read (ADR 0019). Every listed tool is anonymous; all
+  // but vrp_get_verified_stay_offer are read-only (see ANON_TOOLS).
   // - initialize / tools/list / prompts/* / ping: anonymous (registry discovery).
-  // - tools/call for ANON_TOOLS: anonymous. These are pure read-only discovery
-  //   and pricing helpers. Same data is published on the host's public website,
+  // - tools/call for ANON_TOOLS: anonymous. These are discovery, verification
+  //   and pricing helpers that create no booking or payment. Same data is published on the host's public website,
   //   and Supabase RLS restricts properties/snapshot reads to published rows.
   //   Bookings reads from these tools (availability gap detection) only return
   //   boolean availability + blocked-date ranges, never PII.
   // - tools/call for any name not in ANON_TOOLS (unknown or removed tools):
   //   requires a Bearer token (MCP_API_KEY or OAuth access token) — fail closed.
   const requestMessages = envelope.requests;
-  // ChatGPT surface: the only callable tools are the three anonymous read-only
-  // ones; every other tool is rejected in handleJsonRpc before any execution,
+  // ChatGPT surface: the only callable tools are the three anonymous ones; every other tool is rejected in handleJsonRpc before any execution,
   // so the Bearer gate is unnecessary here (the allowlist replaces it).
-  // The same holds for /mcp/muse: its four tools are anonymous and read-only.
+  // The same holds for /mcp/muse: its four tools are anonymous.
   const requiresAuth = surface === "chatgpt" || surface === "muse" ? false : requestMessages.some(isAuthRequiredMessage);
   if (requiresAuth) {
     const authorization = Array.isArray(req.headers["authorization"])

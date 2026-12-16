@@ -34,14 +34,14 @@
     },
     "vrp_get_verified_stay_offer": {
       "annotations": {
-        "readOnlyHint": true,
+        "readOnlyHint": false,
         "openWorldHint": true,
         "destructiveHint": false
       },
       "justifications": {
-        "read_only_justification": "Fetches and verifies a signed host-domain stay offer without mutating booking, payment, or profile data.",
+        "read_only_justification": "Not read-only: when the host's system issues a bookable signed offer, it may store a copy of that offer's price, keyed by the offer's own id and valid only until the offer's valid_until, and the host's checkout then charges that total. The tool does not reserve dates, create a booking, collect guest details or take payment.",
         "open_world_justification": "Calls open host-domain VRP endpoints and validates Ed25519 signatures using the domain JWKS.",
-        "destructive_justification": "Verification is read-only and returns the host's own website URL; it never creates a booking or a payment."
+        "destructive_justification": "Additive only: each call may add one new price copy on the host's system that expires with the offer. Nothing is deleted or overwritten, no dates are reserved, and no booking or payment is created."
       }
     }
   },

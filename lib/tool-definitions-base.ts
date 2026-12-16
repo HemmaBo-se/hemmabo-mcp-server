@@ -66,6 +66,12 @@ export interface ToolAnnotations {
   title: string;
   readOnlyHint: boolean;
   destructiveHint: boolean;
+  /**
+   * MCP 2025-11-25: meaningful only when readOnlyHint is false (default false).
+   * Set it explicitly on a tool that is not read-only; leave it out on a
+   * read-only tool (src/mcp-tool-annotations.contract.test.ts).
+   */
+  idempotentHint?: boolean;
   openWorldHint: boolean;
 }
 

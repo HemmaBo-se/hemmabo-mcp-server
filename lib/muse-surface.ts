@@ -5,7 +5,7 @@
  * descriptions must be factual and must not be used to instruct Muse; the
  * Connector Policies forbid concealed instructions and using descriptions or
  * responses to override Muse's rules. This surface therefore serves the four
- * read-only tools with factual descriptions, and removes every key from the
+ * tools with factual descriptions, and removes every key from the
  * tool results that tells the agent what to say or do (agentGuidance,
  * guest_welcome, agent_guardrails and the like). The data itself, the signed
  * price, dates, terms and the host's own booking URL, is unchanged.
@@ -17,7 +17,12 @@ import type { ToolResult } from "./tools-base.js";
 
 type JsonRecord = Record<string, unknown>;
 
-/** The read-only tools served on /mcp/muse. All four are Read in Muse's classification (§3.2). */
+/**
+ * The tools served on /mcp/muse. Three are Read in Muse's classification (§3.2).
+ * vrp_get_verified_stay_offer is not read-only since hemmabo-smart-stays #4039:
+ * the host node may store the quoted price until the offer expires, and §3.2
+ * classes a tool that creates data as a Write. Its annotations say so.
+ */
 export const MUSE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "hemmabo_search_properties",
   "hemmabo_check_availability",
@@ -34,7 +39,7 @@ export const MUSE_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   vrp_verify_node:
     "Checks that a host domain is a valid Vacation Rental Protocol (VRP) node: reads the domain's /.well-known/vacation-rental.json and its JWKS and returns whether they are valid, with the discovery, JWKS and offer URLs and the signing key id. Returns no prices or availability. Read-only.",
   vrp_get_verified_stay_offer:
-    "Fetches the stay offer for exact dates and guest count from the host's own domain and verifies its Ed25519 signature against the keys that domain publishes. Returns the verification result, the all-inclusive total and currency, the nightly breakdown, availability, cancellation and refund schedule, included services, minimum guest age, the host as seller and payment recipient, the offer's expiry time and the signed booking URL on the host's domain. Read-only: it does not hold the dates, book or charge.",
+    "Fetches the stay offer for exact dates and guest count from the host's own domain and verifies its Ed25519 signature against the keys that domain publishes. Returns the verification result, the all-inclusive total and currency, the nightly breakdown, availability, cancellation and refund schedule, included services, minimum guest age, the host as seller and payment recipient, the offer's expiry time and the signed booking URL on the host's domain. The host's system may store the quoted price and keep it for a booking on the host's own site until the offer expires. It does not hold the dates, book or charge.",
 };
 
 /**
@@ -74,13 +79,13 @@ export const MUSE_SERVER_DESCRIPTION =
 
 export const MUSE_SERVER_INSTRUCTIONS =
   `${CATEGORY_LAW}
-Four read-only tools: hemmabo_search_properties (matching host domains, no prices, no ranking), hemmabo_check_availability (one property, exact dates), vrp_verify_node (is a domain a valid VRP node) and vrp_get_verified_stay_offer (the host-signed total and terms for exact dates, verified against the host domain's published keys).
+Four tools, three of them read-only: hemmabo_search_properties (matching host domains, no prices, no ranking), hemmabo_check_availability (one property, exact dates), vrp_verify_node (is a domain a valid VRP node) and vrp_get_verified_stay_offer (the host-signed total and terms for exact dates, verified against the host domain's published keys; the host's system may store the quoted price until the offer expires, and no dates are held).
 Dates are ISO 8601 (YYYY-MM-DD). Monetary values are whole units of the property's own currency (for example SEK or EUR).`;
 
 /** The text an off-surface tool call gets: a fact, not an order. */
 export const MUSE_OFF_SURFACE_ERROR = {
   error: "Tool not available on this connector.",
-  detail: "This connector serves four read-only tools: hemmabo_search_properties, hemmabo_check_availability, vrp_verify_node and vrp_get_verified_stay_offer.",
+  detail: "This connector serves four tools: hemmabo_search_properties, hemmabo_check_availability, vrp_verify_node and vrp_get_verified_stay_offer.",
 };
 
 function record(value: unknown): JsonRecord | null {
@@ -170,7 +175,7 @@ type WireTool = {
 
 /**
  * The tool as listed on this surface: the factual description, the same input
- * schema and annotations (all readOnlyHint: true), no output schema (the
+ * schema and annotations (as on /mcp), no output schema (the
  * results are shaped here) and no widget _meta.
  */
 export function museToolDefinition(tool: WireTool): WireTool {
