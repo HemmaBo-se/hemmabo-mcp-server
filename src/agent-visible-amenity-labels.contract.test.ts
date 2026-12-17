@@ -22,6 +22,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildPropertySignals, formatAmenityLabel } from "../lib/tools-base.js";
 import { amenitiesFromDiscovery } from "../lib/vrp.js";
+import { NO_POLICY_FACTS, type PolicyFacts } from "../lib/search-requirements.js";
+
+/** Claims and policy answers for one node (2026-12-17: policy signals come from these, never the old checkbox). */
+const claimsOf = (affirmed: string[], negated: string[] = []) => ({
+  affirmed: new Set(affirmed),
+  negated: new Set(negated),
+  known: new Set([...affirmed, ...negated]),
+});
+const policyOf = (p: Partial<PolicyFacts>): PolicyFacts => ({ ...NO_POLICY_FACTS, ...p });
 
 describe("formatAmenityLabel — no raw snake_case token reaches a guest surface", () => {
   it("formats canonical tokens as human labels", () => {
@@ -159,18 +168,29 @@ describe("buildPropertySignals — canonical tokens, not DB column names", () =>
   });
 
   it("outdoor_smoking_only suppresses the contradictory smoking_allowed", () => {
+    // 2026-12-17: from the host's two smoking claims, not the old checkboxes.
     const signals = buildPropertySignals(
       { smoking_allowed: true, outdoor_smoking_only: true },
-      noClaims,
+      claimsOf(["smoking_outdoor"], ["smoking_indoor"]),
+      policyOf({ smokingPolicy: "outdoor_only" }),
     );
     assert.ok(signals);
     assert.deepEqual(signals.policies, ["outdoor_smoking_only"]);
   });
 
   it("smoking_allowed alone still emits (nothing to contradict)", () => {
-    const signals = buildPropertySignals({ smoking_allowed: true }, noClaims);
+    const signals = buildPropertySignals(
+      {},
+      claimsOf(["smoking_outdoor", "smoking_indoor"]),
+      policyOf({ smokingPolicy: "allowed" }),
+    );
     assert.ok(signals);
     assert.deepEqual(signals.policies, ["smoking_allowed"]);
+  });
+
+  it("2026-12-17: the old smoking checkboxes alone are not a host answer and are not returned", () => {
+    const signals = buildPropertySignals({ smoking_allowed: true, outdoor_smoking_only: true }, noClaims, policyOf({}));
+    assert.equal(signals?.policies, undefined);
   });
 });
 
@@ -185,10 +205,12 @@ describe("buildPropertySignals — explicit host NOs (LS-1)", () => {
         negated: new Set(["pets_cats"]),
         known: new Set(["pets_dogs", "pets_cats"]),
       },
+      policyOf({ petPolicy: "allowed" }),
     );
     assert.ok(signals);
     assert.deepEqual(signals.policies_negated, ["pets_cats"]);
-    assert.deepEqual(signals.policies.sort(), ["allows_dogs", "allows_pets"]);
+    // pet_friendly is the older name of allows_pets: the same answer.
+    assert.deepEqual(signals.policies.sort(), ["allows_dogs", "allows_pets", "pet_friendly"]);
   });
 
   it("non-policy negations (piano) do NOT leak into policies_negated", () => {
@@ -208,15 +230,18 @@ describe("buildPropertySignals — explicit host NOs (LS-1)", () => {
     const signals = buildPropertySignals(
       { allows_pets: true },
       { affirmed: new Set<string>(), negated: new Set<string>(), known: new Set<string>() },
+      policyOf({ petPolicy: "allowed" }),
     );
     assert.ok(signals);
     assert.equal("policies_negated" in signals, false);
   });
 
-  it("no claims at all (un-migrated node) → signals unchanged, no crash", () => {
+  it("no claims and no policy answer (un-migrated node) → the old pets checkbox is not shown as a yes, no crash", () => {
+    // 2026-12-17: before, allows_pets came from the checkbox and could not be
+    // sent back as a requirement; now only the host's pet policy decides.
     const signals = buildPropertySignals({ allows_pets: true }, undefined);
-    assert.ok(signals);
-    assert.equal("policies_negated" in signals, false);
+    assert.equal(signals?.policies, undefined);
+    assert.equal(signals !== null && "policies_negated" in signals, false);
   });
 });
 
