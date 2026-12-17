@@ -197,7 +197,7 @@ const AMENITIES = {
   type: "array" as const,
   items: { type: "string" as const },
   description:
-    "Optional. Amenities the guest REQUIRES, as canonical names, e.g. ['hot_tub'] for 'with a hot tub' / 'med spabad', ['sauna'], ['pool'], ['wifi'], ['fireplace'], ['ev_charging']. A property matches only when its host has declared every one of them (affirmed); a host's no or an unanswered amenity is not a match. Put an amenity here only when the guest wants it — 'without a hot tub' / 'utan spabad' is NOT a hot-tub requirement (see excludedAmenities), and 'sauna or pool' is not a requirement for both: ask which. Omit for no amenity requirement.",
+    "Optional. Amenities the guest REQUIRES, as canonical names, e.g. ['hot_tub'] for 'with a hot tub' / 'med spabad', ['sauna'], ['pool'], ['wifi'], ['fireplace'], ['ev_charging']. A property matches only when its host has declared every one of them (affirmed); a host's no or an unanswered amenity is not a match. Put an amenity here only when the guest wants it — 'without a hot tub' / 'utan spabad' is NOT a hot-tub requirement (see excludedAmenities), and 'sauna or pool' is not a requirement for both: ask which. Policy and topic names are accepted too and decided by the host's own answers: 'allows_pets', 'allows_dogs' (or 'pets_dogs'), 'outdoor_smoking_only', 'allows_parties', 'remote_work_friendly' (wifi and a workspace, no speed), 'near_golf_course' or 'golf'. Every name returned in a result's signals can be sent back here unchanged. Omit for no amenity requirement.",
 } satisfies JsonSchemaField;
 
 const EXCLUDED_AMENITIES = {
@@ -225,12 +225,12 @@ const PROPERTY_LISTING_ITEM: JsonSchemaField = {
     available: { type: "boolean", description: "Always true in search results because unavailable properties are filtered out." },
     amenityFacts: {
       type: "object",
-      description: "Present when the search carried required amenities: the host's declared state for each of them — 'affirmed' (yes), 'negated' (no) or 'unknown' (the host has not answered).",
-      additionalProperties: { type: "string", enum: ["affirmed", "negated", "unknown"] },
+      description: "Present when the search carried required amenities: the host's declared state for each of them — 'affirmed' (yes), 'negated' (no), 'unknown' (the host has not answered) or 'conditional' (allowed with conditions or on request: the host decides, never a plain yes).",
+      additionalProperties: { type: "string", enum: ["affirmed", "negated", "unknown", "conditional"] },
     },
     signals: {
       type: "object",
-      description: "Optional. Host-declared canonical discovery flags for matching requests like dog-friendly, hot tub, crib, or hen party. Grouped: amenities / policies / suitability / setting (arrays of canonical English keys, e.g. 'allows_dogs', 'has_hot_tub', 'crib_available', 'bachelorette_party_friendly') plus bestForOccasions / targetAudience, plus policies_negated and amenities_negated: the host's EXPLICIT NOs from the claims ledger (e.g. 'pets_cats' there means cats are not allowed, 'hot_tub' in amenities_negated means there is no hot tub — relay as a clear, friendly no). Canonical keys — render them in the user's language. Match signals, not verified guarantees: the signed verified-stay-offer and the property page are authoritative; absence of a flag from both the affirmed groups and the negated lists means UNKNOWN, not 'no' — recommend asking the host.",
+      description: "Optional. Host-declared canonical discovery flags for matching requests like dog-friendly, hot tub, crib, or hen party. Grouped: amenities / policies / suitability / setting (arrays of canonical English keys, e.g. 'allows_dogs', 'hot_tub', 'crib_available', 'outdoor_smoking_only'); each one can be sent back unchanged in amenities plus bestForOccasions / targetAudience, plus policies_negated and amenities_negated: the host's EXPLICIT NOs from the claims ledger (e.g. 'pets_cats' there means cats are not allowed, 'hot_tub' in amenities_negated means there is no hot tub — relay as a clear, friendly no). Canonical keys — render them in the user's language. Match signals, not verified guarantees: the signed verified-stay-offer and the property page are authoritative; absence of a flag from both the affirmed groups and the negated lists means UNKNOWN, not 'no' — recommend asking the host.",
       additionalProperties: true,
     },
   },

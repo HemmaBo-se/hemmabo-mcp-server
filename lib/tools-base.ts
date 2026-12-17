@@ -27,12 +27,21 @@ import {
 } from "./ical-freshness.js";
 import { ID_BATCH, readAllInOrder } from "./read-all.js";
 import { normalizeCountryToIso } from "./geo-directional-core.js";
+import { canonicalAmenityClaimKey } from "./amenity-requirements.js";
 import {
-  canonicalAmenityClaimKey,
-  meetsAmenityConditions,
-  parseAmenityRequirements,
-  requiredAmenityFacts,
-} from "./amenity-requirements.js";
+  NO_POLICY_FACTS,
+  RULE_REPLACED_COLUMNS,
+  describeTerms,
+  meetsSearchTerms,
+  missesOnlyOnConditional,
+  parseSearchTerms,
+  policyFactsFromRows,
+  resolveTerm,
+  termFacts,
+  termState,
+  termsNeedPolicy,
+  type PolicyFacts,
+} from "./search-requirements.js";
 import { localizedAmenityLabel } from "./amenity-labels.js";
 import { resolveDirectionalTarget, propertyResolvesToRegion } from "./geo-directional-query.js";
 import {
@@ -268,18 +277,45 @@ function signalIsOn(
     if (token && claims && claims.known.has(token)) {
       return claims.affirmed.has(token);
     }
+  } else if (claims && claims.known.has(col)) {
+    // A policy / suitability / setting name the host has answered in the
+    // ledger (long_term_stays, near_beach, lakeside …): the answer decides,
+    // as for amenities, so the signal matches the requirement.
+    return claims.affirmed.has(col);
   }
   return row[col] === true;
+}
+
+/**
+ * A policy / suitability / setting name the search resolver also accepts as
+ * a requirement (search-requirements.ts) is returned only when that rule
+ * says yes for this node, from the host's own answers, never from the old
+ * checkbox. So every such signal can be sent back as a requirement with the
+ * same answer. Without the policy facts (`policy` undefined: not read, or
+ * the read failed) a rule that needs them is not returned: no answer is
+ * never shown as a yes.
+ */
+function ruleSignalIsOn(
+  col: string,
+  claims: PropertyClaims | undefined,
+  policy: PolicyFacts | undefined,
+): boolean {
+  if (resolveTerm(col).needsPolicy && !policy) return false;
+  return termState(col, { claims, policy: policy ?? NO_POLICY_FACTS }) === "affirmed";
 }
 
 export function buildPropertySignals(
   row: Record<string, unknown> | undefined,
   claims?: PropertyClaims,
+  policy?: PolicyFacts,
 ): PropertySignals | null {
-  if (!row) return null;
+  if (!row && !claims && !policy) return null;
+  row = row ?? {};
   const out: PropertySignals = {};
   for (const [group, cols] of Object.entries(SIGNAL_GROUPS)) {
-    let on = cols.filter((c) => signalIsOn(group, c, row, claims));
+    let on = cols.filter((c) =>
+      RULE_REPLACED_COLUMNS.has(c) ? ruleSignalIsOn(c, claims, policy) : signalIsOn(group, c, row!, claims),
+    );
     if (group === "amenities") {
       // Emit the CANONICAL claim token (hot_tub), never the internal column
       // name (has_hot_tub) — signalsGuidance promises canonical keys, and
@@ -400,10 +436,75 @@ async function readPropertyClaims(
   return { byId, failed: false };
 }
 
+/**
+ * The host's answers that are not amenity claims (search-requirements.ts
+ * PolicyFacts): the pet policy, the smoking and parties answers, and the
+ * host's own golf course rows. Read in full, like the claims: a failed read
+ * is reported, never taken as "no answer".
+ */
+async function readPolicyFacts(
+  client: SupabaseClient,
+  propertyIds: string[],
+): Promise<{ byId: Map<string, PolicyFacts>; failed: boolean }> {
+  const byId = new Map<string, PolicyFacts>();
+  const ids = Array.from(new Set(propertyIds)).sort();
+  if (ids.length === 0) return { byId, failed: false };
+  const props: Array<Record<string, unknown>> = [];
+  const policies: Array<Record<string, unknown>> = [];
+  const golf: Array<Record<string, unknown>> = [];
+  for (let start = 0; start < ids.length; start += ID_BATCH) {
+    const batch = ids.slice(start, start + ID_BATCH);
+    const [p, h, g] = await Promise.all([
+      readAllInOrder<Record<string, unknown>>((from, to) =>
+        client.from("properties").select("id, pet_policy").in("id", batch).order("id", { ascending: true }).range(from, to),
+      ),
+      readAllInOrder<Record<string, unknown>>((from, to) =>
+        client
+          .from("host_policies")
+          .select("property_id, smoking_policy, parties_events")
+          .in("property_id", batch)
+          .order("property_id", { ascending: true })
+          .range(from, to),
+      ),
+      readAllInOrder<Record<string, unknown>>((from, to) =>
+        client
+          .from("property_nearby_attractions")
+          .select("id, property_id, type, distance_km")
+          .in("property_id", batch)
+          .eq("type", "golf_course")
+          .order("property_id", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ]);
+    for (const read of [p, h, g]) {
+      if (read.failed) {
+        console.error("[search] policy facts query error:", read.message);
+        return { byId: new Map<string, PolicyFacts>(), failed: true };
+      }
+    }
+    props.push(...p.rows);
+    policies.push(...h.rows);
+    golf.push(...g.rows);
+  }
+  for (const id of ids) {
+    byId.set(
+      id,
+      policyFactsFromRows(
+        props.find((r) => r.id === id),
+        policies.find((r) => r.property_id === id),
+        golf.filter((r) => r.property_id === id && r.type === "golf_course"),
+      ),
+    );
+  }
+  return { byId, failed: false };
+}
+
 async function fetchPropertySignals(
   client: SupabaseClient,
   propertyIds: string[],
   claimsAlreadyRead?: Map<string, PropertyClaims>,
+  policyAlreadyRead?: Map<string, PolicyFacts>,
 ): Promise<Map<string, PropertySignals>> {
   const byId = new Map<string, PropertySignals>();
   if (propertyIds.length === 0) return byId;
@@ -414,23 +515,34 @@ async function fetchPropertySignals(
     // Amenity truth comes from the claims ledger (write-master); the detected-amenities
     // row supplies policy/suitability/setting signals + column-only amenities. Fetch both
     // in parallel — a claims-query failure degrades amenities to the legacy columns.
-    const [detected, claimsById] = await Promise.all([
+    const [detected, claimsById, policyRead] = await Promise.all([
       client
         .from("property_detected_amenities")
         .select(SIGNAL_SELECT_COLUMNS)
         .in("property_id", propertyIds),
       claimsAlreadyRead ? Promise.resolve(claimsAlreadyRead) : fetchPropertyClaims(client, propertyIds),
+      policyAlreadyRead
+        ? Promise.resolve({ byId: policyAlreadyRead, failed: false })
+        : readPolicyFacts(client, propertyIds).catch(() => ({ byId: new Map<string, PolicyFacts>(), failed: true })),
     ]);
     const { data, error } = detected;
     if (error) {
       console.error("[search] property signals query error:", error.message);
       return byId;
     }
-    if (!data) return byId;
-    for (const row of data as unknown as Array<Record<string, unknown>>) {
-      const pid = typeof row.property_id === "string" ? row.property_id : null;
-      const signals = buildPropertySignals(row, pid ? claimsById.get(pid) : undefined);
-      if (signals && pid) byId.set(pid, signals);
+    const rows = new Map<string, Record<string, unknown>>();
+    for (const row of (data ?? []) as unknown as Array<Record<string, unknown>>) {
+      if (typeof row.property_id === "string") rows.set(row.property_id, row);
+    }
+    // Every property, also one without a checkbox row: its signals come
+    // from the host's own answers.
+    for (const pid of propertyIds) {
+      const signals = buildPropertySignals(
+        rows.get(pid),
+        claimsById.get(pid),
+        policyRead.failed ? undefined : policyRead.byId.get(pid),
+      );
+      if (signals) byId.set(pid, signals);
     }
   } catch (e) {
     console.error("[search] property signals threw:", e instanceof Error ? e.message : String(e));
@@ -871,12 +983,12 @@ export async function executeTool(
       const { region, country, guests, checkIn, checkOut } = args as {
         region?: string; country?: string; guests: number; checkIn: string; checkOut: string;
       };
-      const amenityParse = parseAmenityRequirements(args.amenities);
+      const amenityParse = parseSearchTerms(args.amenities, "amenities");
       if (!amenityParse.ok) return toolError(amenityParse.error);
-      const requiredAmenities = amenityParse.required;
-      const excludedParse = parseAmenityRequirements(args.excludedAmenities);
-      if (!excludedParse.ok) return toolError(excludedParse.error.replace(/^amenities/, "excludedAmenities"));
-      const excludedAmenities = excludedParse.required;
+      const requiredAmenities = amenityParse.terms;
+      const excludedParse = parseSearchTerms(args.excludedAmenities, "excludedAmenities");
+      if (!excludedParse.ok) return toolError(excludedParse.error);
+      const excludedAmenities = excludedParse.terms;
       const contradictory = requiredAmenities.filter((k) => excludedAmenities.includes(k));
       if (contradictory.length > 0) {
         return toolError(`An amenity cannot be both required and excluded: ${contradictory.join(", ")}.`);
@@ -917,24 +1029,50 @@ export async function executeTool(
       // Only the host's affirmed claim counts; a failed claims read stops the
       // search instead of guessing in either direction.
       let claimsById: Map<string, PropertyClaims> | undefined;
+      let policyById: Map<string, PolicyFacts> | undefined;
       let matchedProperties = locationMatches;
+      let conditionalCount = 0;
+      const factsOf = (propertyId: string) => ({
+        claims: claimsById?.get(propertyId),
+        policy: policyById?.get(propertyId) ?? NO_POLICY_FACTS,
+      });
       if (conditionKeys.length > 0) {
-        const read = await readPropertyClaims(supabase, locationMatches.map((p) => p.id));
+        const ids = locationMatches.map((p) => p.id);
+        const read = await readPropertyClaims(supabase, ids);
         if (read.failed) {
           return toolError("The host-declared amenities cannot be read right now, so the required amenities cannot be checked. Try again shortly.");
         }
         claimsById = read.byId;
+        // A policy, derived or topic name needs the host's policy answers too;
+        // a failed read stops the search, as for the claims.
+        if (termsNeedPolicy(conditionKeys)) {
+          const policyRead = await readPolicyFacts(supabase, ids);
+          if (policyRead.failed) {
+            return toolError("The hosts' policy answers cannot be read right now, so the required conditions cannot be checked. Try again shortly.");
+          }
+          policyById = policyRead.byId;
+        }
         matchedProperties = locationMatches.filter((p) =>
-          meetsAmenityConditions(claimsById!.get(p.id), requiredAmenities, excludedAmenities),
+          meetsSearchTerms(factsOf(p.id), requiredAmenities, excludedAmenities),
         );
+        conditionalCount = locationMatches.filter((p) =>
+          missesOnlyOnConditional(factsOf(p.id), requiredAmenities, excludedAmenities),
+        ).length;
       }
       const amenityFactsOf = (propertyId: string) =>
         conditionKeys.length > 0
-          ? { amenityFacts: requiredAmenityFacts(claimsById?.get(propertyId), conditionKeys) }
+          ? { amenityFacts: termFacts(factsOf(propertyId), conditionKeys) }
           : {};
+      const unrecognizedTerms = conditionKeys.filter(
+        (t) =>
+          resolveTerm(t).basis === "unrecognized" &&
+          // A name some node in the place has answered is a real claim key.
+          !locationMatches.some((p) => claimsById?.get(p.id)?.known.has(t)),
+      );
+      const noHostSourceTerms = conditionKeys.filter((t) => resolveTerm(t).basis === "no_host_source");
       // Discovery signals: one prefetch for all matched properties (service-role — the flags
       // are public, shown on the property page, so they must reach anonymous agent calls too).
-      const signalsById = await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById);
+      const signalsById = await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById, policyById);
       const results = [];
       const unavailableMatches = [];
       let anyMinNightsViolation = false;
@@ -1068,8 +1206,12 @@ export async function executeTool(
                   amenities: requiredAmenities,
                   ...(excludedAmenities.length > 0 ? { excludedAmenities } : {}),
                   amenityRequirement: {
-                    rule: "A property matches only when the host has declared every required amenity (affirmed) and has declared every excluded amenity absent (negated). An unanswered amenity matches neither: it is not a confirmed yes and not a confirmed no.",
+                    rule: "A property matches only when the host has declared every required amenity (affirmed) and has declared every excluded amenity absent (negated). An unanswered amenity matches neither: it is not a confirmed yes and not a confirmed no. 'conditional' (allowed with conditions, or on request) matches neither: it is never a plain yes.",
                     nodesWithoutConfirmedAmenities: locationMatches.length - matchedProperties.length,
+                    ...(conditionalCount > 0 ? { nodesWithConditionalAnswer: conditionalCount } : {}),
+                    terms: describeTerms(conditionKeys),
+                    ...(unrecognizedTerms.length > 0 ? { unrecognizedTerms } : {}),
+                    ...(noHostSourceTerms.length > 0 ? { noHostSourceTerms } : {}),
                   },
                 }
               : {}),
@@ -1083,10 +1225,14 @@ export async function executeTool(
                   ? "Requested dates are unavailable. Offer the alternativeDates for the matched property instead of ending the conversation."
                   : matchedProperties.length > 0
                     ? "Matching properties were found, but the requested dates are unavailable and the host node offered no next available window. Ask whether the guest can change month or guest count."
-                    : conditionKeys.length > 0 && locationMatches.length > 0
-                      ? "No property in this location and capacity has a host-declared yes for every required amenity (and a host-declared no for every excluded one). Say so plainly; do not suggest a property that lacks it. Ask whether the guest can drop a requirement or widen the destination."
+                    : conditionKeys.length > 0 && locationMatches.length > 0 && (unrecognizedTerms.length > 0 || noHostSourceTerms.length > 0)
+                      ? `No property was confirmed, but not because hosts said no: ${[...unrecognizedTerms, ...noHostSourceTerms].join(", ")} ${unrecognizedTerms.length + noHostSourceTerms.length === 1 ? "is" : "are"} not something hosts answer here (see amenityRequirement.terms). Do NOT tell the guest that no stay exists. Ask what the guest needs in concrete terms (for example a crib, or wifi and a workspace), or search without that requirement and tell the guest to ask the host.`
+                      : conditionKeys.length > 0 && conditionalCount > 0
+                        ? "No property has a plain yes for every requirement, but amenityRequirement.nodesWithConditionalAnswer properties allow it with conditions or on request. Say that plainly: it may be possible, and the host decides. Do NOT call it a yes. Offer to search without that requirement so the guest can ask the host."
+                        : conditionKeys.length > 0 && locationMatches.length > 0
+                          ? "No property in this location and capacity has a host-declared yes for every required amenity (and a host-declared no for every excluded one). Say so plainly; do not suggest a property that lacks it. Ask whether the guest can drop a requirement or widen the destination."
                       : "No published property matched the location and capacity. Ask for a broader destination or fewer guests.",
-            signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered. For anything absent from both lists the answer is UNKNOWN, not 'no': say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
+            signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered, conditional = allowed with conditions or on request (the host decides; never a plain yes). Every name in `signals` can be sent back unchanged in `amenities`. For anything absent from both lists the answer is UNKNOWN, not 'no': say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
           }, null, 2),
         }],
       };
