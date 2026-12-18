@@ -27,7 +27,7 @@ import {
 } from "./ical-freshness.js";
 import { ID_BATCH, readAllInOrder } from "./read-all.js";
 import { normalizeCountryToIso } from "./geo-directional-core.js";
-import { canonicalAmenityClaimKey } from "./amenity-requirements.js";
+import { claimKeysAnswered, normalizeAmenityRequirement } from "./amenity-requirements.js";
 import {
   NO_POLICY_FACTS,
   RULE_REPLACED_COLUMNS,
@@ -348,6 +348,7 @@ export function buildPropertySignals(
     const amenitiesNegated = amenitySignalClaimKeys().filter((k) => claims.negated.has(k));
     if (amenitiesNegated.length > 0) out.amenities_negated = amenitiesNegated;
   }
+  if (claims) addEveryAnsweredClaim(out, claims);
   for (const [col, label] of Object.entries(SIGNAL_ARRAY_FIELDS)) {
     const v = row[col];
     if (Array.isArray(v)) {
@@ -356,6 +357,37 @@ export function buildPropertySignals(
     }
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Every yes and no the host has given in the claims ledger, not only the
+ * fixed lists above (VD review 2026-12-18: dishwasher and washing machine
+ * affirmed, baby bath negated, all missing from the base answer, while the
+ * guidance called anything missing UNKNOWN). A claim joins `amenities`
+ * (affirmed) or `amenities_negated` (negated) when its key is a name search
+ * accepts (it has a label, the same test resolveTerm uses), when no group
+ * already shows it, and when it is not a policy claim (those have their own
+ * lists). Source: the host's own ledger rows. Nothing is inferred.
+ */
+function addEveryAnsweredClaim(out: PropertySignals, claims: PropertyClaims): void {
+  const shown = new Set<string>();
+  for (const [group, values] of Object.entries(out)) {
+    if (!Array.isArray(values)) continue;
+    for (const v of values) {
+      shown.add(v);
+      if (group !== "policies_negated") {
+        const k = normalizeAmenityRequirement(v);
+        if (k) shown.add(k);
+      }
+    }
+  }
+  const policyKeys = new Set<string>(POLICY_NEGATION_CLAIM_KEYS);
+  const searchable = (k: string) =>
+    !shown.has(k) && !policyKeys.has(k) && localizedAmenityLabel(k, "en") !== null;
+  const yes = Array.from(claims.affirmed).filter(searchable).sort();
+  const no = Array.from(claims.negated).filter(searchable).sort();
+  if (yes.length > 0) out.amenities = [...(out.amenities ?? []), ...yes];
+  if (no.length > 0) out.amenities_negated = [...(out.amenities_negated ?? []), ...no];
 }
 
 /**
@@ -416,11 +448,13 @@ async function readPropertyClaims(
       byId.set(pid, entry);
     }
     // Canonical key (bbq → grill), as the web core and the offer view read
-    // it, so a requirement and a claim always meet under one name.
-    const canonical = canonicalAmenityClaimKey(key);
-    entry.known.add(canonical);
-    if (r.state === "affirmed") entry.affirmed.add(canonical);
-    if (r.state === "negated") entry.negated.add(canonical);
+    // it, so a requirement and a claim always meet under one name. A
+    // narrower alias (free_parking_onsite) also keeps its own key.
+    for (const k of claimKeysAnswered(key)) {
+      entry.known.add(k);
+      if (r.state === "affirmed") entry.affirmed.add(k);
+      if (r.state === "negated") entry.negated.add(k);
+    }
   }
   // A key the node states both ways (an alias row and its canonical row
   // disagree) is neither a yes nor a no: unknown. It stays in `known`, so
@@ -1232,7 +1266,7 @@ export async function executeTool(
                         : conditionKeys.length > 0 && locationMatches.length > 0
                           ? "No property in this location and capacity has a host-declared yes for every required amenity (and a host-declared no for every excluded one). Say so plainly; do not suggest a property that lacks it. Ask whether the guest can drop a requirement or widen the destination."
                       : "No published property matched the location and capacity. Ask for a broader destination or fewer guests.",
-            signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered, conditional = allowed with conditions or on request (the host decides; never a plain yes). Every name in `signals` can be sent back unchanged in `amenities`. For anything absent from both lists the answer is UNKNOWN, not 'no': say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
+            signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered, conditional = allowed with conditions or on request (the host decides; never a plain yes). Every name in `signals` can be sent back unchanged in `amenities`. `signals` lists every yes and no the host has given under a name search accepts. If the guest asks about something not in `signals`, do NOT call it unknown yet: run the same search again with that name in `amenities` and answer from its `amenityFacts`. Only when amenityFacts says unknown is there no verified information: then say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
           }, null, 2),
         }],
       };
