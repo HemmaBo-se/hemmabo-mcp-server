@@ -75,7 +75,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "acorn": "^8.19.0",
+    "acorn": "^8.19.2",
     "parse5": "^8.1.1",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
