@@ -26,6 +26,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { executeTool } from "../lib/tools.js";
 import { buildPropertySignals, type ToolClients } from "../lib/tools-base.js";
+import { claimKeysAnswered } from "../lib/amenity-requirements.js";
 import {
   GOLF_RADIUS_KM,
   NO_POLICY_FACTS,
@@ -217,10 +218,12 @@ describe("what already worked is kept", () => {
     for (const term of KEYS.yes) assert.ok((await search([term])).villa, term);
   });
 
-  it("the 79 together find the villa, as 75 conditions", async () => {
+  it("the 79 together find the villa, as 76 conditions", async () => {
     const { villa, json } = await search(KEYS.yes);
     assert.ok(villa);
-    assert.equal(json.amenities.length, 75);
+    // 75 until 2026-12-18; free_parking_onsite is now its own condition,
+    // no longer folded into parking (VD review 2026-12-18).
+    assert.equal(json.amenities.length, 76);
   });
 
   it("the 57 host no codes together, as exclusions, find the villa", async () => {
@@ -436,5 +439,128 @@ describe("names", () => {
     const { json } = await search(["helipad"]);
     assert.deepEqual(json.amenityRequirement.unrecognizedTerms, ["helipad"]);
     assert.match(json.agentGuidance, /not because hosts said no/);
+  });
+});
+
+/**
+ * VD review 2026-12-18 (ChatGPT, 140 calls, MCP 90797ef): the base answer
+ * showed 19 of the villa's 75 yes keys and 16 of its 57 no keys, while the
+ * guidance called anything missing UNKNOWN. Proven case, call 138: a targeted
+ * search gave dishwasher and washing_machine affirmed, baby_bath negated,
+ * none of them in the base answer. And free_parking_onsite was folded into
+ * parking, so a match did not prove the parking was free.
+ */
+describe("the base answer shows every yes and no the host has given", () => {
+  // The fixture's February is closed, so the signals are built the way the
+  // search builds them for an open stay: the villa's checkbox row, its
+  // ledger rows folded as readPropertyClaims folds them, its policy facts.
+  const villaSignals = () => {
+    const t = production();
+    const claims = { affirmed: new Set<string>(), negated: new Set<string>(), known: new Set<string>() };
+    for (const r of t.property_attested_claims.filter((r) => r.property_id === VILLA)) {
+      for (const k of claimKeysAnswered(String(r.claim_key))) {
+        claims.known.add(k);
+        (r.state === "affirmed" ? claims.affirmed : claims.negated).add(k);
+      }
+    }
+    const policy: PolicyFacts = {
+      petPolicy: "allowed", smokingPolicy: "outdoor_only", partiesEvents: "with_conditions", golfCourseKm: [1.8],
+    };
+    const row = t.property_detected_amenities.find((r) => r.property_id === VILLA);
+    return buildPropertySignals(row, claims, policy) as Record<string, string[]>;
+  };
+
+  it("dishwasher, washing machine and the parking answers are in amenities, baby bath in amenities_negated", () => {
+    const sig = villaSignals();
+    for (const k of ["dishwasher", "washing_machine", "free_parking_onsite", "free_street_parking", "paid_parking_onsite"]) {
+      assert.ok(sig.amenities.includes(k), k);
+    }
+    assert.ok(sig.amenities_negated.includes("baby_bath"));
+  });
+
+  it("every one of the villa's 79 yes and 57 no answers is in the base answer", () => {
+    const sig = villaSignals();
+    const shown = new Set(Object.values(sig).flat().map((v) => normalizeSearchTerm(v)));
+    // Policy claims are shown in the policy lists under the policy name.
+    const SHOWN_AS_POLICY: Record<string, string> = { pets_dogs: "allows_dogs", smoking_outdoor: "outdoor_smoking_only" };
+    const missingYes = KEYS.yes.filter((k) => !shown.has(normalizeSearchTerm(SHOWN_AS_POLICY[k] ?? k)));
+    const missingNo = KEYS.no.filter((k) => !shown.has(normalizeSearchTerm(k)));
+    assert.deepEqual(missingYes, []);
+    assert.deepEqual(missingNo, []);
+  });
+
+  it("every added name is a host answer, and a yes and its no never appear together", () => {
+    const sig = villaSignals();
+    const yes = new Set(sig.amenities);
+    for (const k of sig.amenities_negated) assert.ok(!yes.has(k), k);
+    const before = buildPropertySignals(production().property_detected_amenities[0], {
+      affirmed: new Set(), negated: new Set(), known: new Set(),
+    }, NO_POLICY_FACTS) as Record<string, string[]> | null;
+    const old = new Set(Object.values(before ?? {}).flat());
+    const answered = new Set([...KEYS.yes, ...KEYS.no].flatMap((k) => claimKeysAnswered(k)));
+    for (const k of [...sig.amenities, ...sig.amenities_negated]) {
+      assert.ok(answered.has(k) || old.has(k), `${k} is neither a host answer nor shown before`);
+    }
+  });
+
+  it("no answers, no added names: a node without ledger rows shows only what it showed before", () => {
+    const row = production().property_detected_amenities[0];
+    const empty = { affirmed: new Set<string>(), negated: new Set<string>(), known: new Set<string>() };
+    const sig = buildPropertySignals(row, empty, NO_POLICY_FACTS) as Record<string, string[]>;
+    assert.ok(!(sig.amenities ?? []).includes("dishwasher"));
+    assert.equal(sig.amenities_negated, undefined);
+  });
+
+  it("every new name can be sent back as a requirement and gives the same answer", async () => {
+    for (const k of ["dishwasher", "washing_machine", "free_parking_onsite"]) {
+      const r = await search([k]);
+      assert.equal((r.villa!.amenityFacts as Row)[k], "affirmed", k);
+    }
+    const r = await search([], ["baby_bath"]);
+    assert.ok(r.villa);
+  });
+
+  it("the guidance sends the agent to a targeted search before it calls anything unknown", async () => {
+    const { json } = await search(["hot_tub"]);
+    assert.doesNotMatch(json.signalsGuidance, /absent from both lists the answer is UNKNOWN/);
+    assert.match(json.signalsGuidance, /do NOT call it unknown yet/);
+    assert.match(json.signalsGuidance, /Only when amenityFacts says unknown/);
+  });
+});
+
+describe("free parking is answered only by the host's yes to free parking", () => {
+  const withClaims = async (affirmed: string[], amenities: string[]) => {
+    tables = production();
+    tables.property_attested_claims = claimRows(VILLA, affirmed, "affirmed");
+    failTable = null;
+    const r = await executeTool("hemmabo_search_properties", { ...STAY, amenities }, clients());
+    const json = JSON.parse(r.content[0]?.text ?? "{}");
+    const all = [...(json.properties ?? []), ...(json.unavailableMatches ?? [])] as Row[];
+    return { json, villa: all.find((p) => p.domain === "villaakerlyckan.se") };
+  };
+
+  it("parking alone does not match free_parking_onsite", async () => {
+    const { villa, json } = await withClaims(["parking"], ["free_parking_onsite"]);
+    assert.equal(villa, undefined);
+    assert.deepEqual(json.amenities, ["free_parking_onsite"]);
+  });
+
+  it("paid parking on site does not match free_parking_onsite", async () => {
+    const { villa } = await withClaims(["paid_parking_onsite"], ["free_parking_onsite"]);
+    assert.equal(villa, undefined);
+  });
+
+  it("the host's yes to free parking on site matches free_parking_onsite, and parking too", async () => {
+    const free = await withClaims(["free_parking_onsite"], ["free_parking_onsite"]);
+    assert.ok(free.villa);
+    const parking = await withClaims(["free_parking_onsite"], ["parking"]);
+    assert.ok(parking.villa);
+    assert.equal((parking.villa!.amenityFacts as Row).parking, "affirmed");
+  });
+
+  it("other aliases still fold as before (bbq is grill)", async () => {
+    const { villa, json } = await withClaims(["bbq"], ["bbq"]);
+    assert.ok(villa);
+    assert.deepEqual(json.amenities, ["grill"]);
   });
 });
