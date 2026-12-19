@@ -74,6 +74,24 @@ function token<T extends string>(raw: unknown, allowed: readonly T[]): T | null 
   return (allowed as readonly string[]).includes(lower) ? (lower as T) : null;
 }
 
+/**
+ * A stored distance in km, or null when the host gave none.
+ *
+ * smart-stays stores travel time («15 min by car») as `distance_km` null
+ * (contracts/ts/location-chips-core.ts attractionDistanceKm), and the host's
+ * own pages count only a number ≥ 0 (discovery-intents.ts golfNearbyFromSoT).
+ * `Number(null)` and `Number("")` are 0, so they are never converted: an
+ * unknown distance stays unknown (review point 2, 2026-12-19). A numeric
+ * string ("1.80", as PostgREST may send NUMERIC) is still read.
+ */
+function knownDistanceKm(raw: unknown): number | null {
+  let value: number;
+  if (typeof raw === "number") value = raw;
+  else if (typeof raw === "string" && /^\s*\d+(?:\.\d+)?\s*$/.test(raw)) value = Number(raw);
+  else return null;
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /** Normalize the raw database values; anything else is no answer. */
 export function policyFactsFromRows(
   property: Record<string, unknown> | undefined,
@@ -86,8 +104,8 @@ export function policyFactsFromRows(
     // parties-policy.ts: only the three canonical tokens are an answer.
     partiesEvents: token(hostPolicies?.parties_events, ["allowed", "with_conditions", "not_allowed"] as const),
     golfCourseKm: golfRows
-      .map((r) => (typeof r.distance_km === "number" ? r.distance_km : Number(r.distance_km)))
-      .filter((d) => Number.isFinite(d) && d >= 0),
+      .map((r) => knownDistanceKm(r.distance_km))
+      .filter((d): d is number => d !== null),
   };
 }
 
