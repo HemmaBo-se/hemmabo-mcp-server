@@ -13,6 +13,7 @@
  */
 import {
   daysBetween,
+  HOST_ERROR_CODES,
   HostServiceError,
   isIsoDate,
   LIST_KNOCKS_MAX_DAYS,
@@ -264,6 +265,18 @@ async function checkStay(host: HostContext, args: Record<string, unknown>, servi
 }
 
 /**
+ * The agreed code from B's error. B's adapter may throw its own class with the
+ * same name and code, so the check reads those two, not the class. Anything
+ * else is temporarily_unavailable, and no message is kept.
+ */
+export function serviceErrorCode(err: unknown): HostErrorCode {
+  if (err instanceof HostServiceError) return err.code;
+  const e = err as { name?: unknown; code?: unknown } | null;
+  if (e && e.name === "HostServiceError" && (HOST_ERROR_CODES as readonly unknown[]).includes(e.code)) return e.code as HostErrorCode;
+  return "temporarily_unavailable";
+}
+
+/**
  * Runs one private host tool for a verified host. Never throws: B's errors
  * become one of the three agreed codes, anything else becomes
  * temporarily_unavailable, and no message from B or a stack reaches the result.
@@ -286,6 +299,6 @@ export async function runHostTool(
       ? await listKnocks(host, args, service, t, locale)
       : await checkStay(host, args, service, t, locale, now);
   } catch (err) {
-    return errorResult(t, err instanceof HostServiceError ? err.code : "temporarily_unavailable");
+    return errorResult(t, serviceErrorCode(err));
   }
 }

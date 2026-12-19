@@ -266,6 +266,19 @@ describe("no requests versus unreadable", () => {
     assert.equal(sc(r).items, undefined);
   });
 
+  it("B's own error class with the agreed name and code keeps its code; another name does not", async () => {
+    const { hostA } = setup();
+    class HostServiceError extends Error { readonly code = "access_denied"; constructor() { super("x"); this.name = "HostServiceError"; } }
+    const foreign: HostStayService = {
+      async listKnocks() { throw new HostServiceError(); },
+      async checkStay() { throw Object.assign(new Error("y"), { name: "OtherError", code: "access_denied" }); },
+    };
+    const a = await runHostTool("hemmabo_list_host_knocks", { propertyId: "p-1", from: "2027-02-01", to: "2027-03-01" }, hostA, foreign, NOW);
+    assert.equal(sc(a).error, "access_denied");
+    const b = await runHostTool("hemmabo_check_host_stay", EXAMPLE, hostA, foreign, NOW);
+    assert.equal(sc(b).error, "temporarily_unavailable");
+  });
+
   it("an unexpected failure in B leaks nothing", async () => {
     const { hostA } = setup();
     const broken: HostStayService = {
