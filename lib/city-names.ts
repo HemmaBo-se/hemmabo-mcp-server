@@ -1,0 +1,67 @@
+/**
+ * A host's city in other languages, for a host in any country (review
+ * point 1, 2026-12-19). A host in Italy writes «Firenze»; a guest's agent
+ * writes «Florence», «Florencia» or «Florencja» and must find the same stay.
+ * Until now search matched a city only by the host's own spelling.
+ *
+ * Source: GeoNames cities15000, CC BY 4.0 (lib/city-names-data.ts, generated
+ * by scripts/generate-city-names.mjs). The host's city text resolves to ONE
+ * GeoNames place inside the host's own country; the guest's phrase matches
+ * when it is one of that place's names, whole words in order. A text that
+ * names no place, or several places that the host's coordinates cannot tell
+ * apart, resolves to nothing and only the host's own text is matched, as
+ * before. The country check is not touched: «Florence» with country «USA»
+ * never reaches a stay in Italy. Match / no-match only: nothing here ranks,
+ * compares or reads another node.
+ */
+import DEFAULT_DATA, { type CityNamesData } from "./city-names-data.js";
+import { bareKey } from "./subdivision-names.js";
+
+type Place = readonly [number, number, ...string[]];
+
+/** Two same-named places in one country are told apart within this distance of the host. */
+export const CITY_PICK_RADIUS_KM = 25;
+
+function km(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const r = Math.PI / 180;
+  const a =
+    Math.sin(((lat2 - lat1) * r) / 2) ** 2 +
+    Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+const namesOfPlace = (p: Place): string[] => p.slice(2) as string[];
+
+/** Exactly one place, or one the host's coordinates single out; else null. */
+function pick(cands: Place[], lat: number | null | undefined, lon: number | null | undefined): Place | null {
+  if (cands.length === 1) return cands[0];
+  if (cands.length === 0 || typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return null;
+  }
+  const near = cands.filter((p) => km(lat, lon, p[0], p[1]) <= CITY_PICK_RADIUS_KM);
+  return near.length === 1 ? near[0] : null;
+}
+
+/**
+ * Every name of the host's city, or [] when the host's text resolves to no
+ * single place in the host's country. The place's own GeoNames name wins
+ * over an alternate name («Roma» is Rome, not a village that also has
+ * «Roma» among its other names).
+ */
+export function cityMatchNames(
+  countryIso: string | null,
+  city: unknown,
+  lat?: number | null,
+  lon?: number | null,
+  data: CityNamesData = DEFAULT_DATA,
+): string[] {
+  if (!countryIso || typeof city !== "string" || !city.trim()) return [];
+  const places = (data[countryIso] ?? []) as ReadonlyArray<Place>;
+  if (places.length === 0) return [];
+  const key = bareKey(city);
+  const byOwnName = places.filter((p) => bareKey(p[2]) === key);
+  const chosen = byOwnName.length > 0
+    ? pick(byOwnName, lat, lon)
+    : pick(places.filter((p) => namesOfPlace(p).some((n) => bareKey(n) === key)), lat, lon);
+  return chosen ? namesOfPlace(chosen) : [];
+}
