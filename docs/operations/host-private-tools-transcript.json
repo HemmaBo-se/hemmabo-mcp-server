@@ -39,7 +39,8 @@
               "min_nights_required": 3
             }
           ],
-          "truncated": false
+          "truncated": false,
+          "complete": true
         }
       }
     },
@@ -58,7 +59,7 @@
         "content": [
           {
             "type": "text",
-            "text": "Kontrollerat nu: 5 feb. 2027 – 7 feb. 2027, 2 nätter, 2 gäster: för kort vistelse, minst 3 nätter krävdes; ingen giltig bokningslänk.\nMed en extra natt (avresa 8 feb. 2027): 5 feb. 2027 – 8 feb. 2027, 3 nätter, 2 gäster: gick att boka; totalt för hela vistelsen 8 850,00 kr; prisuppgift utan prisgaranti, inget är bokat; ingen giltig bokningslänk."
+            "text": "Kontrollerat nu: 5 feb. 2027 – 7 feb. 2027, 2 nätter, 2 gäster: för kort vistelse, minst 3 nätter krävs; ingen giltig bokningslänk.\nMed en extra natt (avresa 8 feb. 2027): 5 feb. 2027 – 8 feb. 2027, 3 nätter, 2 gäster: går att boka; totalt för hela vistelsen 8 850,00 kr; prisuppgift utan prisgaranti, inget är bokat; ingen giltig bokningslänk."
           }
         ],
         "structuredContent": {
@@ -81,8 +82,8 @@
             "currency": null,
             "booking_url": null,
             "valid_until": null,
-            "price_without_guarantee": false,
-            "link_withheld": null
+            "price_basis": null,
+            "link_withheld": false
           },
           "alternative": {
             "check_in": "2027-02-05",
@@ -95,8 +96,8 @@
             "currency": "SEK",
             "booking_url": null,
             "valid_until": null,
-            "price_without_guarantee": true,
-            "link_withheld": null
+            "price_basis": "current_rules_no_price_guarantee",
+            "link_withheld": false
           },
           "alternative_status": "checked"
         }

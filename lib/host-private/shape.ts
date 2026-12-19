@@ -4,13 +4,12 @@
  * B's answer is read field by field into a fresh object: only the contract's
  * fields survive (no guest names, IPs, keys or identifiers, whatever B or a
  * test adapter sends). On top of B's own rules, C refuses on its own:
- *   - a booking link for anything but a bookable stay with a total, a
- *     currency and a validity time that has not passed;
- *   - a booking link that is not https on the property's own domain;
+ *   - any booking link or validity time: the host's check is read-only and
+ *     no verified offer stands behind it;
  *   - a price for a stay that is not bookable (price_unavailable and unknown
  *     included);
  *   - an answer for other dates, guests or property than asked.
- * A refused link is replaced by null and reported as a reason, never guessed.
+ * A refused link is replaced by null, never guessed.
  */
 import {
   addDays,
@@ -27,6 +26,7 @@ import {
   type KnockItem,
   type ListKnocksResponse,
   type OutcomeCode,
+  PRICE_BASIS_NO_GUARANTEE,
   type StayResult,
 } from "./contract.js";
 
@@ -53,81 +53,73 @@ function positiveInt(v: unknown): number | null {
   return Number.isInteger(v) && (v as number) > 0 ? (v as number) : null;
 }
 
-export function shapeListKnocks(raw: unknown, from: string, to: string): ListKnocksResponse {
+/**
+ * complete is false when B said truncated or C dropped a row it could not
+ * show. An empty, incomplete list is never "no requests" (independent review
+ * 2026-12-19, point 4: 50 incomplete rows before a valid one, truncated=true).
+ */
+export type ShapedKnocks = ListKnocksResponse & { complete: boolean };
+
+export function shapeListKnocks(raw: unknown, from: string, to: string): ShapedKnocks {
   const r = rec(raw);
   if (!r || r.version !== 1 || !Array.isArray(r.items) || typeof r.truncated !== "boolean") broken();
   const items: KnockItem[] = [];
+  let dropped = 0;
   for (const entry of r.items as unknown[]) {
     const e = rec(entry);
     if (!e) broken();
     const guests = positiveInt(e.guests);
     // Only complete stay questions inside the asked arrival range are shown.
-    if (!isIsoDate(e.check_in) || !isIsoDate(e.check_out) || guests === null) continue;
-    if (daysBetween(e.check_in, e.check_out) < 1) continue;
-    if (e.check_in < from || e.check_in >= to) continue;
-    if (typeof e.observed_at !== "string" || Number.isNaN(Date.parse(e.observed_at))) continue;
+    const showable =
+      isIsoDate(e.check_in) && isIsoDate(e.check_out) && guests !== null &&
+      daysBetween(e.check_in, e.check_out) >= 1 && e.check_in >= from && e.check_in < to &&
+      typeof e.observed_at === "string" && !Number.isNaN(Date.parse(e.observed_at));
+    if (!showable) {
+      dropped++;
+      continue;
+    }
     const code = outcome(e.outcome_code);
     items.push({
-      check_in: e.check_in,
-      check_out: e.check_out,
-      guests,
-      observed_at: new Date(Date.parse(e.observed_at)).toISOString(),
+      check_in: e.check_in as string,
+      check_out: e.check_out as string,
+      guests: guests as number,
+      observed_at: new Date(Date.parse(e.observed_at as string)).toISOString(),
       outcome_code: code,
       min_nights_required: minNights(code, e.min_nights_required),
     });
   }
   const truncated = r.truncated === true || items.length > LIST_KNOCKS_MAX_ROWS;
-  return { version: 1, items: items.slice(0, LIST_KNOCKS_MAX_ROWS), truncated };
+  return { version: 1, items: items.slice(0, LIST_KNOCKS_MAX_ROWS), truncated, complete: !truncated && dropped === 0 };
 }
 
-/** Why C withheld a link B sent. Facts for the summary; never the link itself. */
-export type LinkWithheld = "not_bookable" | "no_valid_until" | "expired" | "foreign_domain" | "no_price";
+/**
+ * The one way to say "a price without a price guarantee", shared with B
+ * (B's price_basis, hemmabo-smart-stays #4094): set when a total is shown,
+ * null when there is none. C sets it itself from the total; it never takes
+ * B's value on trust.
+ */
 
 export type ShapedStay = StayResult & {
-  /** true: a current calculation without a verified offer, so no price guarantee. */
-  price_without_guarantee: boolean;
-  link_withheld: LinkWithheld | null;
+  price_basis: typeof PRICE_BASIS_NO_GUARANTEE | null;
+  /** true when the adapter sent a link or a validity time, which this read-only check never passes on. */
+  link_withheld: boolean;
 };
 
-function onPropertyDomain(url: string, domain: string): boolean {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return false;
-  }
-  const host = u.hostname.toLowerCase();
-  const apex = domain.toLowerCase().replace(/^www\./, "");
-  return u.protocol === "https:" && !u.port && !u.username && !u.password && (host === apex || host === `www.${apex}`);
-}
-
-function shapeStay(raw: unknown, expect: { check_in: string; check_out: string; guests: number }, property: HostProperty, now: Date): ShapedStay {
+function shapeStay(raw: unknown, expect: { check_in: string; check_out: string; guests: number }, now: Date): ShapedStay {
+  void now;
   const s = rec(raw);
   if (!s) broken();
   if (s.check_in !== expect.check_in || s.check_out !== expect.check_out || s.guests !== expect.guests) broken();
   const nights = daysBetween(expect.check_in, expect.check_out);
   if (s.nights !== nights) broken();
   const code = outcome(s.outcome_code);
-  const bookable = code === "bookable";
-  const total = bookable && isDecimalString(s.total) && isCurrencyCode(s.currency) ? s.total : null;
+  const total = code === "bookable" && isDecimalString(s.total) && isCurrencyCode(s.currency) ? s.total : null;
   const currency = total !== null ? (s.currency as string) : null;
-
-  let booking_url: string | null = null;
-  let valid_until: string | null = null;
-  let link_withheld: LinkWithheld | null = null;
-  const sentLink = typeof s.booking_url === "string" && s.booking_url !== "";
-  if (sentLink) {
-    const until = typeof s.valid_until === "string" ? Date.parse(s.valid_until) : Number.NaN;
-    if (!bookable) link_withheld = "not_bookable";
-    else if (total === null) link_withheld = "no_price";
-    else if (Number.isNaN(until)) link_withheld = "no_valid_until";
-    else if (until <= now.getTime()) link_withheld = "expired";
-    else if (!onPropertyDomain(s.booking_url as string, property.domain)) link_withheld = "foreign_domain";
-    else {
-      booking_url = s.booking_url as string;
-      valid_until = new Date(until).toISOString();
-    }
-  }
+  // The host's check is a read-only check: no verified offer stands behind it,
+  // so it never carries a booking link or a validity time, whatever an adapter
+  // sends (independent review 2026-12-19, point 5: a link on the right domain
+  // with other dates and nine guests was passed as verified).
+  const sentLink = (typeof s.booking_url === "string" && s.booking_url !== "") || (typeof s.valid_until === "string" && s.valid_until !== "");
   return {
     check_in: expect.check_in,
     check_out: expect.check_out,
@@ -137,10 +129,10 @@ function shapeStay(raw: unknown, expect: { check_in: string; check_out: string; 
     min_nights_required: minNights(code, s.min_nights_required),
     total,
     currency,
-    booking_url,
-    valid_until,
-    price_without_guarantee: total !== null && booking_url === null,
-    link_withheld,
+    booking_url: null,
+    valid_until: null,
+    price_basis: total !== null ? PRICE_BASIS_NO_GUARANTEE : null,
+    link_withheld: sentLink,
   };
 }
 
@@ -154,12 +146,12 @@ export type ShapedCheck = {
 export function shapeCheckStay(
   raw: unknown,
   asked: { check_in: string; check_out: string; guests: number; try_one_extra_night: boolean },
-  property: HostProperty,
+  _property: HostProperty,
   now: Date,
 ): ShapedCheck {
   const r = rec(raw);
   if (!r || r.version !== 1) broken();
-  const requested = shapeStay(r.requested, asked, property, now);
+  const requested = shapeStay(r.requested, asked, now);
   let status: AlternativeStatus = (["not_requested", "not_applicable", "checked", "unavailable_to_check"] as const).includes(
     r.alternative_status as AlternativeStatus,
   )
@@ -174,7 +166,6 @@ export function shapeCheckStay(
       alternative = shapeStay(
         r.alternative,
         { check_in: asked.check_in, check_out: addDays(asked.check_out, 1), guests: asked.guests },
-        property,
         now,
       );
     } catch {

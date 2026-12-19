@@ -72,6 +72,14 @@ export type StayResult = {
   valid_until: string | null;
 };
 
+/**
+ * How a price without a price guarantee is named, in C's output and in B's
+ * (hemmabo-smart-stays #4094 price_basis): this value when a total is shown,
+ * null otherwise. Added to version 1 after the independent review of
+ * 2026-12-19 (point 5); a reader of version 1 that does not know it loses nothing.
+ */
+export const PRICE_BASIS_NO_GUARANTEE = "current_rules_no_price_guarantee" as const;
+
 export type CheckStayResponse = {
   version: 1;
   requested: StayResult;

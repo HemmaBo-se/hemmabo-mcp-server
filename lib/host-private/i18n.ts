@@ -16,13 +16,17 @@ export type HostLanguage = (typeof HOST_LANGUAGES)[number];
 type Plural = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string };
 
 export type HostStrings = {
+  /** History: what was recorded then (past tense). */
   reason: Record<Exclude<OutcomeCode, "min_nights">, string> & { min_nights: string; min_nights_n: string };
+  /** Today's check: what the rules give now (present tense). unknown here is a failed check now, never "not recorded". */
+  reasonNow: Record<Exclude<OutcomeCode, "min_nights">, string> & { min_nights: string; min_nights_n: string };
   nights: Plural;
   guests: Plural;
   requests: Plural;
   knocksHeader: string;
   knocksNone: string;
   truncated: string;
+  knocksIncomplete: string;
   automated: string;
   then: string;
   now: string;
@@ -44,6 +48,19 @@ export type HostStrings = {
 };
 
 const sv: HostStrings = {
+  reasonNow: {
+    bookable: "går att boka",
+    min_nights: "för kort vistelse",
+    min_nights_n: "för kort vistelse, minst {n} krävs",
+    max_nights: "längre än den längsta tillåtna vistelsen",
+    capacity: "fler gäster än boendet tar emot",
+    outside_window: "utanför bokningsfönstret",
+    calendar_conflict: "datumen är inte lediga i kalendern",
+    stale_calendar: "kalendern kunde inte läsas eller är inte aktuell, så det går inte att avgöra nu",
+    price_unavailable: "inget pris kan sättas just nu",
+    unknown: "kunde inte avgöras just nu",
+  },
+  knocksIncomplete: "Listan kunde inte läsas fullständigt, så den visar inte om det fanns förfrågningar. Välj en kortare period.",
   reason: {
     bookable: "gick att boka",
     min_nights: "för kort vistelse",
@@ -83,6 +100,19 @@ const sv: HostStrings = {
 };
 
 const en: HostStrings = {
+  reasonNow: {
+    bookable: "bookable",
+    min_nights: "too short",
+    min_nights_n: "too short, at least {n} required",
+    max_nights: "longer than the longest allowed stay",
+    capacity: "more guests than the property takes",
+    outside_window: "outside the booking window",
+    calendar_conflict: "the dates are not free in the calendar",
+    stale_calendar: "the calendar could not be read or is not up to date, so it cannot be decided now",
+    price_unavailable: "no price can be set right now",
+    unknown: "could not be decided right now",
+  },
+  knocksIncomplete: "The list could not be read in full, so it does not show whether there were requests. Choose a shorter period.",
   reason: {
     bookable: "bookable",
     min_nights: "too short",
@@ -122,6 +152,19 @@ const en: HostStrings = {
 };
 
 const de: HostStrings = {
+  reasonNow: {
+    bookable: "buchbar",
+    min_nights: "zu kurz",
+    min_nights_n: "zu kurz, mindestens {n} erforderlich",
+    max_nights: "länger als der längste erlaubte Aufenthalt",
+    capacity: "mehr Gäste, als die Unterkunft aufnimmt",
+    outside_window: "außerhalb des Buchungszeitraums",
+    calendar_conflict: "die Daten sind im Kalender nicht frei",
+    stale_calendar: "der Kalender konnte nicht gelesen werden oder ist nicht aktuell, daher lässt es sich jetzt nicht entscheiden",
+    price_unavailable: "derzeit kann kein Preis ermittelt werden",
+    unknown: "konnte gerade nicht entschieden werden",
+  },
+  knocksIncomplete: "Die Liste konnte nicht vollständig gelesen werden; sie zeigt daher nicht, ob es Anfragen gab. Wählen Sie einen kürzeren Zeitraum.",
   reason: {
     bookable: "buchbar",
     min_nights: "zu kurz",
@@ -161,6 +204,19 @@ const de: HostStrings = {
 };
 
 const fr: HostStrings = {
+  reasonNow: {
+    bookable: "réservable",
+    min_nights: "séjour trop court",
+    min_nights_n: "séjour trop court, au moins {n} requises",
+    max_nights: "plus long que le séjour maximal autorisé",
+    capacity: "plus de voyageurs que le logement n’en accueille",
+    outside_window: "hors de la période de réservation",
+    calendar_conflict: "les dates ne sont pas libres dans le calendrier",
+    stale_calendar: "le calendrier n’a pas pu être lu ou n’est pas à jour, on ne peut donc pas trancher maintenant",
+    price_unavailable: "aucun prix ne peut être établi pour le moment",
+    unknown: "impossible de trancher pour le moment",
+  },
+  knocksIncomplete: "La liste n’a pas pu être lue en entier ; elle ne montre donc pas s’il y a eu des demandes. Choisissez une période plus courte.",
   reason: {
     bookable: "réservable",
     min_nights: "séjour trop court",
@@ -200,6 +256,19 @@ const fr: HostStrings = {
 };
 
 const da: HostStrings = {
+  reasonNow: {
+    bookable: "kan bookes",
+    min_nights: "for kort ophold",
+    min_nights_n: "for kort ophold, mindst {n} kræves",
+    max_nights: "længere end det længst tilladte ophold",
+    capacity: "flere gæster end boligen har plads til",
+    outside_window: "uden for bookingvinduet",
+    calendar_conflict: "datoerne er ikke ledige i kalenderen",
+    stale_calendar: "kalenderen kunne ikke læses eller er ikke opdateret, så det kan ikke afgøres nu",
+    price_unavailable: "der kan ikke sættes en pris lige nu",
+    unknown: "kunne ikke afgøres lige nu",
+  },
+  knocksIncomplete: "Listen kunne ikke læses fuldt ud, så den viser ikke, om der var forespørgsler. Vælg en kortere periode.",
   reason: {
     bookable: "kunne bookes",
     min_nights: "for kort ophold",
@@ -239,6 +308,19 @@ const da: HostStrings = {
 };
 
 const no: HostStrings = {
+  reasonNow: {
+    bookable: "kan bookes",
+    min_nights: "for kort opphold",
+    min_nights_n: "for kort opphold, minst {n} kreves",
+    max_nights: "lengre enn det lengste tillatte oppholdet",
+    capacity: "flere gjester enn boligen tar imot",
+    outside_window: "utenfor bookingvinduet",
+    calendar_conflict: "datoene er ikke ledige i kalenderen",
+    stale_calendar: "kalenderen kunne ikke leses eller er ikke oppdatert, så det kan ikke avgjøres nå",
+    price_unavailable: "ingen pris kan settes akkurat nå",
+    unknown: "kunne ikke avgjøres akkurat nå",
+  },
+  knocksIncomplete: "Listen kunne ikke leses fullstendig, så den viser ikke om det fantes forespørsler. Velg en kortere periode.",
   reason: {
     bookable: "kunne bookes",
     min_nights: "for kort opphold",
@@ -278,6 +360,19 @@ const no: HostStrings = {
 };
 
 const fi: HostStrings = {
+  reasonNow: {
+    bookable: "varattavissa",
+    min_nights: "liian lyhyt oleskelu",
+    min_nights_n: "liian lyhyt oleskelu, vähintään {n} vaaditaan",
+    max_nights: "pidempi kuin pisin sallittu oleskelu",
+    capacity: "enemmän vieraita kuin kohteeseen mahtuu",
+    outside_window: "varausikkunan ulkopuolella",
+    calendar_conflict: "päivät eivät ole vapaina kalenterissa",
+    stale_calendar: "kalenteria ei voitu lukea tai se ei ole ajan tasalla, joten asiaa ei voi ratkaista nyt",
+    price_unavailable: "hintaa ei voi määrittää juuri nyt",
+    unknown: "ei voitu ratkaista juuri nyt",
+  },
+  knocksIncomplete: "Luetteloa ei voitu lukea kokonaan, joten se ei näytä, oliko kyselyjä. Valitse lyhyempi jakso.",
   reason: {
     bookable: "varattavissa",
     min_nights: "liian lyhyt oleskelu",
@@ -317,6 +412,19 @@ const fi: HostStrings = {
 };
 
 const nl: HostStrings = {
+  reasonNow: {
+    bookable: "boekbaar",
+    min_nights: "te kort verblijf",
+    min_nights_n: "te kort verblijf, minstens {n} vereist",
+    max_nights: "langer dan het langst toegestane verblijf",
+    capacity: "meer gasten dan de accommodatie ontvangt",
+    outside_window: "buiten de boekingsperiode",
+    calendar_conflict: "de data zijn niet vrij in de kalender",
+    stale_calendar: "de kalender kon niet worden gelezen of is niet actueel, dus het valt nu niet te bepalen",
+    price_unavailable: "er kan nu geen prijs worden bepaald",
+    unknown: "kon nu niet worden bepaald",
+  },
+  knocksIncomplete: "De lijst kon niet volledig worden gelezen, dus ze toont niet of er aanvragen waren. Kies een kortere periode.",
   reason: {
     bookable: "boekbaar",
     min_nights: "te kort verblijf",
@@ -356,6 +464,19 @@ const nl: HostStrings = {
 };
 
 const es: HostStrings = {
+  reasonNow: {
+    bookable: "reservable",
+    min_nights: "estancia demasiado corta",
+    min_nights_n: "estancia demasiado corta, se exigen al menos {n}",
+    max_nights: "más larga que la estancia máxima permitida",
+    capacity: "más huéspedes de los que admite el alojamiento",
+    outside_window: "fuera del periodo de reserva",
+    calendar_conflict: "las fechas no están libres en el calendario",
+    stale_calendar: "no se pudo leer el calendario o no está actualizado, así que no se puede decidir ahora",
+    price_unavailable: "ahora no se puede fijar un precio",
+    unknown: "no se pudo decidir en este momento",
+  },
+  knocksIncomplete: "No se pudo leer la lista completa, así que no muestra si hubo solicitudes. Elija un periodo más corto.",
   reason: {
     bookable: "reservable",
     min_nights: "estancia demasiado corta",
@@ -395,6 +516,19 @@ const es: HostStrings = {
 };
 
 const it: HostStrings = {
+  reasonNow: {
+    bookable: "prenotabile",
+    min_nights: "soggiorno troppo breve",
+    min_nights_n: "soggiorno troppo breve, ne servono almeno {n}",
+    max_nights: "più lungo del soggiorno massimo consentito",
+    capacity: "più ospiti di quanti l’alloggio ne accolga",
+    outside_window: "fuori dal periodo di prenotazione",
+    calendar_conflict: "le date non sono libere nel calendario",
+    stale_calendar: "non è stato possibile leggere il calendario o non è aggiornato, quindi ora non si può stabilire",
+    price_unavailable: "al momento non è possibile fissare un prezzo",
+    unknown: "non è stato possibile stabilirlo ora",
+  },
+  knocksIncomplete: "Non è stato possibile leggere l’elenco per intero, quindi non mostra se ci sono state richieste. Scegli un periodo più breve.",
   reason: {
     bookable: "prenotabile",
     min_nights: "soggiorno troppo breve",
@@ -434,6 +568,19 @@ const it: HostStrings = {
 };
 
 const pl: HostStrings = {
+  reasonNow: {
+    bookable: "dostępny do rezerwacji",
+    min_nights: "za krótki pobyt",
+    min_nights_n: "za krótki pobyt, wymagane co najmniej: {n}",
+    max_nights: "dłuższy niż najdłuższy dozwolony pobyt",
+    capacity: "więcej gości, niż obiekt przyjmuje",
+    outside_window: "poza okresem rezerwacji",
+    calendar_conflict: "terminy nie są wolne w kalendarzu",
+    stale_calendar: "nie udało się odczytać kalendarza lub nie jest aktualny, więc teraz nie da się tego rozstrzygnąć",
+    price_unavailable: "teraz nie można ustalić ceny",
+    unknown: "nie udało się teraz rozstrzygnąć",
+  },
+  knocksIncomplete: "Nie udało się odczytać całej listy, więc nie pokazuje, czy były zapytania. Wybierz krótszy okres.",
   reason: {
     bookable: "dostępny do rezerwacji",
     min_nights: "za krótki pobyt",
@@ -473,6 +620,19 @@ const pl: HostStrings = {
 };
 
 const ar: HostStrings = {
+  reasonNow: {
+    bookable: "متاح للحجز",
+    min_nights: "إقامة قصيرة جدًا",
+    min_nights_n: "إقامة قصيرة جدًا، المطلوب {n} على الأقل",
+    max_nights: "أطول من أطول إقامة مسموح بها",
+    capacity: "عدد ضيوف أكبر مما يستوعبه السكن",
+    outside_window: "خارج فترة الحجز",
+    calendar_conflict: "التواريخ غير متاحة في التقويم",
+    stale_calendar: "تعذّرت قراءة التقويم أو أنه غير محدّث، لذلك لا يمكن الحسم الآن",
+    price_unavailable: "لا يمكن تحديد سعر الآن",
+    unknown: "تعذّر الحسم الآن",
+  },
+  knocksIncomplete: "تعذّرت قراءة القائمة كاملة، لذلك لا تُظهر ما إذا كانت هناك طلبات. اختر فترة أقصر.",
   reason: {
     bookable: "متاح للحجز",
     min_nights: "إقامة قصيرة جدًا",

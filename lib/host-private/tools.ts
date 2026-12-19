@@ -152,24 +152,23 @@ function stayLine(locale: string, t: HostStrings, s: { check_in: string; check_o
   return `${formatStayDate(locale, s.check_in)} – ${formatStayDate(locale, s.check_out)}, ${plural(locale, t.nights, s.nights)}, ${plural(locale, t.guests, s.guests)}`;
 }
 
-function reasonText(locale: string, t: HostStrings, code: ShapedStay["outcome_code"], minRequired: number | null): string {
+/** when: "then" reads the recorded history (past tense); "now" reads today's check (present tense). */
+function reasonText(locale: string, t: HostStrings, code: ShapedStay["outcome_code"], minRequired: number | null, when: "then" | "now"): string {
+  const words = when === "then" ? t.reason : t.reasonNow;
   if (code === "min_nights") {
-    return minRequired !== null ? fill(t.reason.min_nights_n, { n: plural(locale, t.nights, minRequired) }) : t.reason.min_nights;
+    return minRequired !== null ? fill(words.min_nights_n, { n: plural(locale, t.nights, minRequired) }) : words.min_nights;
   }
-  return t.reason[code];
+  return words[code];
 }
 
 function stayNowText(locale: string, t: HostStrings, s: ShapedStay): string {
-  const parts = [`${stayLine(locale, t, s)}: ${reasonText(locale, t, s.outcome_code, s.min_nights_required)}`];
+  const parts = [`${stayLine(locale, t, s)}: ${reasonText(locale, t, s.outcome_code, s.min_nights_required, "now")}`];
   if (s.total !== null && s.currency !== null) {
     parts.push(fill(t.total, { amount: formatAmount(locale, s.total, s.currency) }));
+    parts.push(t.noGuarantee);
   }
-  if (s.booking_url !== null && s.valid_until !== null) {
-    parts.push(`${fill(t.link, { until: formatInstant(locale, s.valid_until) })}: ${s.booking_url}`);
-  } else {
-    if (s.total !== null) parts.push(t.noGuarantee);
-    parts.push(t.noLink);
-  }
+  // The host's check never carries a booking link (lib/host-private/shape.ts).
+  parts.push(t.noLink);
   return parts.join("; ") + ".";
 }
 
@@ -194,8 +193,10 @@ async function listKnocks(host: HostContext, args: Record<string, unknown>, serv
   const fromText = formatStayDate(locale, from);
   const lastText = formatStayDate(locale, new Date(Date.parse(`${to}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10));
   const lines: string[] = [];
-  if (history.items.length === 0) {
+  if (history.items.length === 0 && history.complete) {
     lines.push(fill(t.knocksNone, { from: fromText, to: lastText }));
+  } else if (history.items.length === 0) {
+    lines.push(t.knocksIncomplete);
   } else {
     lines.push(
       fill(t.knocksHeader, {
@@ -207,10 +208,10 @@ async function listKnocks(host: HostContext, args: Record<string, unknown>, serv
     for (const k of history.items) {
       const nights = daysBetween(k.check_in, k.check_out);
       lines.push(
-        `• ${stayLine(locale, t, { ...k, nights })}: ${reasonText(locale, t, k.outcome_code, k.min_nights_required)}. ${fill(t.then, { when: formatInstant(locale, k.observed_at) })}`,
+        `• ${stayLine(locale, t, { ...k, nights })}: ${reasonText(locale, t, k.outcome_code, k.min_nights_required, "then")}. ${fill(t.then, { when: formatInstant(locale, k.observed_at) })}`,
       );
     }
-    if (history.truncated) lines.push(t.truncated);
+    if (!history.complete) lines.push(t.truncated);
     lines.push(t.automated);
   }
   return {

@@ -14,8 +14,16 @@ property:
   automated; it shows neither a person trying to book nor lost income.
 - `hemmabo_check_host_stay`: the same stay checked now with the host's current
   rules, and, only when the host asks, the same arrival with one extra night.
-  The total is for the whole stay, in the property's own currency. Nothing is
-  booked, held, signed or stored.
+  The total is for the whole stay, in the property's own currency, marked
+  `price_basis: "current_rules_no_price_guarantee"` (the same name and value
+  B uses): a price from the current rules, without a price guarantee. The
+  check never carries a booking link or a validity time, whatever an adapter
+  sends; a binding link is a separate decision. Nothing is booked, held,
+  signed or stored.
+- History and today's check use different words: «orsaken är inte sparad»
+  belongs only to history; a check that fails now says it could not be
+  decided now. An incomplete list (truncated, or a row C could not show) is
+  never said as «no requests».
 
 ## Where it lives
 

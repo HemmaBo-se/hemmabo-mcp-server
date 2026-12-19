@@ -58,7 +58,8 @@ describe("shared example: p-1, 2 guests, 2027-02-05 to 2027-02-07, minimum 3 nig
     assert.equal(s.alternative.total, "8850");
     assert.equal(s.alternative.currency, "SEK");
     assert.equal(s.alternative.booking_url, null);
-    assert.equal(s.alternative.price_without_guarantee, true);
+    assert.equal(s.alternative.price_basis, "current_rules_no_price_guarantee");
+    assert.equal(s.requested.price_basis, null);
     const t = text(r);
     assert.match(t, /5 feb\. 2027 – 7 feb\. 2027/);
     assert.match(t, /avresa 8 feb\. 2027/);
@@ -112,7 +113,7 @@ describe("links and prices C refuses to pass on", () => {
     assert.equal(sc(r).requested.valid_until, null);
     assert.equal(sc(r).requested.total, null);
     assert.equal(sc(r).requested.currency, null);
-    assert.equal(sc(r).requested.link_withheld, "not_bookable");
+    assert.equal(sc(r).requested.link_withheld, true);
     assert.ok(!json(r).includes("https://"));
   });
 
@@ -120,8 +121,8 @@ describe("links and prices C refuses to pass on", () => {
     const { fx, hostA } = setup((p) => ((p[0]!.linkMode = "expired"), (p[0]!.minNights = 1)));
     const r = await runHostTool("hemmabo_check_host_stay", EXAMPLE, hostA, fx.service, NOW);
     assert.equal(sc(r).requested.booking_url, null);
-    assert.equal(sc(r).requested.link_withheld, "expired");
-    assert.equal(sc(r).requested.price_without_guarantee, true);
+    assert.equal(sc(r).requested.link_withheld, true);
+    assert.equal(sc(r).requested.price_basis, "current_rules_no_price_guarantee");
     assert.ok(!json(r).includes("https://"));
   });
 
@@ -129,17 +130,42 @@ describe("links and prices C refuses to pass on", () => {
     const { fx, hostA } = setup((p) => ((p[0]!.linkMode = "foreign"), (p[0]!.minNights = 1)));
     const r = await runHostTool("hemmabo_check_host_stay", EXAMPLE, hostA, fx.service, NOW);
     assert.equal(sc(r).requested.booking_url, null);
-    assert.equal(sc(r).requested.link_withheld, "foreign_domain");
+    assert.equal(sc(r).requested.link_withheld, true);
     assert.ok(!json(r).includes("elsewhere.example"));
   });
 
-  it("a verified link on the property's own domain with time left is shown, with its validity", async () => {
+  it("even a well-formed link on the property's own domain with time left is never passed on (read-only check)", async () => {
     const { fx, hostA } = setup((p) => ((p[0]!.linkMode = "verified"), (p[0]!.minNights = 1)));
     const r = await runHostTool("hemmabo_check_host_stay", { ...EXAMPLE, language: "en" }, hostA, fx.service, NOW);
-    assert.match(sc(r).requested.booking_url, /^https:\/\/provhuset\.example\/book/);
-    assert.equal(sc(r).requested.valid_until, "2027-01-20T10:15:00.000Z");
-    assert.equal(sc(r).requested.price_without_guarantee, false);
-    assert.match(text(r), /verified booking link, valid until .*UTC.*: https:\/\/provhuset\.example\/book/);
+    assert.equal(sc(r).requested.booking_url, null);
+    assert.equal(sc(r).requested.valid_until, null);
+    assert.equal(sc(r).requested.link_withheld, true);
+    assert.equal(sc(r).requested.total, "5900");
+    assert.ok(!json(r).includes("https://"));
+    assert.match(text(r), /price information without a price guarantee, nothing is booked; no valid booking link/);
+  });
+
+  it("review 2026-12-19 point 5: a link on the right domain for other dates and nine guests is not called verified", async () => {
+    const { fx, hostA } = setup((p) => (p[0]!.minNights = 1));
+    const wrong: HostStayService = {
+      listKnocks: fx.service.listKnocks,
+      async checkStay(h, a) {
+        const r = await fx.service.checkStay(h, a);
+        return {
+          ...r,
+          requested: {
+            ...r.requested,
+            booking_url: "https://provhuset.example/book?in=2027-03-01&out=2027-03-09&guests=9",
+            valid_until: "2027-01-20T11:00:00Z",
+          },
+        };
+      },
+    };
+    const r = await runHostTool("hemmabo_check_host_stay", EXAMPLE, hostA, wrong, NOW);
+    assert.equal(sc(r).requested.booking_url, null);
+    assert.equal(sc(r).requested.valid_until, null);
+    assert.ok(!json(r).includes("guests=9"));
+    assert.ok(!/verifierad|verified/.test(text(r)));
   });
 
   it("an outcome code outside the contract becomes unknown; extra fields from B never pass", async () => {
@@ -291,6 +317,50 @@ describe("no requests versus unreadable", () => {
     assert.ok(!json(r).includes("db.internal"));
   });
 
+  it("review 2026-12-19 point 4: 50 rows C cannot show, truncated: never 'no requests'", async () => {
+    const { hostA } = setup();
+    const bad: HostStayService = {
+      async listKnocks() {
+        return {
+          version: 1,
+          items: Array.from({ length: 50 }, () => ({
+            check_in: "2027-02-10", check_out: "2027-02-10", guests: 2, observed_at: "2027-01-10T00:00:00Z", outcome_code: "unknown" as const, min_nights_required: null,
+          })),
+          truncated: true,
+        };
+      },
+      async checkStay() { throw new HostServiceError("temporarily_unavailable"); },
+    };
+    for (const language of ["sv", "en"]) {
+      const r = await runHostTool("hemmabo_list_host_knocks", { propertyId: "p-1", from: "2027-02-01", to: "2027-03-01", language }, hostA, bad, NOW);
+      assert.deepEqual(sc(r).items, []);
+      assert.equal(sc(r).complete, false);
+      assert.ok(!/Inga sparade|No recorded/.test(text(r)), text(r));
+      assert.match(text(r), /inte läsas fullständigt|could not be read in full/);
+    }
+  });
+
+  it("one row C cannot show among good ones: the list says it is incomplete", async () => {
+    const { hostA } = setup();
+    const mixed: HostStayService = {
+      async listKnocks() {
+        return {
+          version: 1,
+          truncated: false,
+          items: [
+            { check_in: "2027-02-05", check_out: "2027-02-07", guests: 2, observed_at: "2027-01-15T12:00:00Z", outcome_code: "min_nights" as const, min_nights_required: 3 },
+            { check_in: "2027-02-10", check_out: "2027-02-09", guests: 2, observed_at: "2027-01-15T12:00:00Z", outcome_code: "unknown" as const, min_nights_required: null },
+          ],
+        };
+      },
+      async checkStay() { throw new HostServiceError("temporarily_unavailable"); },
+    };
+    const r = await runHostTool("hemmabo_list_host_knocks", { propertyId: "p-1", from: "2027-02-01", to: "2027-03-01", language: "en" }, hostA, mixed, NOW);
+    assert.equal(sc(r).items.length, 1);
+    assert.equal(sc(r).complete, false);
+    assert.match(text(r), /more requests than the 50 shown|Choose a shorter period/);
+  });
+
   it("more than 50 rows: 50 shown and truncated says so", async () => {
     const { fx, hostA } = setup((p) => {
       p[1]!.knocks = Array.from({ length: 60 }, (_, i) => ({
@@ -302,6 +372,29 @@ describe("no requests versus unreadable", () => {
     const r = await runHostTool("hemmabo_list_host_knocks", { propertyId: "p-2", from: "2027-02-01", to: "2027-03-01" }, hostA, fx.service, NOW);
     assert.equal(sc(r).items.length, 50);
     assert.equal(sc(r).truncated, true);
+  });
+});
+
+describe("today's check is not history", () => {
+  for (const [lang, bad, good] of [
+    ["sv", /orsaken är inte sparad/, /kalendern kunde inte läsas eller är inte aktuell/],
+    ["en", /reason not recorded/, /calendar could not be read or is not up to date/],
+    ["ar", /السبب غير محفوظ/, /تعذّرت قراءة التقويم/],
+  ] as const) {
+    it(`${lang}: an unreadable calendar now is said as a failed check now, never as a reason not recorded`, async () => {
+      const { fx, hostA } = setup((p) => (p[0]!.calendarReadable = false));
+      const r = await runHostTool("hemmabo_check_host_stay", { ...EXAMPLE, checkOut: "2027-02-08", language: lang }, hostA, fx.service, NOW);
+      assert.ok(!bad.test(text(r)), text(r));
+      assert.match(text(r), good);
+      assert.equal(sc(r).requested.total, null);
+    });
+  }
+
+  it("unknown now reads as 'could not be decided right now' in every language, unlike history", () => {
+    for (const lang of HOST_LANGUAGES) {
+      assert.notEqual(HOST_STRINGS[lang].reasonNow.unknown, HOST_STRINGS[lang].reason.unknown, lang);
+      assert.notEqual(HOST_STRINGS[lang].reasonNow.stale_calendar, HOST_STRINGS[lang].reason.stale_calendar, lang);
+    }
   });
 });
 
@@ -320,8 +413,8 @@ describe("languages: the host's words, the property's currency", () => {
     ["sv", /för kort vistelse, minst 3 nätter/, /8\s850,00\skr/],
     ["en", /too short, at least 3 nights required/, /SEK\s8,850\.00/],
     ["fr", /séjour trop court, au moins 3 nuits requises/, /8\s850,00\sSEK/],
-    ["es", /estancia demasiado corta, se exigían al menos 3 noches/, /8850,00\sSEK/],
-    ["pl", /za krótki pobyt, wymagano co najmniej: 3 noce/, /8\s?850,00\sSEK/],
+    ["es", /estancia demasiado corta, se exigen al menos 3 noches/, /8850,00\sSEK/],
+    ["pl", /za krótki pobyt, wymagane co najmniej: 3 noce/, /8\s?850,00\sSEK/],
     ["ar", /إقامة قصيرة جدًا، المطلوب 3 ليالٍ على الأقل/, /SEK/],
   ];
   for (const [lang, reason, money] of cases) {

@@ -73,8 +73,13 @@ describe("joint test: C with B's real adapter", { skip: RIG ? false : "HOST_STAY
   it("an unreadable calendar is never a bookable stay or zero requests", async () => {
     const r = await rig();
     await r.calendarDown();
-    const chk = await runHostTool("hemmabo_check_host_stay", { ...ex(r), tryOneExtraNight: true }, r.hosts.a, r.service, r.now?.());
+    const chk = await runHostTool("hemmabo_check_host_stay", { ...ex(r), tryOneExtraNight: true, language: "sv" }, r.hosts.a, r.service, r.now?.());
     const s = sc(chk);
+    // Today's failed check is never worded as a reason missing from history (review 2026-12-19, point 5).
+    assert.ok(!/orsaken är inte sparad/.test(chk.content[0]!.text), chk.content[0]!.text);
+    const longer = await runHostTool("hemmabo_check_host_stay", { ...ex(r), checkOut: "2027-02-08", language: "sv" }, r.hosts.a, r.service, r.now?.());
+    assert.ok(!/orsaken är inte sparad/.test(longer.content[0]!.text), longer.content[0]!.text);
+    if (sc(longer).requested) assert.equal(sc(longer).requested.total, null);
     assert.ok(s.error === "temporarily_unavailable" || s.requested.outcome_code !== "bookable", JSON.stringify(chk));
     if (s.requested) assert.equal(s.requested.total, null);
   });
