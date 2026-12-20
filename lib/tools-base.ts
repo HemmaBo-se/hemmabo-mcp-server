@@ -51,6 +51,8 @@ import {
   subdivisionCode,
   subdivisionMatchNames,
 } from "./subdivision-names.js";
+import { cityMatchNames, cityNameKey } from "./city-names.js";
+import type { CityNamesData } from "./city-names-data.js";
 
 export interface ToolClients {
   /** Service-role client — bypasses RLS. Required for bookings reads + all writes. */
@@ -805,7 +807,8 @@ export function propertyMatchesLocation(
   property: Pick<SearchPropertyRow, "region" | "city" | "country"> &
     Partial<Pick<SearchPropertyRow, "latitude" | "longitude">>,
   region?: string,
-  country?: string
+  country?: string,
+  cityData?: CityNamesData
 ): boolean {
   const searchable = [
     property.region,
@@ -847,13 +850,25 @@ export function propertyMatchesLocation(
     regionCode != null &&
     subdivisionMatchNames(regionCode).some((name) => placeWordsMatch(name, region as string));
 
+  // Every country (review point 1, 2026-12-19): the host's city resolves to
+  // ONE GeoNames place inside the host's own country (lib/city-names.ts), and
+  // a complete, unambiguous name of that place matches — «Florence» / «Florencia» /
+  // «Florencja» ↔ a host's «Firenze», «Rzym» ↔ «Roma».
+  // The country check below is unchanged, so a name never crosses a border.
+  const cityQuery = regionGiven ? cityNameKey(region) : "";
+  const inCity =
+    cityQuery.length > 0 &&
+    cityMatchNames(countryIsoFromText(property.country), property.city, property.latitude, property.longitude, cityData)
+      .some((name) => cityNameKey(name) === cityQuery);
+
   // A phrase that folds to nothing in the Latin folding (Arabic script) is
   // still a phrase: it never widens to «no region given».
   const regionOk =
     (!regionGiven && regionTerms.length === 0) ||
     (regionTerms.length > 0 && searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms))) ||
     inRegionBand ||
-    inSubdivision;
+    inSubdivision ||
+    inCity;
   // Free-text query country and free-text host country also compare as ISO
   // ("Spanien" matches a node storing "Spain"), for every country: a name in
   // any of the twelve languages («Vereinigte Staaten», «الولايات المتحدة»).
