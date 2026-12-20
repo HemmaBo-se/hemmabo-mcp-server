@@ -51,7 +51,7 @@ import {
   subdivisionCode,
   subdivisionMatchNames,
 } from "./subdivision-names.js";
-import { cityMatchNames } from "./city-names.js";
+import { cityMatchNames, cityNameKey } from "./city-names.js";
 import type { CityNamesData } from "./city-names-data.js";
 
 export interface ToolClients {
@@ -852,13 +852,14 @@ export function propertyMatchesLocation(
 
   // Every country (review point 1, 2026-12-19): the host's city resolves to
   // ONE GeoNames place inside the host's own country (lib/city-names.ts), and
-  // every name that place carries matches — «Florence» / «Florencia» /
-  // «Florencja» ↔ a host's «Firenze», «Rzym» ↔ «Roma». Whole words, in order.
+  // a complete, unambiguous name of that place matches — «Florence» / «Florencia» /
+  // «Florencja» ↔ a host's «Firenze», «Rzym» ↔ «Roma».
   // The country check below is unchanged, so a name never crosses a border.
+  const cityQuery = regionGiven ? cityNameKey(region) : "";
   const inCity =
-    regionGiven &&
+    cityQuery.length > 0 &&
     cityMatchNames(countryIsoFromText(property.country), property.city, property.latitude, property.longitude, cityData)
-      .some((name) => placeWordsMatch(name, region as string));
+      .some((name) => cityNameKey(name) === cityQuery);
 
   // A phrase that folds to nothing in the Latin folding (Arabic script) is
   // still a phrase: it never widens to «no region given».

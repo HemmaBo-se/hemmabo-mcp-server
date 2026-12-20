@@ -7,7 +7,7 @@
  * Source: GeoNames cities15000, CC BY 4.0 (lib/city-names-data.ts, generated
  * by scripts/generate-city-names.mjs). The host's city text resolves to ONE
  * GeoNames place inside the host's own country; the guest's phrase matches
- * when it is one of that place's names, whole words in order. A text that
+ * when it is a complete, unambiguous name of that place. A text that
  * names no place, or several places that the host's coordinates cannot tell
  * apart, resolves to nothing and only the host's own text is matched, as
  * before. The country check is not touched: «Florence» with country «USA»
@@ -30,7 +30,40 @@ function km(lat1: number, lon1: number, lat2: number, lon2: number): number {
   return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
-const namesOfPlace = (p: Place): string[] => p.slice(2) as string[];
+/** Fold the entire name, including hyphen/space variants, never just a part. */
+export function cityNameKey(value: string): string {
+  return bareKey(value).replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+}
+
+type Index = Map<string, Place[]>;
+// A search checks many properties. Index each country's immutable table once,
+// keeping fixture tables separate from the production data.
+const byTable = new WeakMap<ReadonlyArray<Place>, Index>();
+
+function indexFor(places: ReadonlyArray<Place>): Index {
+  const cached = byTable.get(places);
+  if (cached) return cached;
+  const index: Index = new Map();
+  const primary = new Set<string>();
+  for (const place of places) {
+    for (let i = 2; i < place.length; i++) {
+      const key = cityNameKey(place[i] as string);
+      if (!key) continue;
+      // A primary name takes precedence over all aliases, independent of
+      // row order. Preserve duplicate primary names for coordinate checks.
+      if (i === 2 && !primary.has(key)) {
+        primary.add(key);
+        index.set(key, [place]);
+      } else if (i === 2 || !primary.has(key)) {
+        const matches = index.get(key);
+        if (!matches) index.set(key, [place]);
+        else if (matches[matches.length - 1] !== place) matches.push(place);
+      }
+    }
+  }
+  byTable.set(places, index);
+  return index;
+}
 
 /** Exactly one place, or one the host's coordinates single out; else null. */
 function pick(cands: Place[], lat: number | null | undefined, lon: number | null | undefined): Place | null {
@@ -43,7 +76,7 @@ function pick(cands: Place[], lat: number | null | undefined, lon: number | null
 }
 
 /**
- * Every name of the host's city, or [] when the host's text resolves to no
+ * Every unambiguous name of the host's city, or [] when the host's text resolves to no
  * single place in the host's country. The place's own GeoNames name wins
  * over an alternate name («Roma» is Rome, not a village that also has
  * «Roma» among its other names).
@@ -58,10 +91,13 @@ export function cityMatchNames(
   if (!countryIso || typeof city !== "string" || !city.trim()) return [];
   const places = (data[countryIso] ?? []) as ReadonlyArray<Place>;
   if (places.length === 0) return [];
-  const key = bareKey(city);
-  const byOwnName = places.filter((p) => bareKey(p[2]) === key);
-  const chosen = byOwnName.length > 0
-    ? pick(byOwnName, lat, lon)
-    : pick(places.filter((p) => namesOfPlace(p).some((n) => bareKey(n) === key)), lat, lon);
-  return chosen ? namesOfPlace(chosen) : [];
+  const index = indexFor(places);
+  const chosen = pick(index.get(cityNameKey(city)) ?? [], lat, lon);
+  if (!chosen) return [];
+  // The host's coordinates can resolve their own ambiguous spelling. They
+  // cannot decide which of two towns a guest meant by a shared name.
+  return (chosen.slice(2) as string[]).filter((name) => {
+    const matches = index.get(cityNameKey(name));
+    return matches?.length === 1 && matches[0] === chosen;
+  });
 }

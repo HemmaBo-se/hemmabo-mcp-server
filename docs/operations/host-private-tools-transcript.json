@@ -1,0 +1,162 @@
+{
+  "note": "Local MCP Streamable HTTP run, simulated B adapter, fictional hosts. Clock fixed at 2027-01-20T10:00:00.000Z.",
+  "calls": [
+    {
+      "step": "host A: requests in February, and why",
+      "tool": "hemmabo_list_host_knocks",
+      "arguments": {
+        "propertyId": "p-1",
+        "from": "2027-02-01",
+        "to": "2027-03-01",
+        "language": "sv"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "1 förfrågan med ankomst 1 feb. 2027–28 feb. 2027.\n• 5 feb. 2027 – 7 feb. 2027, 2 nätter, 2 gäster: för kort vistelse, minst 3 nätter krävdes. Då (15 jan. 2027 12:00 UTC)\nEn förfrågan kan vara automatisk. Den visar inte att en människa försökte boka eller att en intäkt gick förlorad."
+          }
+        ],
+        "structuredContent": {
+          "status": "ok",
+          "kind": "history",
+          "property": {
+            "propertyId": "p-1",
+            "name": "Provhuset"
+          },
+          "range": {
+            "from": "2027-02-01",
+            "to_exclusive": "2027-03-01"
+          },
+          "version": 1,
+          "items": [
+            {
+              "check_in": "2027-02-05",
+              "check_out": "2027-02-07",
+              "guests": 2,
+              "observed_at": "2027-01-15T12:00:00.000Z",
+              "outcome_code": "min_nights",
+              "min_nights_required": 3
+            }
+          ],
+          "truncated": false,
+          "complete": true
+        }
+      }
+    },
+    {
+      "step": "host A: the same weekend with one extra night, current rules",
+      "tool": "hemmabo_check_host_stay",
+      "arguments": {
+        "propertyId": "p-1",
+        "checkIn": "2027-02-05",
+        "checkOut": "2027-02-07",
+        "guests": 2,
+        "tryOneExtraNight": true,
+        "language": "sv"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Kontrollerat nu: 5 feb. 2027 – 7 feb. 2027, 2 nätter, 2 gäster: för kort vistelse, minst 3 nätter krävs; ingen giltig bokningslänk.\nMed en extra natt (avresa 8 feb. 2027): 5 feb. 2027 – 8 feb. 2027, 3 nätter, 2 gäster: går att boka; totalt för hela vistelsen 8 850,00 kr; prisuppgift utan prisgaranti, inget är bokat; ingen giltig bokningslänk."
+          }
+        ],
+        "structuredContent": {
+          "status": "ok",
+          "kind": "current_check",
+          "checked_at": "2027-01-20T10:00:00.000Z",
+          "property": {
+            "propertyId": "p-1",
+            "name": "Provhuset"
+          },
+          "version": 1,
+          "requested": {
+            "check_in": "2027-02-05",
+            "check_out": "2027-02-07",
+            "guests": 2,
+            "nights": 2,
+            "outcome_code": "min_nights",
+            "min_nights_required": 3,
+            "total": null,
+            "currency": null,
+            "booking_url": null,
+            "valid_until": null,
+            "price_basis": null,
+            "link_withheld": false
+          },
+          "alternative": {
+            "check_in": "2027-02-05",
+            "check_out": "2027-02-08",
+            "guests": 2,
+            "nights": 3,
+            "outcome_code": "bookable",
+            "min_nights_required": null,
+            "total": "8850",
+            "currency": "SEK",
+            "booking_url": null,
+            "valid_until": null,
+            "price_basis": "current_rules_no_price_guarantee",
+            "link_withheld": false
+          },
+          "alternative_status": "checked"
+        }
+      }
+    },
+    {
+      "step": "host A: no property named",
+      "tool": "hemmabo_check_host_stay",
+      "arguments": {
+        "checkIn": "2027-02-05",
+        "checkOut": "2027-02-07",
+        "guests": 2
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Which property is it? «Provhuset», «Sjöstugan»"
+          }
+        ],
+        "structuredContent": {
+          "status": "needs_clarification",
+          "missing": [
+            "propertyId"
+          ],
+          "options": [
+            {
+              "propertyId": "p-1",
+              "name": "Provhuset"
+            },
+            {
+              "propertyId": "p-2",
+              "name": "Sjöstugan"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "host B asks for host A's property",
+      "tool": "hemmabo_list_host_knocks",
+      "arguments": {
+        "propertyId": "p-1",
+        "from": "2027-02-01",
+        "to": "2027-03-01"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "This account has no access to that property."
+          }
+        ],
+        "structuredContent": {
+          "status": "error",
+          "error": "access_denied"
+        },
+        "isError": true
+      }
+    }
+  ]
+}

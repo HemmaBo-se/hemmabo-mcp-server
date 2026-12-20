@@ -14,6 +14,9 @@
     "!dist/src/stdio.d.ts",
     "!dist/src/stdio-forward.js",
     "!dist/src/stdio-forward.d.ts",
+    "!dist/src/host-private-fixture.js",
+    "!dist/src/host-private-fixture.d.ts",
+    "!dist/lib/host-private/**",
     "README.md",
     "LICENSE"
   ],
@@ -74,10 +77,10 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "acorn": "^8.19.0",
+    "@types/node": "^26.6.12",
+    "acorn": "^8.19.2",
     "parse5": "^8.1.1",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   },
   "engines": {
