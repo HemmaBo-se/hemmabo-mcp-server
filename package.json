@@ -14,6 +14,9 @@
     "!dist/src/stdio.d.ts",
     "!dist/src/stdio-forward.js",
     "!dist/src/stdio-forward.d.ts",
+    "!dist/src/host-private-fixture.js",
+    "!dist/src/host-private-fixture.d.ts",
+    "!dist/lib/host-private/**",
     "README.md",
     "LICENSE"
   ],
