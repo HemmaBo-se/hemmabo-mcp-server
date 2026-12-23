@@ -15,7 +15,7 @@
  * compares or reads another node.
  */
 import DEFAULT_DATA, { type CityNamesData } from "./city-names-data.js";
-import { bareKey } from "./subdivision-names.js";
+import { bareKey, countryIsoFromText } from "./subdivision-names.js";
 
 type Place = readonly [number, number, ...string[]];
 
@@ -100,4 +100,57 @@ export function cityMatchNames(
     const matches = index.get(cityNameKey(name));
     return matches?.length === 1 && matches[0] === chosen;
   });
+}
+
+/** Search radius, independent of the host spelling tie-breaker above. */
+export const NEARBY_RADIUS_KM = 25;
+
+/** Keep the complete city name. Never extract a substring from a longer query. */
+export function nearbyCityPhrase(region?: string): string | null {
+  if (!region) return null;
+  const key = cityNameKey(region);
+  const prefix = /^(?:near|close to|around|nara|i narheten av|nær|tæt pa|i nærheden af|nahe|in der nahe von|bei|pres de|cerca de|vicino a|nabij|in de buurt van|blisko|w poblizu|lahella|بالقرب من|قرب) (.+)$/u;
+  return prefix.exec(key)?.[1] ?? /^(.+) lahella$/u.exec(key)?.[1] ?? null;
+}
+
+interface NearbyCity {
+  city: string;
+  countryCode: string;
+  latitude: number;
+  longitude: number;
+}
+
+/** Resolve once per search, independently of the hosts in the result set.
+ * A host's coordinates can never disambiguate a guest's destination. */
+export function resolveNearbyCity(
+  name: string,
+  country?: string,
+  data: CityNamesData = DEFAULT_DATA,
+): NearbyCity | null {
+  const key = cityNameKey(name);
+  const iso = countryIsoFromText(country);
+  if (!key || countryIsoFromText(name) || (country?.trim() && !iso)) return null;
+  let target: NearbyCity | null = null;
+  for (const [countryCode, places] of Object.entries(data)) {
+    if (iso && iso !== countryCode) continue;
+    const matches = indexFor(places).get(key);
+    if (!matches) continue;
+    if (target || matches.length !== 1) return null;
+    const [latitude, longitude, city] = matches[0];
+    target = { city, countryCode, latitude, longitude };
+  }
+  return target;
+}
+
+/** Use the unrounded distance at the boundary. Never return host coordinates. */
+export function nearbyDistanceKm(
+  target: NearbyCity,
+  property: { country: string | null; latitude: number | null; longitude: number | null },
+): number | null {
+  const { country, latitude, longitude } = property;
+  if (countryIsoFromText(country) !== target.countryCode ||
+      latitude == null || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      longitude == null || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return null;
+  const distance = km(target.latitude, target.longitude, latitude, longitude);
+  return distance <= NEARBY_RADIUS_KM ? Math.round(distance) : null;
 }
