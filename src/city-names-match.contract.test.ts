@@ -23,7 +23,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { propertyMatchesLocation } from "../lib/tools-base.js";
-import { cityMatchNames, CITY_PICK_RADIUS_KM } from "../lib/city-names.js";
+import {
+  cityMatchNames,
+  CITY_PICK_RADIUS_KM,
+  nearbyDistanceKm,
+  NEARBY_RADIUS_KM,
+  resolveNearbyCity,
+} from "../lib/city-names.js";
 import type { CityNamesData } from "../lib/city-names-data.js";
 
 /** Fictional places. */
@@ -37,6 +43,34 @@ const TABLE: CityNamesData = {
   ],
   US: [[34.8, -87.7, "Vellora", "Vellora City"]],
 };
+
+describe("nearby destinations use the guest's complete place name", () => {
+  it("rejects ambiguous, partial, missing and contradictory destinations", () => {
+    assert.equal(resolveNearbyCity("Vellora", undefined, TABLE), null);
+    assert.equal(resolveNearbyCity("Pontedoro", "IT", TABLE), null);
+    assert.equal(resolveNearbyCity("Vellor", "IT", TABLE), null);
+    assert.equal(resolveNearbyCity("Vellora", "unknown", TABLE), null);
+    assert.equal(resolveNearbyCity("Vellore", "US", TABLE), null);
+    assert.equal(resolveNearbyCity("Vellora", "Italy", TABLE)?.countryCode, "IT");
+    assert.equal(resolveNearbyCity("فيلورا", undefined, TABLE)?.city, "Vellora");
+  });
+
+  it("checks country, valid coordinates and the raw radius before display rounding", () => {
+    const target = resolveNearbyCity("Vellore", "Italia", TABLE)!;
+    const at = (latitude: number | null, longitude: number | null = 11, country = "IT") =>
+      nearbyDistanceKm(target, { latitude, longitude, country });
+    assert.equal(NEARBY_RADIUS_KM, 25);
+    assert.equal(at(43.5), 0);
+    assert.equal(at(43.724), 25); // 24.91 km north
+    assert.equal(at(43.726), null); // 25.13 km north
+    assert.equal(at(43.5, 11, "US"), null);
+    assert.equal(at(43.5, 11, ""), null);
+    assert.equal(at(null), null);
+    assert.equal(at(43.5, null), null);
+    assert.equal(at(NaN), null);
+    assert.equal(at(43.5, 371), null);
+  });
+});
 
 const host = (city: string, country: string, region: string | null = null, lat: number | null = null, lon: number | null = null) => ({
   city, country, region, latitude: lat, longitude: lon,

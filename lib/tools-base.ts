@@ -51,7 +51,14 @@ import {
   subdivisionCode,
   subdivisionMatchNames,
 } from "./subdivision-names.js";
-import { cityMatchNames, cityNameKey } from "./city-names.js";
+import {
+  cityMatchNames,
+  cityNameKey,
+  nearbyCityPhrase,
+  nearbyDistanceKm,
+  NEARBY_RADIUS_KM,
+  resolveNearbyCity,
+} from "./city-names.js";
 import type { CityNamesData } from "./city-names-data.js";
 
 export interface ToolClients {
@@ -782,9 +789,11 @@ export function expandLocationTerms(...values: Array<string | null | undefined>)
   return [...terms];
 }
 
-function fieldMatchesAnyTerm(value: string | null | undefined, terms: readonly string[]): boolean {
+function fieldMatchesAnyTerm(value: string | null | undefined, terms: readonly string[], whole = false): boolean {
   const normalized = normalizeLocationTerm(value);
-  return normalized.length > 0 && terms.some((term) => normalized.includes(term));
+  return normalized.length > 0 && terms.some((term) =>
+    whole ? ` ${normalized} `.includes(` ${term} `) : normalized.includes(term)
+  );
 }
 
 /** Words of a place name: letters and digits in any script, diacritics folded. */
@@ -808,7 +817,8 @@ export function propertyMatchesLocation(
     Partial<Pick<SearchPropertyRow, "latitude" | "longitude">>,
   region?: string,
   country?: string,
-  cityData?: CityNamesData
+  cityData?: CityNamesData,
+  wholeRegionTerms = false,
 ): boolean {
   const searchable = [
     property.region,
@@ -865,7 +875,7 @@ export function propertyMatchesLocation(
   // still a phrase: it never widens to «no region given».
   const regionOk =
     (!regionGiven && regionTerms.length === 0) ||
-    (regionTerms.length > 0 && searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms))) ||
+    (regionTerms.length > 0 && searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms, wholeRegionTerms))) ||
     inRegionBand ||
     inSubdivision ||
     inCity;
@@ -1069,9 +1079,30 @@ export async function executeTool(
       }
       const properties = propertiesRead.rows;
 
-      const locationMatches = (properties ?? []).filter((prop: SearchPropertyRow) =>
-        propertyMatchesLocation(prop, region, country)
-      );
+      // An explicit proximity request always checks coordinates. For a bare
+      // place, preserve existing matches. Never widen because of failed
+      // amenities, prices or dates (ADR 0017).
+      const near = nearbyCityPhrase(region);
+      let locationMatches = near === null
+        ? properties.filter((prop) => propertyMatchesLocation(prop, region, country))
+        : [];
+      // A substring such as Lund in Lundby is not a direct city match.
+      // Keep substring search when no single city resolves.
+      const direct = region && locationMatches.some((prop) => propertyMatchesLocation(prop, region, country, undefined, true));
+      const target = region && !direct ? resolveNearbyCity(near ?? region, country) : null;
+      if (near !== null && !target) {
+        return toolError("The nearby city is unknown or ambiguous. Supply one city in region and its country separately, or search a broader region.");
+      }
+      const distances = new Map<string, number>();
+      if (target) {
+        locationMatches = properties.filter((prop) => {
+          const distance = nearbyDistanceKm(target, prop);
+          if (distance === null) return false;
+          distances.set(prop.id, distance);
+          return true;
+        });
+      }
+      const distanceOf = (id: string) => distances.has(id) ? { approximateDistanceKm: distances.get(id) } : {};
       // Required amenities are a match condition, decided BEFORE availability
       // and alternative dates: a node that does not meet them is not a match,
       // so it gets no availability check and no alternative window either.
@@ -1164,6 +1195,7 @@ export async function executeTool(
             reason: minNightsRefusalReason(effectiveMinNights, requestedNights),
             minimumNights: effectiveMinNights,
             alternativeDates: [],
+            ...distanceOf(prop.id),
             ...amenityFactsOf(prop.id),
           });
           continue;
@@ -1200,6 +1232,7 @@ export async function executeTool(
               3,
               { minNights: prop.min_nights, buffers: propBuffers },
             )).map(withoutPrice),
+            ...distanceOf(prop.id),
             ...amenityFactsOf(prop.id),
           });
           continue;
@@ -1219,6 +1252,7 @@ export async function executeTool(
           maxGuests: prop.max_guests, propertyType: prop.property_type,
           minNights: prop.min_nights ?? DEFAULT_MIN_NIGHTS,
           nights: quote.nights, available: true,
+          ...distanceOf(prop.id),
           ...amenityFactsOf(prop.id),
           ...(signalsById.get(prop.id) ? { signals: signalsById.get(prop.id) } : {}),
         });
@@ -1264,6 +1298,15 @@ export async function executeTool(
                   },
                 }
               : {}),
+            ...(target ? {
+              proximity: {
+                city: target.city,
+                countryCode: target.countryCode,
+                radiusKm: NEARBY_RADIUS_KM,
+                mode: near === null ? "fallback" : "requested",
+                measurement: "Approximate straight-line distance from the GeoNames city point",
+              },
+            } : {}),
             properties: results,
             unavailableMatches,
             agentGuidance: results.length > 0
