@@ -72,7 +72,8 @@ export async function countAppUsers(
   try {
     const metas = messages.map(toolCallMeta).filter((m): m is Meta | null => m !== undefined);
     if (metas.length === 0) return;
-    // OpenAI's own clients only: scanners and our release check also call this endpoint.
+    // Leaves out scanners and our release check. The caller writes its own user agent, so this
+    // is a filter, not a proof: a forged one is counted (ADR 0022).
     if (!/^openai-mcp\//i.test(userAgent)) return;
 
     const env = deps.env ?? process.env;
@@ -82,11 +83,12 @@ export async function countAppUsers(
 
     const now = (deps.now ?? Date.now)();
     const client = meterClient(userAgent);
-    const subjects = metas.map((m) => text(m?.["openai/subject"])).filter((s): s is string => s !== null);
-    const countries = metas.map((m) => {
-      const place = m?.["openai/userLocation"];
-      return place && typeof place === "object" ? text((place as Meta).country) : null;
-    }).filter((c): c is string => c !== null);
+    // One request is one person: a batch of invented ids adds one at most, and the rate limit
+    // counts requests.
+    const withId = metas.filter((m) => text(m?.["openai/subject"]) !== null);
+    const subject = text(withId[0]?.["openai/subject"]);
+    const place = (withId[0] ?? metas[0])?.["openai/userLocation"];
+    const country = place && typeof place === "object" ? text((place as Meta).country) : null;
 
     const window = (kind: string) =>
       Array.from({ length: METER_WINDOW_DAYS }, (_, i) => dayKey(kind, client, now - i * DAY_MS));
@@ -95,10 +97,8 @@ export async function countAppUsers(
     const places = dayKey("countries", client, now);
     const reads: string[][] = [["PFCOUNT", users], ["PFCOUNT", ...window("users")], ["PFCOUNT", ...window("countries")]];
     const writes: string[][] = [];
-    if (subjects.length) writes.push(["PFADD", users, ...subjects.map((s) => hash("user", s))], ["EXPIRE", users, ttl]);
-    if (countries.length) {
-      writes.push(["PFADD", places, ...countries.map((c) => hash("country", c.toUpperCase()))], ["EXPIRE", places, ttl]);
-    }
+    if (subject) writes.push(["PFADD", users, hash("user", subject)], ["EXPIRE", users, ttl]);
+    if (country) writes.push(["PFADD", places, hash("country", country.toUpperCase())], ["EXPIRE", places, ttl]);
 
     const response = await (deps.fetch ?? globalThis.fetch)(`${backend.url}/pipeline`, {
       method: "POST",
@@ -107,18 +107,20 @@ export async function countAppUsers(
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) return;
-    const body = (await response.json()) as Array<{ result?: unknown }>;
-    const counts = body.slice(writes.length).map((r) => (typeof r?.result === "number" ? r.result : null));
+    const body = (await response.json()) as Array<{ result?: unknown; error?: unknown }>;
+    // A refused command would make the total quietly too low: no line is better than a wrong one.
+    if (body.length !== writes.length + reads.length || body.some((r) => typeof r?.result !== "number")) return;
+    const counts = body.slice(writes.length).map((r) => r.result);
 
     (deps.log ?? console.log)(JSON.stringify({
       event: "app_user_meter",
       client,
       calls: metas.length,
       // Calls without an id cannot be counted as people: say how many there were.
-      calls_without_user_id: metas.length - subjects.length,
-      users_today: counts[0] ?? null,
-      users_28d: counts[1] ?? null,
-      countries_28d: counts[2] ?? null,
+      calls_without_user_id: metas.length - withId.length,
+      users_today: counts[0],
+      users_28d: counts[1],
+      countries_28d: counts[2],
     }));
   } catch {
     // Never let the meter touch an answer.

@@ -32,13 +32,20 @@ id sent to MCP servers for the purposes of rate limiting and identification"
 4. ChatGPT and Codex are counted apart: Codex shares the endpoint, and our own
    agents use it for tests.
 5. Each daily sketch expires after 35 days.
-6. Fail-open with a 700 ms limit: no store or an error means no count, never a
-   changed or failed answer. Production only.
+6. Fail-open with a 700 ms limit: no store, an error or one refused command
+   means no line, never a changed or failed answer. Production only.
+7. One request counts as one person at most, also when it is a batch.
 
 ## What the count does not say
 
 - Whether a person had installed the app or was offered it by ChatGPT.
-- Who a person is. The owner's own tests count as one person per account.
+- Who a person is. The owner's own tests are counted too.
+- That an id is one person for good. OpenAI promises an anonymized user id, not
+  that it stays the same over time or between workspaces. If it changes, the
+  28-day count is too high.
+- That a caller is ChatGPT. The endpoint is open and the caller writes its own
+  user agent, so a forged one is counted, one per request and within the rate
+  limit. A sudden jump is a reason to read the request log, not a success.
 - Anything before the deploy.
 - People when ChatGPT sends no id: `calls_without_user_id` shows how many
   calls that is. Whether ChatGPT sends it to this app is not verified until

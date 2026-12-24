@@ -118,6 +118,21 @@ describe("app user meter", () => {
     assert.deepEqual(await run([call()], { env: { VERCEL_ENV: "production" } as unknown as NodeJS.ProcessEnv, fetch: never }), []);
   });
 
+  it("counts a batch of invented ids as one person", async () => {
+    const [line] = await run(Array.from({ length: 500 }, (_, i) => call({ "openai/subject": `made-up-${i}` })));
+    assert.deepEqual([line!.calls, line!.users_28d], [500, 1]);
+  });
+
+  it("logs nothing when the store refuses one command", async () => {
+    const { fetchFn } = store();
+    const refusing = (async (url: string, init?: RequestInit) => {
+      const body = (await (await fetchFn(url, init)).json()) as unknown[];
+      body[0] = { error: "WRONGTYPE" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    assert.deepEqual(await run([call({ "openai/subject": "a" })], { fetch: refusing }), []);
+  });
+
   it("stays silent when the store fails", async () => {
     const down = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
     const refused = (async () => new Response("no", { status: 500 })) as typeof fetch;
