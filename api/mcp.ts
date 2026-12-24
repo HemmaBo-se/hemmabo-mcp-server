@@ -21,6 +21,7 @@ import { executeTool, isHostOnboardingToolName, normalizeDateAliases, normalizeT
 import { validateAuth } from "../src/auth.js";
 import { anonIdentifier, bearerIdentifier, checkRateLimit } from "../lib/rate-limit.js";
 import { sanitizeParams, redactMessage } from "../lib/log-redact.js";
+import { countAppUsers } from "../lib/app-user-meter.js";
 import { registerToolSchemas, validateToolArgs } from "../lib/validate-args.js";
 import { OFFER_CHECK_AVAILABILITY_SENTENCE, TOOL_SPECS } from "../lib/tool-definitions.js";
 import { baseUrl } from "../lib/base-url.js";
@@ -874,6 +875,10 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     ),
   };
 
+  // How many different people ask in ChatGPT: a count, never an id (ADR 0022).
+  // Runs beside the tool and is awaited so the function does not end first.
+  const metered = surface === "chatgpt" ? countAppUsers(envelope.requests, ctx.agent) : undefined;
+
   try {
     // Requests are answered; notifications and client responses are not
     // ("the server MUST return HTTP status code 202 Accepted with no body").
@@ -883,6 +888,7 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
       const result = await handleJsonRpc(msg, ctx);
       if (result !== null && msg.id !== undefined) results.push(result);
     }
+    await metered;
     if (results.length === 0) return res.status(202).end();
 
     res.setHeader("Content-Type", "application/json");
