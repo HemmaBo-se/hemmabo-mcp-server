@@ -35,7 +35,7 @@ export const MUSE_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   hemmabo_search_properties:
     "Searches published vacation rentals whose hosts run their booking site on their own domain. Input: a place (region or country), check-in and check-out dates, guest count, and optional required or excluded amenities. Returns every matching property with its host domain and the host's own booking URL, in no ranked order and without prices. Read-only.",
   hemmabo_check_availability:
-    "Checks whether one property is available for the given dates and guest count, using the same rules as the host's own booking site (capacity, minimum nights, booked and blocked dates). Returns available true or false, a reason code when it is false, and the host's next open window when there is one. Read-only.",
+    "Checks whether one property is available for the given dates and guest count, using the same rules as the host's own booking site (capacity, minimum nights, booked and blocked dates). Returns available true or false, the reason when it is false, and open windows near those dates when there are any. Read-only.",
   vrp_verify_node:
     "Checks that a host domain is a valid Vacation Rental Protocol (VRP) node: reads the domain's /.well-known/vacation-rental.json and its JWKS and returns whether they are valid, with the discovery, JWKS and offer URLs and the signing key id. Returns no prices or availability. Read-only.",
   vrp_get_verified_stay_offer:
