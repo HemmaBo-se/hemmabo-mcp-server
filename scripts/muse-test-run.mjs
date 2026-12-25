@@ -63,11 +63,11 @@ function db() {
       update(p) { op.kind = "update"; op.payload = p; return q; },
       eq(k, v) { op.filters.push(["eq", k, v]); return q; },
       is(k, v) { op.filters.push(["is", k, v]); return q; },
-      in() { return q; }, neq() { return q; }, lt() { return q; }, gt() { return q; }, lte() { return q; }, or() { return q; }, order() { return q; }, limit() { return q; },
+      in() { return q; }, neq() { return q; }, lt() { return q; }, gt() { return q; }, lte(k, v) { op.filters.push(["lte", k, v]); return q; }, or() { return q; }, order() { return q; }, limit() { return q; },
       maybeSingle() { return run(); }, single() { return run(); },
       then(a, b) { return run(true).then(a, b); },
     };
-    const match = (row) => op.filters.every(([k, key, v]) => k === "eq" ? row[key] === v : (row[key] ?? null) === v);
+    const match = (row) => op.filters.every(([k, key, v]) => k === "eq" ? row[key] === v : k === "lte" ? Date.parse(row[key]) <= (v === "now" ? Date.now() : Date.parse(v)) : (row[key] ?? null) === v);
     async function run(list = false) {
       if (table === "host_direct_charge_accounts") return { data: { stripe_account_id: ACCOUNT, livemode: false, charges_ready_at: "2026-12-06T19:50:27Z" }, error: null };
       if (table === "properties") return { data: { id: propertyId, name: "Villa Åkerlyckan", domain: DOMAIN, host_id: "test-host" }, error: null };

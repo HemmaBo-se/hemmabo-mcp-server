@@ -6,12 +6,12 @@
  * It runs whatever Muse's booking locks say (docs/adr/0023-muse-payment-lifecycle.md): a closed lock
  * stops new bookings, and a payment that has already started is still confirmed or paid back. With no
  * Muse booking to settle, it reads the database and never calls Stripe. The test environment is swept
- * with its own database and test key only. A sweep that could not run, or could not store a
- * result, answers 500, so it shows as a failed cron run.
+ * with its own database and test key only. A sweep that could not run, could not store a result, or
+ * did not reach every payment that was due, answers 500, so it shows as a failed cron run.
  */
 import { timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "./_types.js";
-import { sweepLatePayments } from "../lib/muse-booking.js";
+import { sweepLatePayments, type SweepCounts } from "../lib/muse-booking.js";
 import { MUSE_REVIEW_ENABLED, reviewEnvironment } from "../lib/muse-review.js";
 import { museBookingDeps, museReviewBookingDeps } from "./mcp.js";
 
@@ -23,6 +23,9 @@ function authorized(req: VercelRequest): boolean {
   const want = Buffer.from(`Bearer ${secret}`);
   return got.length === want.length && timingSafeEqual(got, want);
 }
+
+/** Not a quiet run: a result was not stored, or a payment that was due was not looked at. */
+export const sweepFailed = (counts: SweepCounts): boolean => counts.failed > 0 || counts.unfinished > 0;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader("Cache-Control", "no-store");
@@ -40,6 +43,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const counts = await sweepLatePayments(deps());
       // A result that the database did not store is not a quiet run.
       if (counts.failed > 0) failed = true;
+      if (sweepFailed(counts)) failed = true;
       return counts;
     })().catch((e) => {
       console.error(JSON.stringify({ event: "muse_sweep_failed", error: e instanceof Error ? e.message : String(e) }));

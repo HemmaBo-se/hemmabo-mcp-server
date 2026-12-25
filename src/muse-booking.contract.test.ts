@@ -511,6 +511,9 @@ describe("Muse booking: status and cancellation", () => {
   });
 });
 
+/** The sweep's queue of ended bookings without a record. */
+const neverLookedAt = (op: Op) => op.kind === "select" && op.filters.some((x) => x[0] === "or");
+
 /** The database refuses the confirmation; every other write goes through. */
 const refusedDb = () => hostDb({ confirm: { data: null }, outcome: { data: { id: BOOKING } } });
 
@@ -627,21 +630,24 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
 
   it("the sweep asks for every Muse booking whose payment is not settled, however old", async () => {
     const { db, ops } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW }
-      : op.filters.some((x) => x[1] === "status" && x[2] === "confirmed") ? { data: [], count: 0 }
-      : op.kind === "select" ? { data: [{ ...LATE_ROW }], count: 1 } : { data: { id: BOOKING } });
+      : op.kind !== "select" ? { data: { id: BOOKING } }
+      : neverLookedAt(op) ? { data: [{ ...LATE_ROW }], count: 1 } : { data: [], count: 0 });
     const { fetch: f } = fakeFetch(stripeWith(latePaid()));
     const counts = await sweepLatePayments(deps(db, f));
     assert.equal(counts.refunded, 1);
-    const open = ops.filter((o) => o.kind === "select" && o.filters.some((x) => x[0] === "or"));
-    assert.equal(open.length, 2, "counted, then read");
-    for (const q of open) {
-      const has = (k: string, f2: string, v: unknown) => q.filters.some((x) => x[0] === k && x[1] === f2 && JSON.stringify(x[2]) === JSON.stringify(v));
-      assert.ok(has("eq", "source", "muse"));
-      assert.ok(has("in", "status", ["pending", "expired", "cancelled"]));
-      assert.ok(has("is", "payment_route", null));
-      assert.ok(has("or", "", 'refund_outcome.is.null,refund_outcome->>rev.is.null,refund_outcome->>next_check_at.lte."2026-12-07T10:00:00.000Z"'));
-      assert.equal(q.filters.some((x) => x[1] === "created_at"), false, "no age limit");
-    }
+    const counted = ops.filter((o) => o.kind === "select" && o.table === "bookings" && !o.filters.some((x) => x[0] === "range"));
+    const at = "2026-12-07T10:00:00.000Z";
+    // Together these are every Muse booking whose payment can still change.
+    const queues = [
+      [["eq", "status", "pending"], ["is", "payment_route", null], ["lte", "created_at", "2026-12-07T09:58:00.000Z"]],
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["or", "", "refund_outcome->>kind.is.null,refund_outcome->>rev.is.null"]],
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["lte", "refund_outcome->>next_check_at", at]],
+      [["eq", "status", "confirmed"], ["lte", "refund_outcome->>next_check_at", at]],
+      [["eq", "refund_outcome->>needs_attention", "true"]],
+    ].map((q) => JSON.stringify([["eq", "source", "muse"], ...q]));
+    // Exactly these filters and no other: no age limit.
+    assert.deepEqual(counted.map((o) => JSON.stringify(o.filters)), queues);
+    assert.ok(ops.some((o) => neverLookedAt(o) && o.filters.some((x) => x[0] === "range")), "counted, then read");
   });
 });
 
@@ -650,7 +656,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
   const T0 = Date.parse("2026-12-07T10:00:00Z");
 
   /** One booking row and one Stripe account that keep their state between calls. */
-  type World = { lose: "before" | "after" | "500" | "never"; tries?: number; statuses?: number[]; db?: (op: Op, run: () => Answer) => Answer };
+  type World = { lose: "before" | "after" | "500" | "never"; paidAtMinute?: number; tries?: number; statuses?: number[]; db?: (op: Op, run: () => Answer) => Answer };
   function world(opts: World) {
     let row = null as Record<string, any> | null;
     const intents = new Map<string, Record<string, any>>();
@@ -708,6 +714,9 @@ describe("Muse booking: Stripe's answer is lost", () => {
         return json(intents.get(key));
       }
       if (url.includes("/v1/payment_intents?")) return json({ data: [{ id: "pi_other", metadata: {} }, ...intents.values()], has_more: false });
+      if (url.includes("/v1/events?")) {
+        return json({ data: [...intents.values()].map((pi) => ({ id: `evt_${pi.id}`, type: "payment_intent.succeeded", livemode: false, created: T0 / 1000 + (opts.paidAtMinute ?? 0) * 60, data: { object: pi } })), has_more: false });
+      }
       return json([...intents.values()].find((pi) => url.includes(pi.id)) ?? {});
     }) as typeof fetch;
     const d = deps(db, f, { sleep: async () => {}, now: () => new Date(clock) });
@@ -778,7 +787,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
   });
 
   it("the hold ran out first: the payment without a saved intent is found and refunded in full", async () => {
-    const w = world({ lose: "after" });
+    const w = world({ lose: "after", paidAtMinute: 16 });
     await bookStay(BOOK_ARGS, w.d);
     w.row.status = "expired";
     w.later(20);
@@ -791,14 +800,17 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal(w.refunds.length, 1);
   });
 
-  it("Stripe never got the request: nothing is refunded, and it is settled only after thirty minutes", async () => {
+  it("Stripe never got the request: nothing is refunded, and it is settled only after thirty minutes and two whole lists", async () => {
     const w = world({ lose: "before" });
     await bookStay(BOOK_ARGS, w.d);
     w.row.status = "expired";
     w.later(20);
     assert.equal((await sweepLatePayments(w.d)).left, 1);
-    assert.equal(w.row.refund_outcome ?? null, null);
+    assert.equal(w.row.refund_outcome.action, "waiting");
     w.later(31);
+    assert.equal((await sweepLatePayments(w.d)).left, 1);
+    assert.equal(w.row.refund_outcome.settled, false, "one list without it is not proof");
+    w.later(41);
     assert.equal((await sweepLatePayments(w.d)).none, 1);
     assert.equal((w.row as Record<string, any>).refund_outcome.reason, "no_payment_intent");
     assert.deepEqual(w.refunds, []);
@@ -878,7 +890,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
 
   it("the host's account cannot take new charges: a payment already made is still paid back", async () => {
     let ready = true;
-    const w = world({ lose: "after", db: (op, run) =>
+    const w = world({ lose: "after", paidAtMinute: 16, db: (op, run) =>
       !ready && op.table === "host_direct_charge_accounts" ? { data: { ...ACCOUNT_ROW, charges_ready_at: null } } : run() });
     await bookStay(BOOK_ARGS, w.d);
     ready = false;
@@ -906,15 +918,16 @@ describe("Muse booking: Stripe's answer is lost", () => {
   it("rows that cannot be settled do not keep a later one waiting", async () => {
     const stuck = Array.from({ length: 40 }, (_, i) => ({ id: `stuck-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, total_price: 4900, currency: "SEK", stripe_payment_intent_id: `pi_stuck-${i}`, created_at: "2026-12-07T09:00:00Z" }));
     const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW }
-      : op.filters.some((x) => x[1] === "status" && x[2] === "confirmed") ? { data: [], count: 0 }
-      : op.kind === "select" ? { count: 41, data: [...stuck, { ...stuck[0], id: BOOKING, stripe_payment_intent_id: "pi_paid" }] } : { data: { id: BOOKING } });
+      : op.kind !== "select" ? { data: { id: BOOKING } }
+      : neverLookedAt(op) ? { count: 41, data: [...stuck, { ...stuck[0], id: BOOKING, stripe_payment_intent_id: "pi_paid" }] } : { data: [], count: 0 });
     const { fetch: f } = fakeFetch((c) => stripeWith(c.url.includes("pi_paid") ? paidIntent("pi_paid", {}, BOOKING)
       : ((n) => paidIntent(`pi_${n}`, { status: "processing" }, n))(/stuck-\d+/.exec(c.url)?.[0] ?? ""))(c));
     const counts = await sweepLatePayments(deps(db, f));
     assert.equal(counts.refunded, 1);
     assert.equal(counts.left, 40);
-    const { due, attention_open, ...acted } = await sweepLatePayments(deps(db, f), 0);
+    const { due, attention_open, unfinished, longest_wait_min, ...acted } = await sweepLatePayments(deps(db, f), 0);
     assert.equal(due, 41);
+    assert.equal(unfinished, 41, "and says so");
     assert.equal(Object.values(acted).reduce((a, b) => a + b), 0, "stops when its time is used");
   });
 
@@ -923,7 +936,12 @@ describe("Muse booking: Stripe's answer is lost", () => {
       const firsts = new Set<string>();
       for (let run = 0; run < count; run++) {
         const rows = Array.from({ length: count }, (_, i) => ({ id: `r-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: `pi_${i}`, created_at: "2026-12-07T09:59:00Z" }));
-        const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW } : op.kind === "select" ? { data: rows, count } : { data: null });
+        const { db } = fakeDb((op) => {
+          if (op.table === "host_direct_charge_accounts") return { data: ACCOUNT_ROW };
+          if (!neverLookedAt(op)) return { data: op.kind === "select" ? [] : null, count: 0 };
+          const [from, to] = (op.filters.find((x) => x[0] === "range")?.[2] ?? [0, count]) as [number, number];
+          return { data: rows.slice(from, to + 1), count };
+        });
         const { fetch: f, calls } = fakeFetch(() => ({ body: { status: "processing" } }));
         await sweepLatePayments(deps(db, f, { now: () => new Date(T0 + run * 600_000) }));
         firsts.add(calls[0].url);
