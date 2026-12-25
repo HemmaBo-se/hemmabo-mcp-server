@@ -21,6 +21,7 @@ import {
   sweepLatePayments,
   MUSE_BOOKING_TOOLS,
   MUSE_BOOKING_TOOL_NAMES,
+  attemptBookingId,
   bookStay,
   cancelBooking,
   getBooking,
@@ -109,6 +110,7 @@ function hostDb(over: Partial<Record<string, Answer>> = {}) {
     if (op.table === "properties") return over.property ?? { data: { id: PROPERTY, name: "Test Stay", domain: DOMAIN, host_id: "host-1" } };
     if (op.table === "bookings" && op.kind === "insert") return over.insert ?? { data: { id: BOOKING, guest_token: "gt-1" } };
     if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "confirmed") return over.confirm ?? { data: { id: BOOKING } };
+    if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "cancelled") return { data: { id: BOOKING } };
     if (op.table === "bookings" && op.kind === "select") return over.booking ?? { data: null };
     return {};
   });
@@ -227,10 +229,10 @@ describe("Muse booking: tool text is facts", () => {
     }
   });
 
-  it("reads are read-only, the booking and cancellation are writes", () => {
+  it("no booking tool claims to be read-only: each can store, confirm, charge or refund", () => {
     const ro = Object.fromEntries(MUSE_BOOKING_TOOLS.map((t) => [t.name, t.annotations.readOnlyHint]));
     assert.deepEqual(ro, {
-      hemmabo_get_payment_options: true, hemmabo_book_stay: false, hemmabo_get_booking: true, hemmabo_cancel_booking: false,
+      hemmabo_get_payment_options: false, hemmabo_book_stay: false, hemmabo_get_booking: false, hemmabo_cancel_booking: false,
     });
   });
 });
@@ -323,7 +325,7 @@ describe("Muse booking: book and pay", () => {
     const origin = ops.find((o) => o.kind === "update" && o.payload?.payment_route)!;
     assert.deepEqual(
       { ...origin.payload, payment_origin_recorded_at: undefined },
-      { payment_route: "direct_charge", payment_account_id: ACCOUNT, payment_origin_intent_id: "pi_test_1",
+      { status: "confirmed", stripe_payment_intent_id: "pi_test_1", expires_at: null, payment_route: "direct_charge", payment_account_id: ACCOUNT, payment_origin_intent_id: "pi_test_1",
         payment_origin_source: "agent_checkout", payment_origin_recorded_at: undefined },
     );
     assert.deepEqual(d.released, [LOCK]);
@@ -437,7 +439,7 @@ describe("Muse booking: status and cancellation", () => {
   const PENDING = {
     id: BOOKING, property_id: PROPERTY, status: "pending", check_in_date: "2027-01-15", check_out_date: "2027-01-17",
     guests_count: 2, total_price: 4900, currency: "SEK", property_name_at_booking: "Test Stay",
-    refund_schedule_at_booking: null, stripe_payment_intent_id: "pi_test_2", payment_route: null, properties: { domain: DOMAIN },
+    refund_schedule_at_booking: null, stripe_payment_intent_id: "pi_test_2", source: MUSE_BOOKING_SOURCE, payment_route: null, properties: { domain: DOMAIN },
   };
 
   it("a pending booking whose payment has since succeeded on the host's account is confirmed on read", async () => {
@@ -583,11 +585,337 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
     const q = ops.find((o) => o.table === "bookings" && o.kind === "select")!;
     const has = (k: string, f2: string, v: unknown) => q.filters.some((x) => x[0] === k && x[1] === f2 && JSON.stringify(x[2]) === JSON.stringify(v));
     assert.ok(has("eq", "source", "muse"));
-    assert.ok(has("in", "status", ["expired", "cancelled"]));
+    assert.ok(has("in", "status", ["pending", "expired", "cancelled"]));
     assert.ok(has("is", "payment_route", null));
     assert.ok(has("is", "refund_outcome", null));
-    assert.ok(has("not", "stripe_payment_intent_id", ["is", null]));
     assert.ok(has("gte", "created_at", "2026-11-30T10:00:00.000Z"));
+  });
+});
+
+describe("Muse booking: Stripe's answer is lost", () => {
+  const ID = attemptBookingId(BOOK_ARGS.request_id, SPT);
+  const T0 = Date.parse("2026-12-07T10:00:00Z");
+
+  /** One booking row and one Stripe account that keep their state between calls. */
+  type World = { lose: "before" | "after" | "500" | "never"; tries?: number; statuses?: number[]; db?: (op: Op, run: () => Answer) => Answer };
+  function world(opts: World) {
+    let row = null as Record<string, any> | null;
+    const intents = new Map<string, Record<string, any>>();
+    const refunds: string[] = [];
+    let losses = opts.tries ?? 3;
+    let clock = T0;
+    let creates = 0;
+    const { db } = fakeDb((op) => (opts.db ? opts.db(op, () => answer(op)) : answer(op)));
+    function answer(op: Op): Answer {
+      if (op.table === "host_direct_charge_accounts") return { data: ACCOUNT_ROW };
+      if (op.table === "properties") return { data: { id: PROPERTY, name: "Test Stay", domain: DOMAIN, host_id: "host-1" } };
+      if (op.table !== "bookings") return {};
+      if (op.kind === "insert") {
+        row = { payment_route: null, refund_outcome: null, stripe_payment_intent_id: null, ...op.payload, guest_token: "gt-1", created_at: new Date(clock).toISOString(), properties: { domain: DOMAIN } };
+        return { data: { id: row.id, guest_token: "gt-1" } };
+      }
+      const hit = row && op.filters.every(([kind, k, v]) =>
+        kind === "eq" ? row![k] === v : kind === "is" ? (row![k] ?? null) === v : kind === "in" ? (v as unknown[]).includes(row![k]) : true);
+      if (op.kind === "update") {
+        if (hit) Object.assign(row!, op.payload);
+        return { data: hit ? { id: row!.id } : null };
+      }
+      const found = hit ? { ...row! } : null;
+      return { data: op.filters.some((x) => x[0] === "limit") ? (found ? [found] : []) : found };
+    }
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+      if (url.endsWith("/v1/refunds")) {
+        refunds.push(String(init?.body));
+        for (const pi of intents.values()) if (String(init?.body).includes(pi.id)) pi.latest_charge.amount_refunded = 1;
+        return json({ id: "re_1" });
+      }
+      if (url.endsWith("/v1/payment_intents") && init?.method === "POST") {
+        creates++;
+        const key = (init.headers as Record<string, string>)["Idempotency-Key"];
+        const bookingId = new URLSearchParams(String(init.body)).get("metadata[booking_id]");
+        const forced = opts.statuses?.shift();
+        if (forced) return json({ error: { message: "forced" } }, forced);
+        const lose = opts.lose !== "never" && losses-- > 0;
+        if (lose && opts.lose === "before") throw new Error("network");
+        if (!intents.has(key)) intents.set(key, { id: `pi_${intents.size + 1}`, status: "succeeded", metadata: { booking_id: bookingId }, latest_charge: { amount_refunded: 0 } });
+        if (lose && opts.lose === "after") throw new Error("network");
+        if (lose) return json({ error: { message: "server" } }, 500);
+        return json(intents.get(key));
+      }
+      if (url.includes("/v1/payment_intents?")) return json({ data: [{ id: "pi_other", metadata: {} }, ...intents.values()], has_more: false });
+      return json([...intents.values()].find((pi) => url.includes(pi.id)) ?? {});
+    }) as typeof fetch;
+    const d = deps(db, f, { sleep: async () => {}, now: () => new Date(clock) });
+    return { d, intents, refunds, get row(): Record<string, any> { return row!; }, get creates() { return creates; }, later(min: number) { clock = T0 + min * 60_000; } };
+  }
+
+  it("the booking id is a valid uuid, the same for the same attempt and another for a new one", () => {
+    assert.match(ID, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(attemptBookingId(BOOK_ARGS.request_id, SPT), ID);
+    assert.notEqual(attemptBookingId("muse-req-2", SPT), ID);
+    assert.notEqual(attemptBookingId(BOOK_ARGS.request_id, "spt_other"), ID);
+  });
+
+  for (const lose of ["before", "after", "500"] as const) {
+    it(`one lost answer (${lose}): the same request again gives one payment and a confirmed booking`, async () => {
+      const w = world({ lose, tries: 1 });
+      const r = body(await bookStay(BOOK_ARGS, w.d));
+      assert.equal(r.status, "confirmed");
+      assert.equal(w.intents.size, 1);
+      assert.equal(w.creates, 2);
+    });
+  }
+
+  it("every answer lost after the charge: pending with the booking id, then confirmed on read, once", async () => {
+    const w = world({ lose: "after" });
+    const first = await bookStay(BOOK_ARGS, w.d);
+    assert.equal(first.isError, true);
+    assert.equal(body(first).error, "payment_outcome_unknown");
+    assert.equal(body(first).booking_id, ID);
+    assert.equal(w.row.status, "pending");
+    assert.equal(w.row.stripe_payment_intent_id, null);
+    const read = body(await getBooking({ booking_id: ID, guest_token: body(first).guest_token }, w.d));
+    assert.equal(read.status, "confirmed");
+    assert.equal(w.row.stripe_payment_intent_id, "pi_1");
+    assert.equal(w.intents.size, 1);
+    assert.deepEqual(w.refunds, []);
+    assert.equal(w.d.pinged.length, 1);
+  });
+
+  it("the call is repeated: the first booking is returned, nothing new is booked or charged", async () => {
+    const w = world({ lose: "after" });
+    await bookStay(BOOK_ARGS, w.d);
+    const n = w.creates;
+    const again = body(await bookStay(BOOK_ARGS, { ...w.d, availability: (async () => ({ available: false })) as any }));
+    assert.equal(again.status, "confirmed");
+    assert.equal(again.repeated_call, true);
+    assert.equal(again.guest_token, "gt-1");
+    assert.equal(w.creates, n);
+    assert.equal(w.intents.size, 1);
+  });
+
+  it("the same request_id and token for another stay is refused", async () => {
+    const w = world({ lose: "after", tries: 0 });
+    await bookStay(BOOK_ARGS, w.d);
+    const r = await bookStay({ ...BOOK_ARGS, checkOut: "2027-01-18" }, w.d);
+    assert.equal(body(r).error, "request_id_reused");
+    assert.equal(w.intents.size, 1);
+  });
+
+  it("nobody asks: the sweep confirms the pending booking, not in its first two minutes", async () => {
+    const w = world({ lose: "after" });
+    await bookStay(BOOK_ARGS, w.d);
+    w.later(1);
+    assert.equal((await sweepLatePayments(w.d)).confirmed, 0);
+    w.later(10);
+    assert.equal((await sweepLatePayments(w.d)).confirmed, 1);
+    assert.equal(w.row.status, "confirmed");
+  });
+
+  it("the hold ran out first: the payment without a saved intent is found and refunded in full", async () => {
+    const w = world({ lose: "after" });
+    await bookStay(BOOK_ARGS, w.d);
+    w.row.status = "expired";
+    w.later(20);
+    assert.equal((await sweepLatePayments(w.d)).refunded, 1);
+    assert.equal(w.refunds.length, 1);
+    assert.match(w.refunds[0], /payment_intent=pi_1/);
+    const again = await bookStay(BOOK_ARGS, w.d);
+    assert.equal(body(again).error, "attempt_ended");
+    assert.equal(body(again).payment.refunded_in_full, true);
+    assert.equal(w.refunds.length, 1);
+  });
+
+  it("Stripe never got the request: nothing is refunded, and it is settled only after thirty minutes", async () => {
+    const w = world({ lose: "before" });
+    await bookStay(BOOK_ARGS, w.d);
+    w.row.status = "expired";
+    w.later(20);
+    assert.equal((await sweepLatePayments(w.d)).left, 1);
+    assert.equal(w.row.refund_outcome ?? null, null);
+    w.later(31);
+    assert.equal((await sweepLatePayments(w.d)).none, 1);
+    assert.equal((w.row as Record<string, any>).refund_outcome.reason, "no_payment_intent");
+    assert.deepEqual(w.refunds, []);
+  });
+
+  it("another call confirmed the same payment first: confirmed, nothing is refunded", async () => {
+    const w = world({ lose: "never", db: (op, run) => {
+      const a = run();
+      // The write reaches the database and its answer is lost.
+      return op.kind === "update" && op.payload?.status === "confirmed" ? { data: null, error: { message: "timeout" } } : a;
+    } });
+    assert.equal(body(await bookStay(BOOK_ARGS, w.d)).status, "confirmed");
+    assert.equal(w.row.payment_origin_source, "agent_checkout");
+    assert.deepEqual(w.refunds, []);
+    assert.equal(w.d.pinged.length, 1);
+  });
+
+  it("confirmed, but the answer and the read after it are lost: unknown, nothing is refunded", async () => {
+    let lost = 0;
+    const w = world({ lose: "never", db: (op, run) => {
+      const a = run();
+      if (op.kind === "update" && op.payload?.status === "confirmed") { lost = 1; return { data: null, error: { message: "timeout" } }; }
+      if (lost === 1 && op.kind === "select" && op.table === "bookings") { lost = 2; return { data: null, error: { message: "timeout" } }; }
+      return a;
+    } });
+    const r = body(await bookStay(BOOK_ARGS, w.d));
+    assert.equal(r.error, "payment_outcome_unknown");
+    assert.deepEqual(w.refunds, []);
+    assert.equal(body(await getBooking({ booking_id: ID, guest_token: "gt-1" }, w.d)).status, "confirmed");
+  });
+
+  it("a confirmation that fails for a moment: ended, refunded once and never confirmed after", async () => {
+    let failed = false;
+    const w = world({ lose: "never", db: (op, run) => {
+      if (!failed && op.kind === "update" && op.payload?.status === "confirmed") { failed = true; return { data: null, error: { message: "conflict" } }; }
+      return run();
+    } });
+    const r = body(await bookStay(BOOK_ARGS, w.d));
+    assert.equal(r.error, "paid_not_confirmed");
+    assert.equal(r.refund_status, "refunded");
+    assert.equal(w.row.status, "cancelled");
+    const read = body(await getBooking({ booking_id: ID, guest_token: "gt-1" }, w.d));
+    assert.equal(read.status, "cancelled");
+    assert.equal(read.payment.refunded_in_full, true);
+    assert.equal(body(await bookStay(BOOK_ARGS, w.d)).error, "attempt_ended");
+    w.later(10);
+    await sweepLatePayments(w.d);
+    assert.equal(w.row.status, "cancelled");
+    assert.equal(w.refunds.length, 1);
+  });
+
+  it("a payment paid back while the booking is pending never confirms it", async () => {
+    const w = world({ lose: "after" });
+    await bookStay(BOOK_ARGS, w.d);
+    for (const pi of w.intents.values()) pi.latest_charge.amount_refunded = 490000;
+    assert.equal(body(await getBooking({ booking_id: ID, guest_token: "gt-1" }, w.d)).status, "pending");
+  });
+
+  it("a lost answer and a 429, in either order, is unknown; two 429 is a failed payment", async () => {
+    const lostFirst = world({ lose: "after", tries: 1 });
+    const f = lostFirst.d.fetch;
+    let n = 0;
+    lostFirst.d.fetch = (async (u: any, i: any) => String(u).endsWith("/v1/payment_intents") && n++ === 1
+      ? new Response("{}", { status: 429 }) : f(u, i)) as typeof fetch;
+    assert.equal(body(await bookStay(BOOK_ARGS, lostFirst.d)).error, "payment_outcome_unknown");
+    assert.equal(lostFirst.row.status, "pending");
+
+    const limitedFirst = world({ lose: "after", statuses: [429] });
+    assert.equal(body(await bookStay(BOOK_ARGS, limitedFirst.d)).error, "payment_outcome_unknown");
+    assert.equal(limitedFirst.intents.size, 1);
+
+    const limited = world({ lose: "never", statuses: [429, 429] });
+    assert.equal(body(await bookStay(BOOK_ARGS, limited.d)).error, "payment_failed");
+    assert.equal(limited.row.status, "cancelled");
+    assert.equal(limited.intents.size, 0);
+  });
+
+  it("the host's account cannot take new charges: a payment already made is still paid back", async () => {
+    let ready = true;
+    const w = world({ lose: "after", db: (op, run) =>
+      !ready && op.table === "host_direct_charge_accounts" ? { data: { ...ACCOUNT_ROW, charges_ready_at: null } } : run() });
+    await bookStay(BOOK_ARGS, w.d);
+    ready = false;
+    w.row.status = "expired";
+    w.later(20);
+    assert.equal((await sweepLatePayments(w.d)).refunded, 1);
+  });
+
+  it("the call is repeated while the first is still running: the first booking, not a refusal", async () => {
+    for (const race of ["offer", "lock", "calendar"] as const) {
+      const w = world({ lose: "never" });
+      const first = async () => { await bookStay(BOOK_ARGS, w.d); };
+      const second = { ...w.d,
+        ...(race === "offer" ? { getOffer: async () => { await first(); return signedOffer({ available: false, bookable: false }); } } : {}),
+        ...(race === "lock" ? { acquireLock: async () => { await first(); return { lockError: "conflict" }; } } : {}),
+        ...(race === "calendar" ? { availability: async () => { await first(); return { available: false }; } } : {}),
+      } as typeof w.d;
+      const r = body(await bookStay(BOOK_ARGS, second));
+      assert.equal(r.status, "confirmed", race);
+      assert.equal(r.repeated_call, true, race);
+      assert.equal(w.intents.size, 1, race);
+    }
+  });
+
+  it("rows that cannot be settled do not keep a later one waiting", async () => {
+    const stuck = Array.from({ length: 40 }, (_, i) => ({ id: `stuck-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: "pi_stuck", created_at: "2026-12-06T10:00:00Z" }));
+    const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW }
+      : op.kind === "select" ? { data: [...stuck, { ...stuck[0], id: BOOKING, stripe_payment_intent_id: "pi_paid" }] } : { data: { id: BOOKING } });
+    const { fetch: f } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_1" } }
+      : { body: c.url.includes("pi_paid") ? { id: "pi_paid", status: "succeeded", latest_charge: { amount_refunded: 0 } } : { id: "pi_stuck", status: "processing" } });
+    const counts = await sweepLatePayments(deps(db, f));
+    assert.equal(counts.refunded, 1);
+    assert.equal(counts.left, 40);
+    assert.equal(Object.values(await sweepLatePayments(deps(db, f), 0)).reduce((a, b) => a + b), 0, "stops when its time is used");
+  });
+
+  it("every row is the first one in some run, also when the count is a multiple of the step", async () => {
+    for (const count of [1, 5, 7, 77]) {
+      const firsts = new Set<string>();
+      for (let run = 0; run < count; run++) {
+        const rows = Array.from({ length: count }, (_, i) => ({ id: `r-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: `pi_${i}`, created_at: "2026-12-06T10:00:00Z" }));
+        const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW } : { data: rows });
+        const { fetch: f, calls } = fakeFetch(() => ({ body: { status: "processing" } }));
+        await sweepLatePayments(deps(db, f, { now: () => new Date(T0 + run * 600_000) }));
+        firsts.add(calls[0].url);
+      }
+      assert.equal(firsts.size, count);
+    }
+  });
+
+  it("the booking row was written but its answer was lost: ended, never charged, never called pending", async () => {
+    const w = world({ lose: "never", db: (op, run) => {
+      const a = run();
+      return op.kind === "insert" ? { data: null, error: { code: "", message: "timeout" } } : a;
+    } });
+    assert.equal(body(await bookStay(BOOK_ARGS, w.d)).error, "attempt_ended");
+    assert.equal(w.row.status, "cancelled");
+    assert.equal(w.creates, 0);
+  });
+
+  it("a booking made on the host's website is never read or settled here", async () => {
+    const { db, ops } = hostDb();
+    const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
+    assert.equal(body(await getBooking({ booking_id: BOOKING, guest_token: "gt-1" }, deps(db, f))).error, "booking_not_found");
+    assert.ok(ops[0].filters.some(([k, c, v]) => k === "eq" && c === "source" && v === MUSE_BOOKING_SOURCE));
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("Muse booking: a refusal says what is true", () => {
+  it("taken dates are not_available, also when the offer is not quoteable", async () => {
+    const { db } = hostDb();
+    const { fetch: f } = fakeFetch(() => ({ body: {} }));
+    const taken = signedOffer({ available: false, bookable: false }, { agent_citation: { quote_status: "not_quoteable", blocked_reason: "not_available" } });
+    assert.equal(body(await getPaymentOptions(BOOK_ARGS, deps(db, f, { getOffer: async () => taken }))).error, "not_available");
+  });
+
+  it("the review account's refusal of another home reaches the caller", async () => {
+    const { db } = hostDb();
+    const { fetch: f } = fakeFetch(() => ({ body: {} }));
+    const other = { content: [{ type: "text" as const, text: JSON.stringify({ error: "review_domain_only", message: "x" }) }], isError: true };
+    assert.equal(body(await getPaymentOptions(BOOK_ARGS, deps(db, f, { getOffer: async () => other }))).error, "review_domain_only");
+  });
+
+  it("a currency without two decimals is refused before Stripe", async () => {
+    const { db } = hostDb();
+    const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
+    const yen = signedOffer({ price: { currency: "JPY", total: 49000, exact: true } });
+    assert.equal(body(await bookStay({ ...BOOK_ARGS, quoted_total: 49000, currency: "JPY" }, deps(db, f, { getOffer: async () => yen }))).error, "currency_not_supported");
+    assert.equal(calls.length, 0);
+  });
+
+  it("a cancellation without a clear answer never says that nothing was changed", async () => {
+    const { db } = hostDb({ booking: { data: { id: BOOKING, status: "confirmed", property_id: PROPERTY } } });
+    for (const respond of [() => { throw new Error("network"); }, () => ({ status: 500, body: { success: false, error: "boom" } })]) {
+      const { fetch: f } = fakeFetch(respond as any);
+      const r = body(await cancelBooking({ booking_id: BOOKING, guest_token: "gt-1", approved_refund_amount: 4900 }, deps(db, f)));
+      assert.equal(r.error, "cancel_unreachable");
+      assert.match(r.message, /outcome is unknown/);
+    }
   });
 });
 
