@@ -302,7 +302,7 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
-/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only while Muse's lock is open. */
+/** Dependencies of the Muse booking tools and of the late-payment sweep (lib/muse-booking.ts, api/muse-late-payments.ts). */
 /** The host domain's public signed offer (read over HTTPS, no database). */
 export const museOfferReader: MuseBookingDeps["getOffer"] = (stay) => executeTool("vrp_get_verified_stay_offer", {
   domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,

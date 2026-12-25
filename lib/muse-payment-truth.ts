@@ -1,0 +1,99 @@
+/**
+ * What Stripe's own objects prove about a Muse payment (docs/adr/0023-muse-payment-lifecycle.md).
+ *
+ * Pure functions, no I/O. The rule in both: a fact that is missing or not recognised is unknown,
+ * never a yes. An unknown payment confirms nothing, and an unknown refund starts no other refund.
+ */
+type JsonRecord = Record<string, unknown>;
+
+function asRecord(v: unknown): JsonRecord | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as JsonRecord) : null;
+}
+
+/** The payment a booking expects, all of it from the booking row and the server's own key. */
+export interface ExpectedPayment {
+  intentId: string;
+  bookingId: string;
+  propertyId: string;
+  livemode: boolean;
+  amountMinor: number;
+  /** ISO code, any case. */
+  currency: string;
+}
+
+/**
+ * The intent was made by this server for this booking. The host can create payments with any
+ * metadata on their own account and can edit the booking's payment id, so an id alone proves nothing:
+ * a payment that is not this booking's is neither confirmed nor refunded.
+ */
+export function isBookingsIntent(pi: JsonRecord, expected: Pick<ExpectedPayment, "intentId" | "bookingId" | "propertyId" | "livemode">): boolean {
+  const meta = asRecord(pi.metadata);
+  return pi.id === expected.intentId && pi.livemode === expected.livemode &&
+    meta?.booking_id === expected.bookingId && meta?.property_id === expected.propertyId && meta?.agent_checkout === "muse";
+}
+
+export type PaymentProblem =
+  | "not_succeeded" | "not_this_booking" | "wrong_currency" | "wrong_amount" | "platform_fee" | "refund_unknown" | "refunded";
+
+/** Null when the intent pays this booking exactly, in full, to the host alone, with nothing refunded. */
+export function paymentProblem(pi: JsonRecord, expected: ExpectedPayment): PaymentProblem | null {
+  if (pi.status !== "succeeded") return "not_succeeded";
+  if (!isBookingsIntent(pi, expected)) return "not_this_booking";
+  if (typeof pi.currency !== "string" || pi.currency.toLowerCase() !== expected.currency.toLowerCase()) return "wrong_currency";
+  if (pi.amount !== expected.amountMinor || pi.amount_received !== expected.amountMinor) return "wrong_amount";
+  // 0 % commission: the whole amount is the host's.
+  if (Number(pi.application_fee_amount ?? 0) !== 0 || pi.transfer_data != null) return "platform_fee";
+  // Unexpanded, latest_charge is an id and says nothing about refunds.
+  const refunded = asRecord(pi.latest_charge)?.amount_refunded;
+  if (typeof refunded !== "number") return "refund_unknown";
+  return refunded === 0 ? null : "refunded";
+}
+
+export type RefundState =
+  /** Stripe holds no refund on the payment. */
+  | "none"
+  /** The whole payment has been paid back (succeeded). */
+  | "refunded"
+  /** The whole payment is paid back or on its way. */
+  | "refund_pending"
+  /** As refund_pending, but Stripe waits for the guest's details. */
+  | "refund_requires_action"
+  /** Something was paid back, not all, and nothing more is on its way. */
+  | "partly_refunded"
+  /** Every refund failed or was canceled: the money is back with the host. */
+  | "refund_failed"
+  /** Not readable. */
+  | "unknown";
+
+export interface RefundFacts {
+  state: RefundState;
+  refunded_minor: number;
+  pending_minor: number;
+  refunds: Array<{ id: string; amount: number; status: string }>;
+}
+
+const NOT_PAID_BACK = new Set(["failed", "canceled"]);
+
+/** The refunds on one payment, by each refund's own status (docs.stripe.com/refunds), against the amount received. */
+export function refundFacts(receivedMinor: number, list: unknown[]): RefundFacts {
+  const unknown: RefundFacts = { state: "unknown", refunded_minor: 0, pending_minor: 0, refunds: [] };
+  if (!Number.isInteger(receivedMinor) || receivedMinor <= 0) return unknown;
+  const refunds: RefundFacts["refunds"] = [];
+  let refunded = 0, pending = 0, action = 0;
+  for (const item of list) {
+    const r = asRecord(item);
+    if (!r || typeof r.id !== "string" || !Number.isInteger(r.amount) || (r.amount as number) < 0 || typeof r.status !== "string") return unknown;
+    const amount = r.amount as number;
+    if (r.status === "succeeded") refunded += amount;
+    else if (r.status === "pending") pending += amount;
+    else if (r.status === "requires_action") action += amount;
+    else if (!NOT_PAID_BACK.has(r.status)) return unknown;
+    refunds.push({ id: r.id, amount, status: r.status });
+  }
+  const state: RefundState = refunds.length === 0 ? "none"
+    : refunded >= receivedMinor ? "refunded"
+    : refunded + pending + action >= receivedMinor ? (action > 0 ? "refund_requires_action" : "refund_pending")
+    : refunded + pending + action > 0 ? "partly_refunded"
+    : "refund_failed";
+  return { state, refunded_minor: refunded, pending_minor: pending + action, refunds };
+}

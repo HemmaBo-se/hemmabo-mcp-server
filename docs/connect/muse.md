@@ -104,8 +104,9 @@ through the connector. Fields marked * are required.
 ### `hemmabo_get_booking`
 
 - **Input:** `booking_id`*, `guest_token`*.
-- **Output:** `status`, stay, total, currency, seller and cancellation terms, and `payment.refunded_in_full`
-  when a late payment was refunded.
+- **Output:** `status`, stay, total, currency, seller and cancellation terms. When a payment was taken for a
+  booking that was never completed, also `payment`: `refund_status` (see Refund status) and
+  `refunded_in_full`, which is true only when Stripe reports the whole refund as succeeded.
 
 ### `hemmabo_cancel_booking`
 
@@ -131,8 +132,19 @@ A booking cannot be changed to other dates through the connector.
 | Status | Meaning |
 |---|---|
 | `confirmed` | Paid and booked |
-| `pending` | The payment is in progress or needs authentication. `next_action` holds Stripe's step when there is one. The dates are held for 15 minutes. The booking is confirmed when the payment has succeeded, on the next `hemmabo_get_booking` call or in a check every ten minutes |
-| `cancelled`, `expired` | The booking was cancelled, or was never completed. A payment that succeeded for a booking that was never completed is refunded in full on the host's Stripe account, on a `hemmabo_get_booking` call or in the ten-minute check, which covers seven days |
+| `pending` | The payment is in progress or needs authentication. `next_action` holds Stripe's step when there is one. The dates are held for 15 minutes. The booking is confirmed when Stripe shows the payment as succeeded, for this booking, in the signed amount and currency and with nothing refunded, on the next `hemmabo_get_booking` call or in a check every ten minutes |
+| `cancelled`, `expired` | The booking was cancelled, or was never completed. A payment that succeeded for a booking that was never completed is refunded in full on the host's Stripe account, on a `hemmabo_get_booking` call or in the ten-minute check, however late the payment is |
+
+### Refund status
+
+For a payment that was taken without a confirmed booking.
+
+| `refund_status` | Meaning |
+|---|---|
+| `refunded` | Stripe reports the whole refund as succeeded |
+| `refund_pending` | The refund is requested or on its way. It is not complete yet |
+| `refund_needs_follow_up` | The refund was refused, failed, was cancelled, needs the guest's details, or covers a part only. It is marked for a person |
+| `unknown` | Stripe's records could not be read for more than a day. It is marked for a person and read again every hour |
 
 ### Retries
 
@@ -141,7 +153,10 @@ lost, repeat the call with the same values. The connector then returns the booki
 with `repeated_call: true`, and charges nothing more. If the attempt has ended without a booking,
 `attempt_ended` says so. Use a new `request_id` only for a new attempt that the guest has approved.
 
-If Stripe does not answer, the connector sends the same request once more. If the outcome is still unknown, it
+While an earlier payment by the same guest for the same nights could still go through, or is not yet refunded, a
+new attempt returns `earlier_payment_unsettled` and charges nothing.
+
+If Stripe does not answer clearly, the connector sends the same request once more. If the outcome is still unknown, it
 returns `payment_outcome_unknown` with `booking_id` and `guest_token`. The guest may have been charged. Read
 the outcome with `hemmabo_get_booking`.
 
@@ -167,6 +182,7 @@ arguments.
 | `currency_not_supported` | The home's currency does not have two decimals. Nothing was charged |
 | `network_profile_missing` | The host has no Stripe profile id for payment tokens |
 | `payment_not_configured`, `live_mode_not_enabled` | Payment is not enabled on the server |
+| `earlier_payment_unsettled` | An earlier payment by this guest for these nights could still go through, or is not yet refunded. This call charged nothing. See Retries |
 | `property_unreadable` | The home could not be read. Nothing was charged |
 | `dates_locked`, `lock_failed` | The dates could not be held, for example while another call books them. This call charged nothing |
 | `booking_not_created` | The booking could not be created. This call charged nothing |
@@ -175,7 +191,7 @@ arguments.
 | `payment_outcome_unknown` | It is not known yet whether the guest was charged or the booking confirmed. See Retries |
 | `attempt_ended` | An earlier call with the same `request_id` and token has ended and holds no booking now |
 | `request_id_reused` | The `request_id` and token were already used for another stay. This call charged nothing |
-| `paid_not_confirmed` | The payment succeeded but the booking could not be confirmed. The full amount is paid back; `refund_status` is `refunded`, or `refund_pending` when the refund has not been accepted yet |
+| `paid_not_confirmed` | The payment succeeded but the booking could not be confirmed. The full amount is to be paid back; `refund_status` says how far the refund has come. See Refund status |
 | `booking_not_found`, `booking_unreadable` | No booking matches the id and guest token, or it could not be read |
 | `cancel_not_configured`, `cancel_refused` | The cancellation was not made |
 | `cancel_unreachable` | No clear answer, so the outcome is unknown. Read the status with `hemmabo_get_booking` before trying again |

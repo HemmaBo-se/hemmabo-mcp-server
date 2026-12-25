@@ -140,6 +140,8 @@ async function readRawBody(req: VercelRequest): Promise<string> {
 interface StripeEvent {
   id: string;
   type: string;
+  /** The connected account the event happened on. Absent on the platform's own events. */
+  account?: string;
   data: { object: Record<string, unknown> };
 }
 
@@ -156,6 +158,13 @@ export async function handleEvent(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const metadata = (obj as any).metadata as Record<string, string> | undefined;
   const bookingId = metadata?.booking_id;
+
+  // The bookings this handler settles are charged on the platform account. A direct charge on a host's
+  // account (Muse) is settled by reading Stripe itself (lib/muse-booking.ts, ADR 0023): amount, currency,
+  // account and refunds are checked there, and an event that is late, repeated or out of order changes nothing.
+  if (event.account || metadata?.agent_checkout === "muse") {
+    return { status: "ignored", detail: "direct charge on a host account: settled from Stripe, not from events" };
+  }
 
   switch (event.type) {
     case "payment_intent.succeeded": {
