@@ -132,18 +132,18 @@ A booking cannot be changed to other dates through the connector.
 | Status | Meaning |
 |---|---|
 | `confirmed` | Paid and booked |
-| `pending` | The payment is in progress or needs authentication. `next_action` holds Stripe's step when there is one. The dates are held for 15 minutes. The booking is confirmed when Stripe shows the payment as succeeded, for this booking, in the signed amount and currency and with nothing refunded, on the next `hemmabo_get_booking` call or in a check every ten minutes |
+| `pending` | The payment is in progress or needs authentication. `next_action` holds Stripe's step when there is one, on every read and on a repeated call. The dates are held for 15 minutes. The booking is confirmed when Stripe shows the payment as succeeded, for this booking, in the signed amount and currency and with nothing refunded, on the next `hemmabo_get_booking` call or in a check every ten minutes |
 | `cancelled`, `expired` | The booking was cancelled, or was never completed. A payment that succeeded for a booking that was never completed is refunded in full on the host's Stripe account, on a `hemmabo_get_booking` call or in the ten-minute check, however late the payment is |
 
 ### Refund status
 
-For a payment that was taken without a confirmed booking.
+For a payment that was taken without a confirmed booking, or that was refunded while the booking was confirmed.
 
 | `refund_status` | Meaning |
 |---|---|
 | `refunded` | Stripe reports the whole refund as succeeded |
 | `refund_pending` | The refund is requested or on its way. It is not complete yet |
-| `refund_needs_follow_up` | The refund was refused, failed, was cancelled, needs the guest's details, or covers a part only. It is marked for a person |
+| `refund_needs_follow_up` | The refund was refused, failed, was cancelled, needs the guest's details, covers a part only, or has been on its way for more than ten days. On a `confirmed` booking: the payment was refunded outside this connector. It is marked for a person |
 | `unknown` | Stripe's records could not be read for more than a day. It is marked for a person and read again every hour |
 
 ### Retries
@@ -154,7 +154,7 @@ with `repeated_call: true`, and charges nothing more. If the attempt has ended w
 `attempt_ended` says so. Use a new `request_id` only for a new attempt that the guest has approved.
 
 While an earlier payment by the same guest for the same nights could still go through, or is not yet refunded, a
-new attempt returns `earlier_payment_unsettled` and charges nothing.
+new attempt returns `earlier_payment_unsettled` and charges nothing. Stripe is read on each attempt.
 
 If Stripe does not answer clearly, the connector sends the same request once more. If the outcome is still unknown, it
 returns `payment_outcome_unknown` with `booking_id` and `guest_token`. The guest may have been charged. Read

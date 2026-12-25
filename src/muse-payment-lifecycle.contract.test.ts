@@ -1,6 +1,7 @@
 /**
  * The life of a Muse payment, from the call to a confirmed booking or a completed refund
- * (docs/adr/0023-muse-payment-lifecycle.md): the 35 scenarios of the CEO's order 2026-12-25.
+ * (docs/adr/0023-muse-payment-lifecycle.md): the 35 scenarios of the CEO's order 2026-12-25, and the
+ * findings F1–F7 of the independent review the same day.
  *
  * Everything here is SIMULATED: Stripe and the database are in-memory stand-ins that keep their state
  * between calls. It proves what this code does with the answers Stripe documents. It does not prove
@@ -17,7 +18,7 @@ import { handleEvent } from "../api/stripe-webhook.js";
 import type { ToolResult } from "../lib/tools-base.js";
 
 type Row = Record<string, any>;
-type Op = { table: string; kind: "select" | "insert" | "update"; payload?: Row; tests: Array<(r: Row) => boolean>; head: boolean; count: boolean; list: boolean; from: number; to: number; sort: string[] };
+type Op = { table: string; kind: "select" | "insert" | "update"; payload?: Row; tests: Array<(r: Row) => boolean>; head: boolean; count: boolean; list: boolean; from: number; to: number; sort: Array<[string, boolean]> };
 type Answer = { data?: unknown; error?: unknown; count?: number };
 
 const DOMAIN = "stay-example.com";
@@ -106,7 +107,7 @@ function world() {
     }
     const count = hit.length;
     if (op.head) return { data: null, count };
-    hit = [...hit].sort((a, b) => { for (const s of op.sort) { if (a[s] !== b[s]) return a[s] < b[s] ? -1 : 1; } return 0; }).slice(op.from, op.to + 1);
+    hit = [...hit].sort((a, b) => { for (const [s, up] of op.sort) { if (a[s] !== b[s]) return a[s] < b[s] === up ? -1 : 1; } return 0; }).slice(op.from, op.to + 1);
     return { data: op.list ? structuredClone(hit) : hit[0] ? structuredClone(hit[0]) : null, count };
   }
   class Q {
@@ -115,11 +116,17 @@ function world() {
     select(_c?: string, o?: { head?: boolean }) { if (o?.head) this.op.head = true; return this; }
     insert(p: Row) { this.op.kind = "insert"; this.op.payload = p; return this; }
     update(p: Row) { this.op.kind = "update"; this.op.payload = p; return this; }
-    private f(k: string, op: string, v: unknown) { this.op.tests.push((r) => compare(column(r, k), op, v)); return this; }
+    private f(k: string, op: string, value: unknown) {
+      // Postgres reads "now" on its own clock.
+      const v = value === "now" ? new Date(w.clock).toISOString() : value;
+      this.op.tests.push((r) => compare(column(r, k), op, v));
+      return this;
+    }
     eq(k: string, v: unknown) { return this.f(k, "eq", v); }
     neq(k: string, v: unknown) { return this.f(k, "neq", v); }
     is(k: string, v: unknown) { return this.f(k, "is", v); }
     lt(k: string, v: unknown) { return this.f(k, "lt", v); }
+    lte(k: string, v: unknown) { return this.f(k, "lte", v); }
     gt(k: string, v: unknown) { return this.f(k, "gt", v); }
     gte(k: string, v: unknown) { return this.f(k, "gte", v); }
     in(k: string, v: unknown[]) { this.op.tests.push((r) => v.includes(column(r, k))); return this; }
@@ -128,7 +135,7 @@ function world() {
       this.op.tests.push((r) => parts.some((p) => p(r)));
       return this;
     }
-    order(k: string) { this.op.sort.push(k); return this; }
+    order(k: string, o?: { ascending?: boolean }) { this.op.sort.push([k, o?.ascending !== false]); return this; }
     limit(n: number) { this.op.to = this.op.from + Math.min(n, 1000) - 1; return this; }
     range(a: number, b: number) { this.op.from = a; this.op.to = Math.min(b, a + 999); return this; }
     private go() { return Promise.resolve().then(() => ({ data: null, error: null, ...(w.db ? w.db(this.op, () => run(this.op)) : run(this.op)) })); }
@@ -249,14 +256,14 @@ const charged = (w: World) => w.intents.filter((p) => p.status === "succeeded").
 
 const report: string[] = [];
 /** One row of the report, and what must hold after every scenario. */
-function done(w: World, no: string, simulated: string, expected: string, actual: string) {
+function done(w: World, no: string, simulated: string, expected: string, actual: string, refundedByHost = false) {
   for (const c of w.creates) for (const k of ["application_fee_amount", "transfer_data[destination]", "transfer_data[amount]", "on_behalf_of"]) assert.equal(c.get(k), null, k);
   for (const s of w.sent) assert.equal(s.account, ACCOUNT, `${s.url}: on the host's own account`);
   for (const r of w.rows.filter((x) => x.status === "confirmed")) {
     const pi = w.intents.find((p) => p.id === r.stripe_payment_intent_id)!;
     assert.equal(pi.status, "succeeded", "a confirmed booking is paid");
     assert.equal(pi.amount_received, MINOR);
-    assert.equal(w.refunds.some((x) => x.payment_intent === pi.id), false, "a confirmed booking is not refunded");
+    if (!refundedByHost) assert.equal(w.refunds.some((x) => x.payment_intent === pi.id), false, "a confirmed booking is not refunded");
     assert.equal(pi.metadata.booking_id, r.id);
   }
   report.push(`| ${no} | ${simulated} | ${expected} | ${actual} | ${bookingsOf(w)} | ${paymentsOf(w)} | ${w.refunds.map((r) => r.status).join(" + ") || "none"} | ${charged(w)} / ${w.refunds.length} |`);
@@ -793,5 +800,273 @@ describe("Muse payment lifecycle (simulated Stripe and database)", () => {
     assert.equal((await handleEvent({ id: "evt_2", type: "payment_intent.succeeded", data: { object: { id: "pi_acp", metadata: { booking_id: "acp-1" } } } }, { supabase: w.deps.db })).status, "ok");
     assert.equal(other.status, "confirmed");
     report.push("| 35 | A booking from another channel, and its own webhook | untouched by Muse; the webhook confirms as before | as expected | expired + confirmed | succeeded | none | 1 / 0 |");
+  });
+
+  const AGAIN = { ...ARGS, payment_token: "spt_two", request_id: "req-2" };
+  const isCreate = (url: string, method: string) => method === "POST" && url.endsWith("/payment_intents");
+  const isRefundRead = (url: string) => url.includes("/refunds?");
+
+  for (const newer of [199, 200, 201, 1000]) {
+    it(`F1 an open payment behind ${newer} newer bookings still stops a second charge`, async () => {
+      const w = world();
+      w.pay[SPT] = "processing";
+      await bookStay(ARGS, w.deps);
+      w.later(20 * MIN);
+      w.expireHolds();
+      for (let i = 0; i < newer; i++) {
+        w.rows.push({ ...structuredClone(w.row), id: `${i % 2 ? "0" : "f"}${String(i).padStart(7, "0")}-0000-8000-8000-000000000000`, guest_email: `other${i}@example.test`,
+          created_at: new Date(T0 + MIN + i * 1000).toISOString(), stripe_payment_intent_id: null });
+      }
+      const r = body(await bookStay(AGAIN, w.deps));
+      assert.equal(r.error, "earlier_payment_unsettled");
+      assert.equal(w.creates.length, 1, "the guest is not charged again");
+      report.push(`| F1-${newer} | An open payment, then ${newer} newer bookings for the same nights | refused, no second charge | ${r.error} | expired | processing | none | 0 / 0 |`);
+    });
+  }
+
+  it("F1b a page that cannot be read refuses the charge", async () => {
+    const w = world();
+    w.db = (op, run) => (op.table === "bookings" && op.kind === "select" && op.sort.length && !op.head ? { data: null, error: { message: "timeout" } } : run());
+    assert.equal(body(await bookStay(ARGS, w.deps)).error, "booking_unreadable");
+    assert.equal(w.creates.length, 0);
+  });
+
+  it("F2 a refund recorded as complete is read at Stripe again before a new charge", async () => {
+    for (const [name, days] of [["F2", 1], ["F2b", 36]] as const) {
+      const w = world();
+      w.validUntil = "2027-12-01T00:00:00Z";
+      await paidButEnded(w);
+      await sweepLatePayments(w.deps);
+      if (days > 35) { w.later(35 * DAY + 60 * MIN); await sweepLatePayments(w.deps); assert.equal(w.row.refund_outcome.settled, true); }
+      assert.equal(w.row.refund_outcome.action, "refunded");
+      w.refunds[0].status = "failed";
+      w.later(days * DAY);
+      const r = body(await bookStay(AGAIN, w.deps));
+      assert.equal(r.error, "earlier_payment_unsettled");
+      assert.equal(w.creates.length, 1);
+      assert.equal(w.row.refund_outcome.needs_attention, true);
+      assert.equal(w.row.refund_outcome.settled, false);
+      done(w, name, `The refund is recorded as complete, fails, and the guest pays again after ${days} days`, "refused, marked for a person", `${r.error}, ${w.row.refund_outcome.reason}`);
+    }
+  });
+
+  it("F2c a recorded refund that cannot be read refuses; one that stands lets the guest book", async () => {
+    const w = world();
+    await paidButEnded(w);
+    await sweepLatePayments(w.deps);
+    w.net = (url, _m, run) => (isRefundRead(url) ? new Response("{}", { status: 500 }) : run());
+    const first = body(await bookStay(AGAIN, w.deps));
+    assert.equal(first.error, "earlier_payment_unsettled");
+    w.net = null;
+    // Read, but the result could not be stored.
+    w.db = (op, run) => (op.kind === "update" && op.payload?.refund_outcome && !op.payload.status ? { data: null, error: { message: "timeout" } } : run());
+    assert.equal(body(await bookStay(AGAIN, w.deps)).error, "earlier_payment_unsettled");
+    w.db = null;
+    assert.equal(w.creates.length, 1);
+    const then = body(await bookStay(AGAIN, w.deps));
+    assert.equal(then.status, "confirmed");
+    done(w, "F2c", "Stripe's refunds cannot be read, then can and the refund stands", "refused, then booked", `${first.error}, then ${then.status}`);
+  });
+
+  for (const minute of [14, 15, 16, 61]) {
+    it(`F3 paid and read at minute ${minute}, the job that ends holds is late`, async () => {
+      for (const how of ["read", "sweep"] as const) {
+        const w = world();
+        w.pay[SPT] = "processing";
+        await bookStay(ARGS, w.deps);
+        assert.equal(Date.parse(w.row.expires_at) - T0, 15 * MIN);
+        take(w.intents[0]);
+        w.later(minute * MIN);
+        if (how === "read") await read(w); else await sweepLatePayments(w.deps);
+        assert.equal(w.row.status, minute < 15 ? "confirmed" : "expired", how);
+        assert.equal(w.refunds.length, minute < 15 ? 0 : 1);
+        if (how === "read") done(w, `F3-${minute}`, `Paid, read at minute ${minute} of a 15-minute hold; the expiry job has not run`, minute < 15 ? "confirmed" : "expired, refunded in full", w.row.status);
+      }
+    });
+  }
+
+  it("F4 a refund made by hand while the booking is confirmed is found and marked", async () => {
+    const byHand = (w: World, amount = MINOR) => w.refunds.push({ id: "re_hand", payment_intent: "pi_1", amount, status: "succeeded" });
+    for (const [name, amount] of [["F4", MINOR], ["F4b", 1000]] as const) {
+      const w = world();
+      // After Stripe was read, before the database confirms.
+      w.db = (op, run) => { if (op.payload?.status === "confirmed" && !w.refunds.length) byHand(w, amount); return run(); };
+      const r = body(await bookStay(ARGS, w.deps));
+      assert.equal(r.status, "confirmed");
+      assert.equal(r.payment.refund_status, "refund_needs_follow_up");
+      assert.equal(r.payment.refunded_in_full, amount === MINOR);
+      assert.equal(w.row.refund_outcome.needs_attention, true);
+      w.later(20 * MIN);
+      assert.equal((await sweepLatePayments(w.deps)).attention_open, 1);
+      assert.equal((await read(w)).payment.refund_status, "refund_needs_follow_up");
+      assert.equal(w.refunds.length, 1, "nothing is refunded on top");
+      done(w, name, `The host refunds ${amount === MINOR ? "everything" : "a part"} in the same moment as the confirmation`, "confirmed, marked for a person", `${w.row.status}, ${w.row.refund_outcome.reason}`, true);
+    }
+    // Just after the first look: the later one finds it.
+    const w = world();
+    await bookStay(ARGS, w.deps);
+    byHand(w);
+    w.later(9 * MIN);
+    assert.equal((await sweepLatePayments(w.deps)).attention_open, 0);
+    w.later(11 * MIN);
+    assert.equal((await sweepLatePayments(w.deps)).attention_open, 1);
+    done(w, "F4c", "The host refunds right after the first check", "found by the check ten minutes later", w.row.refund_outcome.action, true);
+  });
+
+  it("F4d the check after a confirmation is repeated until it is read, and then ends", async () => {
+    const w = world();
+    let down = false;
+    w.net = (url, _m, run) => (down && isRefundRead(url) ? new Response("{}", { status: 500 }) : run());
+    await bookStay(ARGS, w.deps);
+    down = true;
+    w.later(11 * MIN);
+    await sweepLatePayments(w.deps);
+    assert.equal(w.row.refund_outcome.settled, false);
+    assert.equal(w.row.refund_outcome.needs_attention, false);
+    w.later(11 * MIN + DAY);
+    assert.equal((await sweepLatePayments(w.deps)).attention_open, 1, "unreadable for a day: a person is told");
+    down = false;
+    w.later(2 * DAY);
+    const counts = await sweepLatePayments(w.deps);
+    assert.equal(counts.attention_open, 0);
+    assert.equal(w.row.refund_outcome.settled, true);
+    w.later(3 * DAY);
+    assert.equal((await sweepLatePayments(w.deps)).due, 0);
+    done(w, "F4d", "The refunds cannot be read for a day after the confirmation", "confirmed, marked, then cleared", w.row.refund_outcome.action);
+  });
+
+  it("F4e a mark that cannot be stored on a confirmed booking fails the check, and the next stores it", async () => {
+    const w = world();
+    await bookStay(ARGS, w.deps);
+    w.refunds.push({ id: "re_hand", payment_intent: "pi_1", amount: MINOR, status: "succeeded" });
+    w.later(11 * MIN);
+    w.db = (op, run) => (op.kind === "update" ? { data: null, error: { message: "timeout" } } : run());
+    assert.equal((await sweepLatePayments(w.deps)).failed, 1);
+    w.db = null;
+    assert.equal((await sweepLatePayments(w.deps)).attention_open, 1);
+  });
+
+  it("F5 a refund that is pending for 45 days is shown to a person, and still read", async () => {
+    const w = world();
+    w.refundStatus = "pending";
+    await paidButEnded(w);
+    let marked = 0;
+    for (let d = 0; d <= 45; d++) {
+      w.later(20 * MIN + d * DAY);
+      if ((await sweepLatePayments(w.deps)).attention_open && !marked) marked = d;
+    }
+    assert.equal(marked, 10);
+    assert.equal(w.row.refund_outcome.reason, "pending_too_long");
+    assert.equal(w.row.refund_outcome.settled, false);
+    const at45 = (await read(w)).payment;
+    assert.deepEqual(at45, { refunded_in_full: false, refund_status: "refund_needs_follow_up" });
+    assert.equal(w.refunds.length, 1);
+    done(w, "F5", "The refund is pending for 45 days, read daily", "marked from day 10, never called refunded", `marked day ${marked}, ${at45.refund_status}`);
+    w.refunds[0].status = "succeeded";
+    w.later(47 * DAY);
+    const counts = await sweepLatePayments(w.deps);
+    assert.deepEqual([counts.refunded, counts.attention_open], [1, 0], "the mark goes when the refund is complete");
+  });
+
+  it("F5b pending too long while Stripe cannot be read: marked all the same", async () => {
+    const w = world();
+    w.refundStatus = "pending";
+    await paidButEnded(w);
+    await sweepLatePayments(w.deps);
+    w.net = () => new Response("{}", { status: 500 });
+    w.later(45 * DAY);
+    const counts = await sweepLatePayments(w.deps);
+    assert.deepEqual([counts.needs_attention, counts.attention_open], [1, 1]);
+    assert.equal(w.row.refund_outcome.action, "refund_pending", "what is known stays");
+    done(w, "F5b", "Pending for 45 days and Stripe does not answer", "marked for a person", w.row.refund_outcome.reason);
+  });
+
+  it("F5c a mark that cannot be stored or counted never passes as a quiet run", async () => {
+    const w = world();
+    w.refundStatus = "pending";
+    await paidButEnded(w);
+    await sweepLatePayments(w.deps);
+    w.later(45 * DAY);
+    w.db = (op, run) => (op.kind === "update" ? { data: null, error: { message: "timeout" } } : run());
+    const said: string[] = [];
+    const real = console.error;
+    console.error = (m: string) => { said.push(m); };
+    let counts;
+    try { counts = await sweepLatePayments(w.deps); } finally { console.error = real; }
+    assert.equal(counts.failed, 1);
+    assert.equal(counts.needs_attention, 0);
+    assert.ok(said.some((m) => m.includes("muse_payment_needs_attention")), "the log has it although the database does not");
+    assert.ok(said.some((m) => m.includes("muse_outcome_not_recorded")));
+    w.db = (op, run) => (op.head && op.tests.length === 2 ? { data: null, error: { message: "timeout" } } : run());
+    await assert.rejects(sweepLatePayments(w.deps), /marked for a person/);
+    w.db = null;
+    w.later(47 * DAY);
+    assert.equal((await sweepLatePayments(w.deps)).attention_open, 1);
+    assert.match(readFileSync(join(process.cwd(), "api", "muse-late-payments.ts"), "utf8"), /if \(counts\.failed > 0\) failed = true;/);
+    done(w, "F5c", "The mark cannot be written, then cannot be counted", "the check answers 500, the next one stores it", w.row.refund_outcome.reason);
+  });
+
+  it("F6 the first answer is lost: the same call again gives the guest the step at Stripe", async () => {
+    const w = world();
+    w.pay[SPT] = "requires_action";
+    w.net = (url, method, run) => { const r = run(); if (isCreate(url, method)) throw new Error("lost"); return r; };
+    const first = body(await bookStay(ARGS, w.deps));
+    assert.equal(first.error, "payment_outcome_unknown");
+    w.net = null;
+    for (const r of [body(await bookStay(ARGS, w.deps)), await read(w)]) {
+      assert.equal(r.status, "pending");
+      assert.equal(r.payment_status, "requires_action");
+      assert.deepEqual(r.next_action, { type: "use_stripe_sdk" });
+    }
+    take(w.intents[0]);
+    assert.equal((await read(w)).status, "confirmed");
+    assert.equal(w.creates.length, 1);
+    done(w, "F6", "requires_action, and the first answer is lost", "the repeated call returns next_action; confirmed after it", `pending with next_action, then ${w.row.status}`);
+    // After the hold the step is not offered any more.
+    const late = world();
+    late.pay[SPT] = "requires_action";
+    await bookStay(ARGS, late.deps);
+    late.later(16 * MIN);
+    const ended = await read(late);
+    assert.equal(ended.status, "expired");
+    assert.equal(ended.next_action, undefined);
+    assert.equal(late.intents[0].status, "canceled");
+  });
+
+  for (const [status, code] of [[400, "parameter_unknown"], [401, "api_key_expired"], [402, "card_declined"], [403, "more_permissions_required"], [404, "resource_missing"], [429, "rate_limit"]] as const) {
+    it(`F7 Stripe takes the money, the answer is lost, and the second try gets ${status}: not known, then found`, async () => {
+      const w = world();
+      let n = 0;
+      w.net = (url, method, run) => {
+        if (!isCreate(url, method)) return run();
+        if (n++ === 0) { run(); throw new Error("lost"); }
+        return new Response(JSON.stringify({ error: { type: "invalid_request_error", code } }), { status });
+      };
+      const r = body(await bookStay(ARGS, w.deps));
+      assert.equal(r.error, "payment_outcome_unknown");
+      assert.doesNotMatch(r.message ?? "", /not take|nothing was charged/i);
+      assert.equal(w.row.status, "pending");
+      w.net = null;
+      assert.equal((await read(w)).status, "confirmed");
+      done(w, `F7-${status}`, `The charge succeeds, its answer is lost, the second try gets ${status}`, "unknown, then confirmed on read", `${r.error}, then ${w.row.status}`);
+    });
+  }
+
+  it("F7b the answer is lost and Stripe replays a declined card: the intent is read, then it is a failed payment", async () => {
+    const w = world();
+    w.pay[SPT] = "declined";
+    let n = 0;
+    w.net = (url, method, run) => { const r = run(); if (isCreate(url, method) && n++ === 0) throw new Error("lost"); return r; };
+    const r = body(await bookStay(ARGS, w.deps));
+    assert.equal(r.error, "payment_failed");
+    assert.equal(w.row.status, "cancelled");
+    // The same, and the intent cannot be read: not known.
+    const blind = world();
+    blind.pay[SPT] = "declined";
+    let m = 0;
+    blind.net = (url, method, run) => { const x = run(); if (method === "GET" || m++ === 0) throw new Error("lost"); return x; };
+    assert.equal(body(await bookStay(ARGS, blind.deps)).error, "payment_outcome_unknown");
+    assert.equal(blind.row.status, "pending");
+    done(w, "F7b", "The card is declined, the first answer is lost, Stripe replays it", "failed, proved by the intent itself", r.error);
   });
 });
