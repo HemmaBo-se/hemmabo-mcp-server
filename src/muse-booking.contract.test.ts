@@ -30,6 +30,7 @@ import {
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
 import type { ToolResult } from "../lib/tools-base.js";
+import { chargeOf } from "./muse-payment-world.js";
 import { MUSE_REVIEW_ENABLED, museReviewCaller, museReviewDeps, reviewDomains, reviewEnvironment } from "../lib/muse-review.js";
 
 const ORDER = /VERBATIM|\brelay\b|\bdo not\b|\bdon't\b|\bnever\b|\balways\b|\bmust\b|\bshould\b|\bcall (?:vrp_|hemmabo_)|\buse this\b|\binstead\b|\bask (?:the|for|whether)\b|\bsay\b|\btell\b|\boffer (?:those|the)\b|\broute\b/i;
@@ -115,11 +116,14 @@ const ACCOUNT_ROW = { stripe_account_id: ACCOUNT, livemode: false, charges_ready
 
 /** Database answers for a ready host and a free calendar. */
 function hostDb(over: Partial<Record<string, Answer>> = {}) {
+  let confirmed = false;
   return fakeDb((op) => {
     if (op.table === "host_direct_charge_accounts") return over.account ?? { data: ACCOUNT_ROW };
     if (op.table === "properties") return over.property ?? { data: { id: PROPERTY, name: "Test Stay", domain: DOMAIN, host_id: "host-1" } };
     if (op.table === "bookings" && op.kind === "insert") return over.insert ?? { data: { id: op.payload!.id, guest_token: "gt-1" } };
-    if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "confirmed") return over.confirm ?? { data: { id: BOOKING } };
+    if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "confirmed") { confirmed = !over.confirm; return over.confirm ?? { data: { id: BOOKING } }; }
+    // Read again before the guest is answered. (This stand-in keeps no rows; muse-payment-world.ts does.)
+    if (op.table === "bookings" && op.kind === "select" && confirmed && !over.booking) return { data: { id: BOOKING, status: "confirmed", refund_outcome: { action: "not_kept_here" } } };
     if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "cancelled") return { data: { id: BOOKING } };
     if (op.table === "bookings" && op.kind === "update" && op.payload?.refund_outcome) return over.outcome ?? { data: { id: BOOKING } };
     if (op.table === "bookings" && op.kind === "select") return over.booking ?? { data: null };
@@ -163,10 +167,11 @@ function deps(db: MuseBookingDeps["db"], f: typeof fetch, extra: Partial<MuseBoo
 
 /** A PaymentIntent on the host's account that pays the whole stay, as Stripe describes it. */
 function paidIntent(id: string, over: Record<string, unknown> = {}, bookingId = attemptBookingId("muse-req-1", SPT)): Record<string, any> {
-  return {
+  const pi: Record<string, any> = {
     id, status: "succeeded", livemode: false, amount: 490000, amount_received: 490000, currency: "sek", application_fee_amount: null, transfer_data: null,
-    metadata: { booking_id: bookingId, property_id: PROPERTY, agent_checkout: "muse" }, latest_charge: { amount_refunded: 0 }, ...over,
+    metadata: { booking_id: bookingId, property_id: PROPERTY, agent_checkout: "muse" },
   };
+  return { ...pi, latest_charge: chargeOf(pi), ...over };
 }
 const isRefundPost = (c: Call) => c.url.endsWith("/v1/refunds") && c.init?.method === "POST";
 const isRefundList = (c: Call) => c.url.includes("/v1/refunds?");
@@ -612,7 +617,7 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
       { ...LATE_ROW, source: "ai-agent" },
       { ...LATE_ROW, source: null },
       { ...LATE_ROW, payment_route: "direct_charge" },
-      { ...LATE_ROW, refund_outcome: { action: "refunded", settled: true } },
+      { ...LATE_ROW, refund_outcome: { action: "intent_cancelled", settled: true } },
       { ...LATE_ROW, refund_outcome: { action: "refund_pending", settled: false, next_check_at: "2026-12-07T10:30:00Z" } },
       { ...LATE_ROW, created_at: undefined, stripe_payment_intent_id: null },
     ];
@@ -644,6 +649,8 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
       [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["lte", "refund_outcome->>next_check_at", at]],
       [["eq", "status", "confirmed"], ["lte", "refund_outcome->>next_check_at", at]],
       [["eq", "status", "confirmed"], ["is", "refund_outcome->>next_check_at", null], ["or", "", "refund_outcome.is.null,refund_outcome->>kind.eq.muse_late_payment"]],
+      // Paid back and closed by an earlier version: a refund can fail later (muse-payment-sixth-review, F1).
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["is", "refund_outcome->>next_check_at", null], ["eq", "refund_outcome->>action", "refunded"]],
       [["eq", "refund_outcome->>needs_attention", "true"]],
     ].map((q) => JSON.stringify([["eq", "source", "muse"], ...q]));
     // Exactly these filters and no other: no age limit.

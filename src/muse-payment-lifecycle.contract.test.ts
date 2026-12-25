@@ -15,7 +15,7 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bookStay, getBooking, settleLatePayment, sweepLatePayments, type MuseBookingDeps } from "../lib/muse-booking.js";
 import { handleEvent } from "../api/stripe-webhook.js";
-import { ACCOUNT, ARGS, DAY, MIN, MINOR, PROPERTY, SPT, T0, TOTAL, body, charged, done, paidButEnded, read, report, take, world, type Row, type World } from "./muse-payment-world.js";
+import { ACCOUNT, ARGS, DAY, MIN, MINOR, PROPERTY, SPT, T0, TOTAL, body, charged, chargeOf, done, paidButEnded, read, report, take, world, type Row, type World } from "./muse-payment-world.js";
 
 describe("Muse payment lifecycle (simulated Stripe and database)", () => {
   after(() => {
@@ -454,7 +454,7 @@ describe("Muse payment lifecycle (simulated Stripe and database)", () => {
     w.pay[SPT] = "processing";
     await bookStay(ARGS, w.deps);
     take(w.intents[0], w.clock);
-    w.intents[0].livemode = true;
+    w.intents[0].livemode = w.intents[0].latest_charge.livemode = true;
     w.later(5 * MIN);
     const from = w.deps.db.from.bind(w.deps.db);
     const live = { ...w.deps, stripeKey: "sk_live_123", db: { from: (t: string) => t === "host_direct_charge_accounts"
@@ -478,8 +478,9 @@ describe("Muse payment lifecycle (simulated Stripe and database)", () => {
   const many = (w: World, n: number) => {
     for (let i = 0; i < n; i++) {
       const id = `b-${String(i).padStart(5, "0")}`;
-      w.intents.push({ id: `pi_m${i}`, status: "succeeded", livemode: false, amount: MINOR, amount_received: MINOR, currency: "sek", application_fee_amount: null, transfer_data: null,
-        metadata: { booking_id: id, property_id: PROPERTY, agent_checkout: "muse" }, latest_charge: { amount_refunded: 0 } });
+      const pi: Row = { id: `pi_m${i}`, status: "succeeded", livemode: false, amount: MINOR, amount_received: MINOR, currency: "sek", application_fee_amount: null, transfer_data: null,
+        metadata: { booking_id: id, property_id: PROPERTY, agent_checkout: "muse" } };
+      w.intents.push({ ...pi, latest_charge: chargeOf(pi) });
       w.rows.push({ id, property_id: PROPERTY, source: "muse", status: "expired", created_at: new Date(T0 - DAY + i * 1000).toISOString(), total_price: TOTAL, currency: "SEK",
         guest_email: `g${i}@example.test`, check_in_date: "2027-02-01", check_out_date: "2027-02-02", payment_route: null, refund_outcome: null, stripe_payment_intent_id: `pi_m${i}` });
     }

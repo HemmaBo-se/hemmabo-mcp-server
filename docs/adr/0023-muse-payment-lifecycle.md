@@ -16,7 +16,12 @@
    missing or not recognised is unknown: it confirms nothing and starts no refund.
 2. A booking is confirmed only when its PaymentIntent has succeeded, was made by this server for this
    booking and this home, in this key's mode, on the home's own Stripe account, for the exact total and
-   currency, received in full, with no platform fee, no transfer and no refund. It is confirmed under a live
+   currency, received in full, with no platform fee, no transfer and no refund. The charge must say the same as
+   the PaymentIntent, field by field: taken, whole, in that currency, for that payment, on nobody else's behalf.
+   A fact that is missing or contradicts another is asked for again. Money that is not the host's alone is for a
+   person to look at and is never paid back automatically. Stripe's own processing fee is not meant here: it is
+   the host's. `hemmabo-smart-stays` decides the same before it sends anything, and
+   `contracts/muse-payment-vectors.json` is one file in both. It is confirmed under a live
    lock on its dates (`booking_locks`), and the database's own guard has the last word on the calendar.
    - While the hold runs, on the database's clock: at once.
    - After the hold: only when Stripe's `payment_intent.succeeded` event shows that the payment was taken
@@ -27,14 +32,17 @@
 3. A payment is refunded only when its booking has ended without a confirmation, and only when the
    PaymentIntent belongs to that booking and rule 2 does not make it a booking. A confirmed booking is refunded by `cancel-booking` alone.
 4. A refund is complete when its status is `succeeded` for the whole amount received. A refund can fail
-   after it has succeeded, so it is read daily for 35 days, and again before the same guest is charged for
-   the same nights, whatever was recorded before. One that is still pending after 10 days is marked for a
+   after it has succeeded, so it is read daily for 35 days, then at least monthly once the stay is over, and again
+   before the same guest is charged for the same nights, whatever was recorded before. One that is still pending after 10 days is marked for a
    person and still read. The 10 days are our limit, not Stripe's.
    - A refund recorded as complete is called complete only while the last look verified it. A look that fails,
      or that contradicts itself, makes the answer `unknown` at once (`unread_since`): `refunded_in_full` is
      false, what was recorded stays, and the next look is planned. It is `refunded` again when Stripe shows it.
      A guest who asks makes a look of their own, however long ago the refund was made. A person is told when
      the refund has failed, or when it has been unreadable for a day.
+   - What was found and could not be stored is still what was found: the guest gets that answer, never the older
+     one in the database, and the next check stores it. An ended booking whose payment cannot be read says
+     `unknown`: silence would read as "nothing was taken".
 5. The locks stop new bookings. They never stop a payment that has already started from being settled.
 6. After a request without an answer, an error on the next try proves nothing about the first. Stripe stores
    and replays the result of a request that began to execute, for at least 24 hours; an error before that
@@ -51,8 +59,10 @@
    nothing that shows another sale) makes the answer unknown too.
 9. The guest is told what the database holds now, never what an old copy said. A step to complete a payment
    is given only for a booking whose hold is running. When that cannot be read: `booking_state_unknown`.
+   The status is read last, after Stripe, so a booking cancelled while the answer is made is not called confirmed.
 10. A confirmed booking is read at Stripe at once, before its receipt is asked for. The receipt row is
    written as `cancelled` (held) before the confirmation and set to `pending` when Stripe shows no refund.
+   `confirmed_checked` is written after that, so a receipt that could not be let go is tried again.
    A partial refund cancels nothing, and money already paid back is never paid back again. Refunds are added
    up only when each has its own id and belongs to the payment, and the sum must agree with the charge.
 11. Refunds a host makes later are looked for as long as the booking exists: after ten minutes, then at a
@@ -72,6 +82,7 @@ says where the money is.
 | `confirmed` | `confirmed` | Paid and booked. Stripe's refunds are read at once, and again after ten minutes | the two rows below |
 | `confirmed` | `confirmed_checked` | No refund found at the last look | `confirmed_refunded`, or `cancel-booking` |
 | `confirmed` | `confirmed_refunded` | A refund was made outside this server. A person decides; read daily | `confirmed_checked` if the refund fails |
+| `confirmed` | `payment_differs` | The payment at Stripe is no longer the one the booking says. A person decides; read daily, and nothing is paid back | `confirmed_checked`, `confirmed_refunded` |
 | `cancelled`, `expired` | empty | Ended; payment not looked at yet | any row below |
 | same | `waiting` | Looked at; nothing known yet | any row below |
 | `expired` | `confirming` | Paid. Whether it was in time, or the dates are free, is being read; at most an hour | `confirmed`, `refunding` |
@@ -79,7 +90,7 @@ says where the money is.
 | same | `intent_cancelled` | The payment was closed at Stripe before it charged | Final |
 | same | `refunding` | Written before a refund is asked for | the rows below |
 | same | `refund_pending` | Stripe has the refund; read hourly | `refunded`, `refund_requires_action`, `refund_incomplete` |
-| same | `refunded` | Succeeded in full; read daily | Final after 35 days, or `refund_incomplete` |
+| same | `refunded` | Succeeded in full; read daily for 35 days, then at least monthly once the stay is over | `refund_incomplete` if it fails |
 | same | `refund_refused` | Stripe refused to create it, for example no balance. A person is told; asked again with growing pauses | `refunding` |
 | same | `refund_requires_action` | Stripe waits for the guest's details. A person is told | `refunded`, `refund_incomplete` |
 | same | `refund_incomplete` | Failed, cancelled or partial. A person is told; never refunded again on its own | `refunded` if Stripe shows it |
@@ -120,7 +131,7 @@ repeated, false and disordered events therefore change nothing by themselves.
 | What happens | Answer to Stripe |
 |---|---|
 | The payment was read whole and the booking is settled, or the payment is still under way | 200 |
-| The payment, its refunds, its account or the calendar could not be read or decided, or a result could not be stored | 500. Stripe sends the event again, for up to three days (docs.stripe.com/webhooks). Nothing is confirmed on what is missing |
+| The payment, its refunds, its account or the calendar could not be read or decided, or a result could not be stored (a refund found, or a receipt let go) | 500. Stripe sends the event again, for up to three days (docs.stripe.com/webhooks). Nothing is confirmed on what is missing |
 | Another account's event, another sale, or a type we do not use | 200, nothing read or changed |
 | A signature that is not valid | 400, nothing read or changed |
 
@@ -137,7 +148,10 @@ minutes finds the same things, later.
 - Between our look at Stripe and the node sending the receipt a refund can still be made. The node looks
   again right before it sends once `hemmabo-smart-stays` #4176 is live; a refund made after that last look,
   while the e-mail is handed over, cannot be stopped.
-- A confirmed booking that carries the node's own cancellation record is left to the node.
+- A confirmed booking that carries the node's own cancellation record is left to the node. After the node has
+  cancelled one, `hemmabo_cancel_booking` says how the refund stands; `hemmabo_get_booking` says `cancelled` and
+  nothing of that refund.
+- A booking can be cancelled after its status was read and before the answer arrives.
 - When the first look cannot be stored, the receipt is held until the next check.
 - Stripe's events have whole seconds: a payment in the hold's last second counts as late. Stripe lists events
   for 30 days. A payment first read after that is paid back.
@@ -176,10 +190,12 @@ Not done here. Nothing in this repository may be called finished on the strength
 
 Simulated, one second for every five calls to Stripe, ten seconds a run, a run every ten minutes, as many
 confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
-looked at: 499 rows 5.0 h, 500 4.7 h, 501 5.0 h, 999 10.0 h, 1 000 10.2 h, 1 001 10.0 h, 5 000 42.7 h. Every queue
+looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
+That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds. Every queue
 gets its turn, one row in each group comes from a place that moves, and the rest from the front. A queue that
 is not emptied is an error in every run.
 
-Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review` and
-`-fifth-review.contract.test.ts`, on
-`src/muse-payment-world.ts` (simulated Stripe and database).
+Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
+`-fifth-review` and `-sixth-review.contract.test.ts`, on
+`src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
+`scripts/muse-joint-test.mjs` there.

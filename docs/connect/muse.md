@@ -106,8 +106,8 @@ through the connector. Fields marked * are required.
 - **Input:** `booking_id`*, `guest_token`*.
 - **Output:** `status`, stay, total, currency, seller and cancellation terms. When a payment was taken for a
   booking that was never completed, also `payment`: `refund_status` (see Refund status) and
-  `refunded_in_full`, which is true only when Stripe reports the whole refund as succeeded, read now or at
-  the last check. When it could not be read, `refund_status` is `unknown` and `refunded_in_full` is false.
+  `refunded_in_full`, which is true only when Stripe reports the whole refund as succeeded, read now.
+  When it could not be read, `refund_status` is `unknown` and `refunded_in_full` is false.
 
 ### `hemmabo_cancel_booking`
 
@@ -149,7 +149,8 @@ On a confirmed booking `refund_state` says how the refund stands at Stripe (`ref
 | `refunded` | Stripe reports the whole refund as succeeded |
 | `refund_pending` | The refund is requested or on its way. It is not complete yet |
 | `refund_needs_follow_up` | The refund was refused, failed, was cancelled, needs the guest's details, covers a part only, or has been on its way for more than ten days. On a `confirmed` booking: the payment was refunded outside this connector. It is marked for a person |
-| `unknown` | Stripe's records could not be read. After a day it is marked for a person. It is read again until it is known |
+| `payment_needs_follow_up` | The booking is `confirmed`, but its payment at Stripe is not the one the booking says. It is marked for a person |
+| `unknown` | Stripe's records could not be read: whether a payment went through, or has been paid back. After a day it is marked for a person. It is read again until it is known |
 
 ### Retries
 
@@ -197,6 +198,7 @@ arguments.
 | `attempt_ended` | An earlier call with the same `request_id` and token has ended and holds no booking now |
 | `request_id_reused` | The `request_id` and token were already used for another stay. This call charged nothing |
 | `paid_not_confirmed` | The payment succeeded but the booking could not be confirmed. The full amount is to be paid back; `refund_status` says how far the refund has come. See Refund status |
+| `booking_ended` | The payment went through and the booking was confirmed, and then it was cancelled, before this answer. It holds no dates. `payment` says what is known of the refund |
 | `booking_state_unknown` | The booking's status could not be read or stored just now. Do not continue the payment. Read it again with `hemmabo_get_booking` |
 | `booking_not_found`, `booking_unreadable` | No booking matches the id and guest token, or it could not be read |
 | `cancel_not_configured`, `cancel_refused` | The cancellation was not made |

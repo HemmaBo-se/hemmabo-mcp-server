@@ -179,9 +179,10 @@ export function world() {
 
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
   /** The intent as Stripe shows it now. */
-  const shown = (pi: Row) => json(w.show(structuredClone({ ...pi, latest_charge: pi.latest_charge && {
-    ...pi.latest_charge, amount_refunded: refunds.filter((r) => r.payment_intent === pi.id && !["failed", "canceled"].includes(r.status)).reduce((n, r) => n + r.amount, 0),
-  } })));
+  const shown = (pi: Row) => {
+    const back = refunds.filter((r) => r.payment_intent === pi.id && !["failed", "canceled"].includes(r.status)).reduce((n, r) => n + r.amount, 0);
+    return json(w.show(structuredClone({ ...pi, latest_charge: pi.latest_charge && { ...pi.latest_charge, amount_refunded: back, ...("refunded" in pi.latest_charge ? { refunded: pi.latest_charge.refunded || (back > 0 && back === pi.latest_charge.amount) } : {}) } })));
+  };
   function stripe(url: string, init?: RequestInit): Response {
     const u = new URL(url);
     const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -197,7 +198,7 @@ export function world() {
       const status = does === "declined" ? "requires_payment_method" : does;
       const pi: Row = {
         id: `pi_${intents.length + 1}`, object: "payment_intent", status, livemode: false, created: Math.floor(w.clock / 1000),
-        amount: Number(form.get("amount")), amount_received: 0, currency: form.get("currency"), application_fee_amount: null, transfer_data: null,
+        amount: Number(form.get("amount")), amount_received: 0, currency: form.get("currency"), application_fee_amount: null, transfer_data: null, on_behalf_of: null,
         metadata: { booking_id: form.get("metadata[booking_id]"), property_id: form.get("metadata[property_id]"), agent_checkout: form.get("metadata[agent_checkout]") }, latest_charge: null,
       };
       if (status === "requires_action") pi.next_action = { type: "use_stripe_sdk" };
@@ -288,11 +289,18 @@ export function world() {
 }
 export type World = ReturnType<typeof world>;
 
+/** The charge of a taken payment, with every field Stripe's API says a charge always has (github.com/stripe/openapi, schema charge). */
+export const chargeOf = (pi: Row): Row => ({
+  id: `ch_${pi.id}`, object: "charge", amount: pi.amount, amount_captured: pi.amount, amount_refunded: 0, captured: true, paid: true, refunded: false,
+  status: "succeeded", currency: pi.currency, livemode: pi.livemode, payment_intent: pi.id,
+  application_fee: null, application_fee_amount: null, on_behalf_of: null, transfer_data: null,
+});
+
 /** Stripe takes the money for an intent. */
 export function take(pi: Row, at: number) {
   pi.status = "succeeded";
   pi.amount_received = pi.amount;
-  pi.latest_charge = { id: `ch_${pi.id}`, amount: pi.amount, amount_refunded: 0 };
+  pi.latest_charge = chargeOf(pi);
   pi.paid_at = at;
 }
 /** A payment that was already taken when its booking ended. */

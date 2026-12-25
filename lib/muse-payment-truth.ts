@@ -50,20 +50,51 @@ export function listedIntent(pi: JsonRecord, expected: Pick<ExpectedPayment, "bo
 }
 
 export type PaymentProblem =
-  | "not_succeeded" | "not_this_booking" | "wrong_currency" | "wrong_amount" | "platform_fee" | "refund_unknown" | "refunded";
+  | "not_succeeded" | "unidentified" | "not_this_booking" | "wrong_currency" | "wrong_amount" | "platform_fee" | "other_recipient"
+  | "incomplete" | "refund_unknown" | "refunded";
 
-/** Null when the intent pays this booking exactly, in full, to the host alone, with nothing refunded. */
+/** Missing or contradictory: asked again. Neither confirmed nor paid back on it. */
+export const UNDECIDED_PAYMENT: ReadonlySet<PaymentProblem | null> = new Set<PaymentProblem | null>(["not_succeeded", "unidentified", "incomplete", "refund_unknown"]);
+/** Money that is not the host's alone: a person decides, nothing is paid back without one. */
+export const OTHERS_MONEY: ReadonlySet<PaymentProblem | null> = new Set<PaymentProblem | null>(["not_this_booking", "platform_fee", "other_recipient"]);
+
+/** A fee, or a recipient that is not the account the payment was made on. 0 % commission: the whole amount is the host's. */
+function sharedWith(o: JsonRecord): "platform_fee" | "other_recipient" | null {
+  if ((o.application_fee_amount != null && o.application_fee_amount !== 0) || o.application_fee != null) return "platform_fee";
+  return o.transfer_data != null || o.on_behalf_of != null || o.destination != null || o.transfer != null ? "other_recipient" : null;
+}
+
+const same = (currency: unknown, expected: string): boolean => typeof currency === "string" && currency.toLowerCase() === expected.toLowerCase();
+
+/**
+ * Null when the intent pays this booking exactly, in full, to the host alone, with nothing refunded. The
+ * payment and its charge must both say so: every field named here is one that Stripe's API says is always
+ * there, or null when there is nothing (github.com/stripe/openapi, schemas payment_intent and charge).
+ * hemmabo-smart-stays decides the same in _shared/agent-booking-payment.ts before the receipt goes out;
+ * contracts/muse-payment-vectors.json is the same file in both and keeps them together.
+ */
 export function paymentProblem(pi: JsonRecord, expected: ExpectedPayment): PaymentProblem | null {
   if (pi.status !== "succeeded") return "not_succeeded";
+  const meta = asRecord(pi.metadata) ?? {};
+  if (pi.id !== expected.intentId || pi.livemode !== expected.livemode) return "unidentified";
+  if ([meta.booking_id, meta.property_id, meta.agent_checkout].some((v) => typeof v !== "string")) return "unidentified";
+  if (meta.booking_id !== expected.bookingId) return "unidentified";
   if (!isBookingsIntent(pi, expected)) return "not_this_booking";
-  if (typeof pi.currency !== "string" || pi.currency.toLowerCase() !== expected.currency.toLowerCase()) return "wrong_currency";
+  if (typeof pi.currency !== "string" || !Number.isInteger(pi.amount) || !Number.isInteger(pi.amount_received)) return "incomplete";
+  if (!same(pi.currency, expected.currency)) return "wrong_currency";
   if (pi.amount !== expected.amountMinor || pi.amount_received !== expected.amountMinor) return "wrong_amount";
-  // 0 % commission: the whole amount is the host's.
-  if (Number(pi.application_fee_amount ?? 0) !== 0 || pi.transfer_data != null) return "platform_fee";
-  // Unexpanded, latest_charge is an id and says nothing about refunds.
-  const refunded = asRecord(pi.latest_charge)?.amount_refunded;
-  if (typeof refunded !== "number") return "refund_unknown";
-  return refunded === 0 ? null : "refunded";
+  const shared = sharedWith(pi);
+  if (shared) return shared;
+  // Unexpanded, latest_charge is an id and says nothing.
+  const charge = asRecord(pi.latest_charge);
+  if (!charge || !Number.isInteger(charge.amount_refunded)) return "refund_unknown";
+  if (charge.amount !== pi.amount || charge.amount_captured !== pi.amount_received || charge.paid !== true || charge.captured !== true ||
+    charge.status !== "succeeded" || charge.livemode !== pi.livemode || !same(charge.currency, pi.currency) ||
+    (asRecord(charge.payment_intent)?.id ?? charge.payment_intent) !== pi.id || typeof charge.refunded !== "boolean") return "incomplete";
+  const sharedCharge = sharedWith(charge);
+  if (sharedCharge) return sharedCharge;
+  if (charge.amount_refunded !== 0) return "refunded";
+  return charge.refunded ? "incomplete" : null;
 }
 
 export type RefundState =
