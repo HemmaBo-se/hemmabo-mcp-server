@@ -640,6 +640,11 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
       .single();
     const booking = asRecord(inserted);
     if (insErr || !booking || typeof booking.id !== "string") {
+      // The row may exist although its answer was lost. Stripe has not been called, so it is ended here.
+      // 23505: the row belongs to another call for the same attempt, and is left alone.
+      if (asRecord(insErr)?.code !== "23505") {
+        await deps.db.from("bookings").update({ status: "cancelled" }).eq("id", attemptId).eq("status", "pending").is("stripe_payment_intent_id", null);
+      }
       return refuse("booking_not_created", "The booking could not be created. This call charged nothing.");
     }
     bookingId = booking.id;
@@ -916,8 +921,8 @@ const SWEEP_EVERY_MS = 10 * 60 * 1000;
  * The floor (api/muse-late-payments.ts, every 10 minutes while Muse's lock is open): Muse bookings of
  * the last seven days without a recorded payment or outcome. Ended without confirmation: the payment
  * is paid back. Still pending two minutes after the call: confirmed when the payment has succeeded.
- * A run goes on until its time is used, and each run starts one row further into the list: rows that cannot
- * be settled never keep the others waiting.
+ * A run goes on until its time is used, and each run starts further into the list, so rows that cannot
+ * be settled do not hold the others back.
  */
 export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000): Promise<Record<LatePaymentAction | "confirmed", number>> {
   const now = deps.now ?? (() => new Date());
@@ -935,7 +940,9 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
   if (error || !Array.isArray(data)) return counts;
   const rows = data as JsonRecord[];
   if (rows.length === SWEEP_ROWS) console.error(JSON.stringify({ event: "muse_sweep_full", rows: rows.length }));
-  const start = rows.length ? (Math.floor(now().getTime() / SWEEP_EVERY_MS)) % rows.length : 0;
+  // A step that shares no factor with the count reaches every start in turn.
+  const step = [7, 11, 13, 17].find((n) => rows.length % n !== 0) ?? 1;
+  const start = rows.length ? (Math.floor(now().getTime() / SWEEP_EVERY_MS) * step) % rows.length : 0;
   const until = Date.now() + budgetMs;
   for (let n = 0; n < rows.length && Date.now() < until; n++) {
     const row = rows[(start + n) % rows.length];

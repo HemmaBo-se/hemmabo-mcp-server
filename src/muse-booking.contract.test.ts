@@ -852,6 +852,30 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal(Object.values(await sweepLatePayments(deps(db, f), 0)).reduce((a, b) => a + b), 0, "stops when its time is used");
   });
 
+  it("every row is the first one in some run, also when the count is a multiple of the step", async () => {
+    for (const count of [1, 5, 7, 77]) {
+      const firsts = new Set<string>();
+      for (let run = 0; run < count; run++) {
+        const rows = Array.from({ length: count }, (_, i) => ({ id: `r-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: `pi_${i}`, created_at: "2026-12-06T10:00:00Z" }));
+        const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW } : { data: rows });
+        const { fetch: f, calls } = fakeFetch(() => ({ body: { status: "processing" } }));
+        await sweepLatePayments(deps(db, f, { now: () => new Date(T0 + run * 600_000) }));
+        firsts.add(calls[0].url);
+      }
+      assert.equal(firsts.size, count);
+    }
+  });
+
+  it("the booking row was written but its answer was lost: ended, never charged, never called pending", async () => {
+    const w = world({ lose: "never", db: (op, run) => {
+      const a = run();
+      return op.kind === "insert" ? { data: null, error: { code: "", message: "timeout" } } : a;
+    } });
+    assert.equal(body(await bookStay(BOOK_ARGS, w.d)).error, "attempt_ended");
+    assert.equal(w.row.status, "cancelled");
+    assert.equal(w.creates, 0);
+  });
+
   it("a booking made on the host's website is never read or settled here", async () => {
     const { db, ops } = hostDb();
     const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
