@@ -42,14 +42,18 @@
    30 minutes after the booking, that both lack the payment. A list is whole when every page has the shape
    Stripe documents, `has_more` is a boolean, no page repeats, and the last one says `false`. Anything else
    is unknown, and the same guest is not charged again for those nights. Time alone proves nothing.
+   A payment on the list that cannot be told apart from this booking's (no booking id, or a wrong one, and
+   nothing that shows another sale) makes the answer unknown too.
 9. The guest is told what the database holds now, never what an old copy said. A step to complete a payment
    is given only for a booking whose hold is running. When that cannot be read: `booking_state_unknown`.
 10. A confirmed booking is read at Stripe at once, before its receipt is asked for. The receipt row is
    written as `cancelled` (held) before the confirmation and set to `pending` when Stripe shows no refund.
-   A partial refund cancels nothing, and money already paid back is never paid back again.
+   A partial refund cancels nothing, and money already paid back is never paid back again. Refunds are added
+   up only when each has its own id and belongs to the payment, and the sum must agree with the charge.
 11. Refunds a host makes later are looked for as long as the booking exists: after ten minutes, then at a
    pause that grows to a day, and from 35 days after check-out every 30 days. There is no last day, because
-   Stripe sets no time limit for a card refund.
+   Stripe sets no time limit for a card refund. A confirmed booking from before this check has no record of
+   it; it has a queue of its own and gets one at its first look.
 
 ## Where a payment stands
 
@@ -117,8 +121,10 @@ minutes finds the same things, later.
 
 - Until the Connect endpoint exists, a refund the host makes is found by the check: within about a day, or a
   month for a stay that ended more than 35 days ago. Stripe offers no lock across a refund and a confirmation.
-- Between our look at Stripe and the node sending the receipt a refund can still be made. Closing that needs
-  the change in `hemmabo-smart-stays` below.
+- Between our look at Stripe and the node sending the receipt a refund can still be made. The node looks
+  again right before it sends once `hemmabo-smart-stays` #4176 is live; a refund made after that last look,
+  while the e-mail is handed over, cannot be stopped.
+- A confirmed booking that carries the node's own cancellation record is left to the node.
 - When the first look cannot be stored, the receipt is held until the next check.
 - Stripe's events have whole seconds: a payment in the hold's last second counts as late. Stripe lists events
   for 30 days. A payment first read after that is paid back.
@@ -135,9 +141,9 @@ Not done here. Nothing in this repository may be called finished on the strength
 
 | What | Where | Why |
 |---|---|---|
-| Read the booking's refunds again right before the receipt and the host's notice are sent, in both the direct and the hourly path | `hemmabo-smart-stays`: `supabase/functions/_shared/agent-booking-confirmation.ts`, `sendAgentBookingConfirmation` | A refund after our look. Today the function reads neither `refund_outcome` nor Stripe |
-| Treat a held row (`status = 'cancelled'`) as "do not send", not as an unknown state, and leave it out of the hourly selection | the same function, and the SQL function `agent_bookings_awaiting_confirmation` (a migration) | It answers 503 for one today: no receipt goes out, but the row is tried every hour for seven days, and 20 such rows fill the hourly page |
-| Send the host's notice only when the receipt may be sent | the same function, `hostNotice` | The host is told of a new booking also when it was refunded in the same moment |
+| **Proposed in `hemmabo-smart-stays` #4176, not merged:** read the booking's refunds again right before the receipt and the host's notice are sent, in both the direct and the hourly path | `hemmabo-smart-stays`: `supabase/functions/_shared/agent-booking-confirmation.ts`, `sendAgentBookingConfirmation` | A refund after our look. On main (`34b4146`) the function reads neither `refund_outcome` nor Stripe |
+| **The same pull request:** treat a held row (`status = 'cancelled'`) as "do not send", not as an unknown state, and leave it out of the hourly selection | the same function, and the SQL function `agent_bookings_awaiting_confirmation` (a migration) | On main it answers 503 for one: no receipt goes out, but the row is tried every hour for seven days, and 20 such rows fill the hourly page |
+| **The same pull request:** send the host's notice only when the receipt may be sent | the same function, `hostNotice` | The host is told of a new booking also when it was refunded in the same moment |
 | An endpoint for connected accounts, and `STRIPE_CONNECT_WEBHOOK_SECRET` | Stripe and Vercel, by the CEO | Refunds found at once instead of by the check |
 | Check that the key may list events on a host's account | Stripe | Rule 2 after the hold |
 
@@ -161,5 +167,6 @@ looked at: 499 rows 5.0 h, 500 4.7 h, 501 5.0 h, 999 10.0 h, 1 000 10.2 h, 1 001
 gets its turn, one row in each group comes from a place that moves, and the rest from the front. A queue that
 is not emptied is an error in every run.
 
-Proof: `src/muse-payment-lifecycle.contract.test.ts` and `src/muse-payment-third-review.contract.test.ts`, on
+Proof: `src/muse-payment-lifecycle.contract.test.ts`, `src/muse-payment-third-review.contract.test.ts` and
+`src/muse-payment-fourth-review.contract.test.ts`, on
 `src/muse-payment-world.ts` (simulated Stripe and database).

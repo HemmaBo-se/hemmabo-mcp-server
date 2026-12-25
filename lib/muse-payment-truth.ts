@@ -32,6 +32,23 @@ export function isBookingsIntent(pi: JsonRecord, expected: Pick<ExpectedPayment,
     meta?.booking_id === expected.bookingId && meta?.property_id === expected.propertyId && meta?.agent_checkout === "muse";
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * Whose is a payment in the list of the host's payments? "other" needs proof: it names another booking, or
+ * it is without our marks and for another amount or currency (the host's own sale). A payment that cannot be
+ * told apart from this booking's is "unclear", and then this booking cannot be called uncharged.
+ */
+export function listedIntent(pi: JsonRecord, expected: Pick<ExpectedPayment, "bookingId" | "amountMinor" | "currency">): "ours" | "other" | "unclear" {
+  const meta = asRecord(pi.metadata);
+  if (meta?.booking_id === expected.bookingId) return "ours";
+  if (typeof meta?.booking_id === "string" && UUID.test(meta.booking_id)) return "other";
+  if (meta?.agent_checkout === "muse") return "unclear";
+  const otherAmount = Number.isInteger(pi.amount) && expected.amountMinor > 0 && pi.amount !== expected.amountMinor;
+  const otherCurrency = typeof pi.currency === "string" && pi.currency !== "" && pi.currency.toLowerCase() !== expected.currency.toLowerCase();
+  return otherAmount || otherCurrency ? "other" : "unclear";
+}
+
 export type PaymentProblem =
   | "not_succeeded" | "not_this_booking" | "wrong_currency" | "wrong_amount" | "platform_fee" | "refund_unknown" | "refunded";
 
@@ -72,17 +89,27 @@ export interface RefundFacts {
   refunds: Array<{ id: string; amount: number; status: string }>;
 }
 
+/** Does the charge itself say that the whole payment has been paid back? The list alone is not enough to charge again. */
+export const chargeRefundedInFull = (pi: JsonRecord, receivedMinor: number): boolean =>
+  asRecord(pi.latest_charge)?.amount_refunded === receivedMinor;
+
 const NOT_PAID_BACK = new Set(["failed", "canceled"]);
 
-/** The refunds on one payment, by each refund's own status (docs.stripe.com/refunds), against the amount received. */
-export function refundFacts(receivedMinor: number, list: unknown[]): RefundFacts {
+/**
+ * The refunds on one payment, by each refund's own status (docs.stripe.com/refunds), against the amount
+ * received. A refund that is listed twice, that is not on this payment, or refunds of more than was
+ * received contradict themselves: unknown.
+ */
+export function refundFacts(receivedMinor: number, intentId: string, list: unknown[]): RefundFacts {
   const unknown: RefundFacts = { state: "unknown", refunded_minor: 0, pending_minor: 0, refunds: [] };
   if (!Number.isInteger(receivedMinor) || receivedMinor <= 0) return unknown;
   const refunds: RefundFacts["refunds"] = [];
+  const seen = new Set<string>();
   let refunded = 0, pending = 0, action = 0;
   for (const item of list) {
     const r = asRecord(item);
-    if (!r || typeof r.id !== "string" || !Number.isInteger(r.amount) || (r.amount as number) < 0 || typeof r.status !== "string") return unknown;
+    if (!r || typeof r.id !== "string" || !r.id || seen.has(r.id) || (asRecord(r.payment_intent)?.id ?? r.payment_intent) !== intentId || !Number.isInteger(r.amount) || (r.amount as number) < 0 || typeof r.status !== "string") return unknown;
+    seen.add(r.id);
     const amount = r.amount as number;
     if (r.status === "succeeded") refunded += amount;
     else if (r.status === "pending") pending += amount;
@@ -90,6 +117,7 @@ export function refundFacts(receivedMinor: number, list: unknown[]): RefundFacts
     else if (!NOT_PAID_BACK.has(r.status)) return unknown;
     refunds.push({ id: r.id, amount, status: r.status });
   }
+  if (refunded + pending + action > receivedMinor) return unknown;
   const state: RefundState = refunds.length === 0 ? "none"
     : refunded >= receivedMinor ? "refunded"
     : refunded + pending + action >= receivedMinor ? (action > 0 ? "refund_requires_action" : "refund_pending")
