@@ -30,6 +30,11 @@
    after it has succeeded, so it is read daily for 35 days, and again before the same guest is charged for
    the same nights, whatever was recorded before. One that is still pending after 10 days is marked for a
    person and still read. The 10 days are our limit, not Stripe's.
+   - A refund recorded as complete is called complete only while the last look verified it. A look that fails,
+     or that contradicts itself, makes the answer `unknown` at once (`unread_since`): `refunded_in_full` is
+     false, what was recorded stays, and the next look is planned. It is `refunded` again when Stripe shows it.
+     A guest who asks makes a look of their own, however long ago the refund was made. A person is told when
+     the refund has failed, or when it has been unreadable for a day.
 5. The locks stop new bookings. They never stop a payment that has already started from being settled.
 6. After a request without an answer, an error on the next try proves nothing about the first. Stripe stores
    and replays the result of a request that began to execute, for at least 24 hours; an error before that
@@ -110,8 +115,16 @@ where source = 'muse' and refund_outcome->>'needs_attention' = 'true';
 An event only says which payment to look at. For `payment_intent.succeeded`, `charge.refunded`,
 `charge.refund.updated` and `refund.*` on a connected account, `api/stripe-webhook.ts` finds the Muse
 booking, checks that the account is its host's, and reads the payment at Stripe (`settleFromEvent`). Late,
-repeated, false and disordered events therefore change nothing by themselves. A payment that cannot be read
-answers 500, so Stripe sends the event again.
+repeated, false and disordered events therefore change nothing by themselves.
+
+| What happens | Answer to Stripe |
+|---|---|
+| The payment was read whole and the booking is settled, or the payment is still under way | 200 |
+| The payment, its refunds, its account or the calendar could not be read or decided, or a result could not be stored | 500. Stripe sends the event again, for up to three days (docs.stripe.com/webhooks). Nothing is confirmed on what is missing |
+| Another account's event, another sale, or a type we do not use | 200, nothing read or changed |
+| A signature that is not valid | 400, nothing read or changed |
+
+The check every ten minutes goes on beside this and settles the same payments if the event never comes again.
 
 **Not switched on.** Events on hosts' accounts need an endpoint of their own in Stripe ("Connected accounts"),
 and its signing secret in `STRIPE_CONNECT_WEBHOOK_SECRET`. Neither exists. Until then the check every ten
@@ -167,6 +180,6 @@ looked at: 499 rows 5.0 h, 500 4.7 h, 501 5.0 h, 999 10.0 h, 1 000 10.2 h, 1 001
 gets its turn, one row in each group comes from a place that moves, and the rest from the front. A queue that
 is not emptied is an error in every run.
 
-Proof: `src/muse-payment-lifecycle.contract.test.ts`, `src/muse-payment-third-review.contract.test.ts` and
-`src/muse-payment-fourth-review.contract.test.ts`, on
+Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review` and
+`-fifth-review.contract.test.ts`, on
 `src/muse-payment-world.ts` (simulated Stripe and database).

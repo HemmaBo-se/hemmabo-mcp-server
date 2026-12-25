@@ -106,7 +106,8 @@ through the connector. Fields marked * are required.
 - **Input:** `booking_id`*, `guest_token`*.
 - **Output:** `status`, stay, total, currency, seller and cancellation terms. When a payment was taken for a
   booking that was never completed, also `payment`: `refund_status` (see Refund status) and
-  `refunded_in_full`, which is true only when Stripe reports the whole refund as succeeded.
+  `refunded_in_full`, which is true only when Stripe reports the whole refund as succeeded, read now or at
+  the last check. When it could not be read, `refund_status` is `unknown` and `refunded_in_full` is false.
 
 ### `hemmabo_cancel_booking`
 
