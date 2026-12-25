@@ -35,7 +35,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
   // Each environment is swept with its own database and Stripe key; neither reads the other.
   const out: Record<string, unknown> = { ran: true };
-  if (production) out.production = await sweepLatePayments(museBookingDeps());
-  if (review) out.review = await sweepLatePayments(museReviewBookingDeps());
+  // Side by side, and one that fails never stops the other.
+  const sweep = (deps: () => Parameters<typeof sweepLatePayments>[0]) =>
+    (async () => sweepLatePayments(deps()))().catch((e) => {
+      console.error(JSON.stringify({ event: "muse_sweep_failed", error: e instanceof Error ? e.message : String(e) }));
+      return { failed: true };
+    });
+  await Promise.all([
+    production && sweep(museBookingDeps).then((r) => { out.production = r; }),
+    review && sweep(museReviewBookingDeps).then((r) => { out.review = r; }),
+  ]);
   res.status(200).json(out);
 }

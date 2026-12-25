@@ -158,7 +158,7 @@ arguments.
 | `review_domain_only` | The review account books only the review home |
 | `offer_unavailable` | The host's signed offer could not be read |
 | `offer_not_verified` | The host's domain gave no verified offer that can be booked. `blocked_reason` says why when it is known |
-| `not_available` | The dates are taken or the stay is not possible. Nothing was charged |
+| `not_available` | The dates are taken or the stay is not possible. This call charged nothing |
 | `price_changed` | The quoted total is not the signed total. Nothing was charged |
 | `host_payment_account_missing` | The host has no connected Stripe account |
 | `host_payment_account_mode` | The host's Stripe account is in another mode than the server |
@@ -168,18 +168,19 @@ arguments.
 | `network_profile_missing` | The host has no Stripe profile id for payment tokens |
 | `payment_not_configured`, `live_mode_not_enabled` | Payment is not enabled on the server |
 | `property_unreadable` | The home could not be read. Nothing was charged |
-| `dates_locked`, `lock_failed` | The dates could not be held. Nothing was charged |
-| `booking_not_created` | The booking could not be created. Nothing was charged |
+| `dates_locked`, `lock_failed` | The dates could not be held, for example while another call books them. This call charged nothing |
+| `booking_not_created` | The booking could not be created. This call charged nothing |
 | `payment_token_wrong_seller` | The payment token belongs to another seller. Nothing was charged |
 | `payment_failed` | Stripe did not take the payment. No booking was made |
-| `payment_outcome_unknown` | Stripe did not answer. The guest may have been charged. The booking is pending; see Retries |
+| `payment_outcome_unknown` | It is not known yet whether the guest was charged or the booking confirmed. See Retries |
 | `attempt_ended` | An earlier call with the same `request_id` and token has ended and holds no booking now |
 | `request_id_reused` | The `request_id` and token were already used for another stay. This call charged nothing |
 | `paid_not_confirmed` | The payment succeeded but the booking could not be confirmed. The full amount is paid back; `refund_status` is `refunded`, or `refund_pending` when the refund has not been accepted yet |
 | `booking_not_found`, `booking_unreadable` | No booking matches the id and guest token, or it could not be read |
 | `cancel_not_configured`, `cancel_refused` | The cancellation was not made |
 | `cancel_unreachable` | No clear answer, so the outcome is unknown. Read the status with `hemmabo_get_booking` before trying again |
-| `PAYMENT_ORIGIN_UNKNOWN` | The payment is not recorded yet, for example on a pending booking. Nothing was changed |
+| `PAYMENT_ORIGIN_UNKNOWN` | No payment is recorded on the booking, for example while it is pending. Nothing was changed |
+| `INVALID_APPROVED_REFUND` | `approved_refund_amount` is not a valid amount. Nothing was changed |
 | `TEST_MODE_ONLY`, `DIRECT_CHARGE_SURCHARGE_UNSUPPORTED` | This booking cannot be cancelled through the connector. Nothing was changed |
 | `INVALID_STATE_TRANSITION`, `BOOKING_CHANGED` | The booking's status does not allow the cancellation, or it changed meanwhile |
 | `REFUND_CHANGED` | The refund is no longer the approved amount. Ask for the amount again |
@@ -193,7 +194,9 @@ HTTP errors:
 | 403 | The browser origin is not allowed |
 | 405 | Wrong HTTP method, or a `GET` that asks for an event stream |
 | 429 | Rate limit reached. Wait the number of seconds in `Retry-After` |
-| 500 | Internal error. For a booking, repeat the call with the same `request_id`; for a cancellation, read the status first |
+| 500, 504 | Internal error or time limit. For a booking, repeat the call with the same `request_id`; for a cancellation, read the status first |
+
+An unexpected error inside a tool is a JSON-RPC error `-32603` with HTTP status 200. The same advice applies.
 
 ## Rate limits
 
