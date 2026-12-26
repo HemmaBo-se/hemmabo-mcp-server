@@ -160,7 +160,12 @@ with `repeated_call: true`, and charges nothing more. If the attempt has ended w
 `attempt_ended` says so. Use a new `request_id` only for a new attempt that the guest has approved.
 
 While an earlier payment by the same guest for the same nights could still go through, or is not yet refunded, a
-new attempt returns `earlier_payment_unsettled` and charges nothing. Stripe is read on each attempt.
+new attempt returns `earlier_payment_unsettled` and charges nothing. Stripe is read on each attempt. The same
+holds after the host has cancelled a confirmed stay for overlapping nights: a new attempt is possible when
+Stripe shows the whole payment refunded. What the host refunds is the host's decision.
+
+When an answer from Stripe was lost and its records show no payment, the attempt stays unresolved and is marked
+for a person. A guest who was never charged can then need help before a new attempt for those nights is possible.
 
 If Stripe does not answer clearly, the connector sends the same request once more. If the outcome is still unknown, it
 returns `payment_outcome_unknown` with `booking_id` and `guest_token`. The guest may have been charged. Read
@@ -188,7 +193,7 @@ arguments.
 | `currency_not_supported` | The home's currency does not have two decimals. This call charged nothing |
 | `network_profile_missing` | The host has no Stripe profile id for payment tokens |
 | `payment_not_configured`, `live_mode_not_enabled` | Payment is not enabled on the server |
-| `earlier_payment_unsettled` | An earlier payment by this guest for these nights could still go through, or is not yet refunded. This call charged nothing. See Retries |
+| `earlier_payment_unsettled` | An earlier payment by this guest for these nights could still go through, is not refunded in full, or has an outcome that is not known. This call charged nothing. See Retries |
 | `property_unreadable` | The home could not be read. This call charged nothing |
 | `dates_locked`, `lock_failed` | The dates could not be held, for example while another call books them. This call charged nothing |
 | `booking_not_created` | The booking could not be created. This call charged nothing |
