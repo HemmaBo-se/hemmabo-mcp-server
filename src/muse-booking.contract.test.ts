@@ -552,9 +552,13 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
     assert.equal(sent.get("payment_intent"), PI);
     assert.equal(sent.get("amount"), null, "full refund: no amount");
     // Written before Stripe is asked, then with Stripe's answer; each names the version it replaces.
-    const recs = ops.filter((o) => o.kind === "update" && o.payload?.refund_outcome && o.payload.status !== "confirmed");
+    // Before them, while the booking is pending: that Stripe has shown the money (ADR 0023, rule 15).
+    const [seen, ...recs] = ops.filter((o) => o.kind === "update" && o.payload?.refund_outcome && o.payload.status !== "confirmed");
+    assert.equal((seen.payload?.refund_outcome as any).action, "waiting");
+    assert.equal(typeof (seen.payload?.refund_outcome as any).money_seen_at, "string");
     assert.deepEqual(recs.map((o) => (o.payload?.refund_outcome as any).action), ["refunding", "refunded"]);
-    assert.ok(recs[0].filters.some(([k, f2, v]) => k === "is" && f2 === "refund_outcome->>rev" && v === null));
+    assert.ok(seen.filters.some(([k, f2, v]) => k === "is" && f2 === "refund_outcome->>rev" && v === null));
+    assert.ok(recs[0].filters.some(([k, f2, v]) => k === "eq" && f2 === "refund_outcome->>rev" && v === (seen.payload?.refund_outcome as any).rev));
     assert.ok(recs[1].filters.some(([k, f2, v]) => k === "eq" && f2 === "refund_outcome->>rev" && v === (recs[0].payload?.refund_outcome as any).rev));
     for (const o of recs) assert.ok(o.filters.some(([k, f2, v]) => k === "in" && f2 === "status" && JSON.stringify(v) === '["expired","cancelled"]'));
   });
@@ -564,7 +568,7 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
     const { fetch: f } = fakeFetch(stripeWith(paidIntent(PI), { status: 500, body: {} }));
     const b = body(await bookStay(BOOK_ARGS, deps(db, f)));
     assert.equal(b.refund_status, "refund_pending");
-    assert.deepEqual(ops.filter((o) => o.payload?.refund_outcome && o.payload.status !== "confirmed").map((o) => (o.payload?.refund_outcome as any).action), ["refunding"]);
+    assert.deepEqual(ops.filter((o) => o.payload?.refund_outcome && o.payload.status !== "confirmed").map((o) => (o.payload?.refund_outcome as any).action), ["waiting", "refunding"]);
   });
 
   it("an intent already refunded in full counts as paid back", async () => {
@@ -603,7 +607,7 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
   });
 
   it("processing or an unanswered Stripe is left for the next run, unrecorded", async () => {
-    for (const respond of [() => ({ body: latePaid({ status: "processing" }) }), () => ({ status: 500, body: {} })]) {
+    for (const respond of [() => ({ body: latePaid({ status: "processing", amount_received: 0, latest_charge: null }) }), () => ({ status: 500, body: {} })]) {
       const { db, ops } = hostDb();
       const { fetch: f } = fakeFetch(respond);
       assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "left");

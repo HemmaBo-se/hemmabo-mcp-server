@@ -306,7 +306,7 @@ async function signedStay(stay: StayArgs, deps: MuseBookingDeps): Promise<Signed
     return refuse("offer_not_verified", "The signed offer has no exact total, currency or property.");
   }
   if (NOT_TWO_DECIMALS.has(currency.toUpperCase())) {
-    return refuse("currency_not_supported", "Payment through this connector takes currencies with two decimals only. Nothing was charged.");
+    return refuse("currency_not_supported", "Payment through this connector takes currencies with two decimals only. This call charged nothing.");
   }
   const offerDomain = normDomain(property?.domain ?? body.domain);
   if (offerDomain !== stay.domain) return refuse("offer_not_verified", "The signed offer is for another domain.");
@@ -335,7 +335,7 @@ async function hostAccount(
     .select("stripe_account_id, livemode, charges_ready_at")
     .eq("property_id", propertyId)
     .maybeSingle();
-  if (error) return refuse("host_payment_account_unreadable", "The host's payment account could not be read. Nothing was charged.");
+  if (error) return refuse("host_payment_account_unreadable", "The host's payment account could not be read. This call charged nothing.");
   const row = asRecord(data);
   const accountId = row?.stripe_account_id;
   if (!row || typeof accountId !== "string" || !ACCOUNT_ID.test(accountId)) {
@@ -669,6 +669,7 @@ async function intentOf(row: JsonRecord, deps: MuseBookingDeps, accountId: strin
     if (!ours && whose !== "other") unclear++;
     if (!ours) return false;
     id = pi.id as string;
+    if (showsMoney(pi)) row[MONEY] = true;
     return true;
   });
   if (!id) {
@@ -751,29 +752,38 @@ function expectedPayment(row: JsonRecord, intentId: string, mode: "test" | "live
   };
 }
 
-/** What an earlier call with the same request_id and token did, or null when there was none. */
+/**
+ * What an earlier call with the same request_id and token did, or null when there was none. `mine`: asked by the call
+ * that has sent the charge itself. Then null is also the answer when the booking cannot be read: only the caller knows
+ * that the guest can have been charged. `money`: Stripe has shown that call the money.
+ */
 async function earlierAttempt(
   bookingId: string,
   stay: StayArgs,
   quoted: number,
   currency: string,
   deps: MuseBookingDeps,
-  lockId?: string,
+  mine?: { lockId: string; money: boolean },
 ): Promise<ToolResult | null> {
   const { data, error } = await deps.db.from("bookings").select(BOOKING_COLUMNS).eq("id", bookingId).eq("source", MUSE_BOOKING_SOURCE).maybeSingle();
-  if (error) return refuse("booking_unreadable", "It could not be read whether this attempt already made a booking. This call charged nothing.");
+  if (error) {
+    return mine ? null : refuse("booking_unreadable",
+      "It could not be read whether an earlier call with this request_id made a booking. This call made no charge, but an earlier call with the same request_id and payment token can have been charged. Send the same call again: it returns that booking and does not charge twice.");
+  }
   const row = asRecord(data);
   if (!row) return null;
+  if (mine?.money) row[MONEY] = true;
   const same =
     row.check_in_date === stay.check_in && row.check_out_date === stay.check_out && Number(row.guests_count) === stay.guests &&
     normDomain(asRecord(row.properties)?.domain) === stay.domain && String(row.currency).toUpperCase() === currency &&
     toStripeMinorUnits(Number(row.total_price)) === toStripeMinorUnits(quoted);
-  if (!same) return refuse("request_id_reused", "This request_id and payment token were already used for another stay. This call charged nothing.");
-  const read = await bookingView(row, deps, lockId);
+  if (!same && mine) return null;
+  if (!same) return refuse("request_id_reused", "This request_id and payment token were already used for another stay. This call made no new charge.");
+  const read = await bookingView(row, deps, mine?.lockId);
   if ("refused" in read) return read.refused;
   const { view } = read;
   if (view.status === "cancelled" || view.status === "expired") {
-    return refuse("attempt_ended", "The earlier call with this request_id has ended and holds no booking now. This call charged nothing.", {
+    return refuse("attempt_ended", `${mine ? "The booking" : "The booking of the earlier call with this request_id"} has ended and holds no dates now.${mine ? "" : " This call made no new charge."}${view.payment ? " payment says what is known of its payment." : ""}`, {
       ...view, guest_token: row.guest_token,
     });
   }
@@ -819,7 +829,8 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
 }
 
 /** Refusals that another call for the same attempt can cause by booking first. */
-const RACED = new Set(["not_available", "offer_not_verified", "price_changed", "dates_locked", "lock_failed", "booking_not_created"]);
+const RACED = new Set(["not_available", "offer_not_verified", "price_changed", "dates_locked", "lock_failed", "booking_not_created",
+  "property_unreadable", "host_payment_account_unreadable", "network_profile_missing", "booking_unreadable", "earlier_payment_unsettled"]);
 
 type NewStay = {
   stay: StayArgs; quoted: number; currencyIn: string; guestName: string; guestEmail: string; guestLanguage: string;
@@ -832,7 +843,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
   const offer = await signedStay(stay, deps);
   if ("content" in offer) return offer;
   if (offer.currency !== currencyIn || toStripeMinorUnits(offer.total) !== toStripeMinorUnits(quoted)) {
-    return refuse("price_changed", "The quoted total is not the host's signed total. Nothing was booked or charged.", {
+    return refuse("price_changed", "The quoted total is not the host's signed total. This call booked and charged nothing.", {
       signed_total: offer.total,
       currency: offer.currency,
     });
@@ -844,13 +855,13 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     .eq("id", offer.propertyId)
     .maybeSingle();
   const property = asRecord(prop);
-  if (propErr || !property) return refuse("property_unreadable", "The host's property could not be read. Nothing was charged.");
+  if (propErr || !property) return refuse("property_unreadable", "The host's property could not be read. This call charged nothing.");
   if (normDomain(property.domain) !== stay.domain) return refuse("offer_not_verified", "The property does not belong to this domain.");
 
   const account = await hostAccount(deps, offer.propertyId, mode);
   if ("content" in account) return account;
   const profile = await (deps.networkProfile ?? readNodeNetworkProfile)(deps.db, offer.propertyId);
-  if (!profile) return refuse("network_profile_missing", "The host has no Stripe network profile id. Nothing was charged.");
+  if (!profile) return refuse("network_profile_missing", "The host has no Stripe network profile id. This call charged nothing.");
 
   const acquire = deps.acquireLock ?? acquireBookingLock;
   const release = deps.releaseLock ?? releaseBookingLock;
@@ -865,6 +876,8 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
   }
 
   let bookingId: string | null = null;
+  /** Set when the charge is sent: from then on an unforeseen fault is an unknown outcome too. */
+  let onFault: (() => Promise<ToolResult>) | null = null;
   try {
     const avail = await available(deps.db, offer.propertyId, stay.check_in, stay.check_out, undefined, lock.lockId);
     if (!avail.available) return refuse("not_available", "The stay is no longer available. This call charged nothing.");
@@ -874,7 +887,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     const open = await earlierPaymentOpen(deps, offer.propertyId, stay, guestEmail, attemptId, lock.lockId);
     if (open) return open;
     if (offer.validUntil && Date.parse(offer.validUntil) <= now().getTime()) {
-      return refuse("offer_not_verified", "The signed offer expired before the payment. Nothing was charged.", { blocked_reason: "expired" });
+      return refuse("offer_not_verified", "The signed offer expired before the payment. This call charged nothing.", { blocked_reason: "expired" });
     }
 
     // Pending first, holding the nights for PENDING_HOLD_MS; confirmation_lock_id lets the
@@ -945,6 +958,38 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     // has 30 seconds (vercel.json), so a try is given eight.
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
     let mayHaveCharged = false;
+    // What this call has seen of the booking and its payment.
+    const seenNow: JsonRecord = { id: bookingId, refund_outcome: null };
+    /** The payment that Stripe has shown money on, and whether that is written down. */
+    let paidId: string | null = null, kept = false, crossed = false;
+    /**
+     * Money that Stripe has shown is written on the booking before anything else is asked or answered: a later answer
+     * can say that there is none, or not come. crossed: somebody else has written to the
+     * booking since it was made, and it is still pending or could not be read.
+     */
+    const keepMoney = async (id: string, also: JsonRecord = {}): Promise<void> => {
+      paidId = id;
+      seenNow[MONEY] = true;
+      for (let n = 0; n < LOOKS && !kept; n++) {
+        const saved = await noteMoney(seenNow, id, account.accountId, deps, undefined, also);
+        kept = saved === "saved";
+        if (saved !== "changed") return;
+        crossed = !(await readAgain(seenNow, deps)) || seenNow.status === "pending";
+        // Ended meanwhile: settleLatePayment writes it down, with what it finds.
+        if (seenNow.status !== "pending") return;
+      }
+    };
+    const unknownOutcome = async (...shown: Array<JsonRecord | null | undefined>) => {
+      const paid = shown.find((s) => typeof s?.id === "string" && s.id.startsWith("pi_") && showsMoney(s));
+      if (paid || paidId) await keepMoney(paidId ?? String(paid?.id));
+      console.error(JSON.stringify({ event: "muse_payment_outcome_unknown", bookingId }));
+      return refuse("payment_outcome_unknown",
+        paidId
+          ? "The payment went through, but it is not known yet whether the booking was confirmed. hemmabo_get_booking returns the outcome: confirmed, or ended with what is known of the refund."
+          : "Stripe gave no clear answer, so it is not known yet whether the guest was charged. The booking is pending. hemmabo_get_booking returns the outcome.",
+        { booking_id: bookingId, guest_token: guestToken, status: "pending", ...(paidId ? { payment_intent_id: paidId } : {}) });
+    };
+    onFault = () => unknownOutcome();
     let answer: { resp: Response; read: Awaited<ReturnType<typeof readStripeBody>> } | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) await sleep(700);
@@ -964,16 +1009,11 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     }
     // Stripe may have charged. The booking stays pending with its nights held: hemmabo_get_booking, a
     // repeated call and the ten-minute sweep find the intent by the booking id, then confirm or refund.
-    const seenNow: JsonRecord = { id: bookingId, refund_outcome: null };
-    const unknownOutcome = async (shown?: JsonRecord | null) => {
-      if (shown && typeof shown.id === "string" && shown.id.startsWith("pi_") && showsMoney(shown)) await noteMoney(seenNow, shown.id, account.accountId, deps);
-      console.error(JSON.stringify({ event: "muse_payment_outcome_unknown", bookingId }));
-      return refuse("payment_outcome_unknown",
-        "Stripe gave no clear answer, so it is not known yet whether the guest was charged. The booking is pending. hemmabo_get_booking returns the outcome.",
-        { booking_id: bookingId, guest_token: guestToken, status: "pending" });
-    };
     /** Somebody else has written to the booking while Stripe was asked: it is read again, and Stripe too. This call's lock counts. */
-    const asItStands = async () => (await earlierAttempt(attemptId, stay, quoted, currencyIn, deps, lock.lockId)) ?? unknownOutcome();
+    const asItStands = async () => {
+      if (paidId) await keepMoney(paidId);
+      return (await earlierAttempt(attemptId, stay, quoted, currencyIn, deps, { lockId: lock.lockId, money: !!paidId })) ?? unknownOutcome();
+    };
     /** Ends the booking on Stripe's answer that nothing was taken. True when a newer record than this call's stands in the way. */
     const writtenSince = async (facts: JsonRecord = {}): Promise<boolean> => {
       const { data, error } = await sameVersion(deps.db.from("bookings").update({ status: "cancelled", ...facts }).eq("id", attemptId).eq("status", "pending"), null)
@@ -1001,7 +1041,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
         : !mayHaveCharged;
       if (!unpaid) {
         if (declined) await deps.db.from("bookings").update({ stripe_payment_intent_id: declined }).eq("id", bookingId).is("stripe_payment_intent_id", null);
-        return unknownOutcome(intent ?? named);
+        return unknownOutcome(intent, named);
       }
       if (await writtenSince(declined ? { stripe_payment_intent_id: declined } : { refund_outcome: neverCharged(now(), "stripe_refused") })) return asItStands();
       const binding = classifySptRedemptionError(piJson) === "binding_mismatch";
@@ -1017,7 +1057,8 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     const outcome = classifyPaymentIntentOutcome(pi.status);
     // No intent id, or a status this code does not know: unknown, never "not paid".
     if (!piId) return unknownOutcome();
-    {
+    if (showsMoney(pi)) await keepMoney(piId, { stripe_payment_intent_id: piId });
+    if (!kept || crossed) {
       const { error: piErr } = await deps.db.from("bookings").update({ stripe_payment_intent_id: piId }).eq("id", bookingId);
       if (piErr) console.error(JSON.stringify({ event: "muse_pi_id_not_saved", bookingId }));
     }
@@ -1025,9 +1066,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     if (outcome === "in_flight" || pi.status === "requires_action") {
       if (showsMoney(pi)) return unknownOutcome(pi);
       // The booking can have ended while Stripe was asked: the guest is given a step only for a live one.
-      if ((await holdNow({ id: bookingId }, deps)) !== "live") {
-        return (await earlierAttempt(attemptId, stay, quoted, currencyIn, deps)) ?? unknownOutcome();
-      }
+      if ((await holdNow({ id: bookingId }, deps)) !== "live") return asItStands();
       return result({
         booking_id: bookingId,
         guest_token: guestToken,
@@ -1046,7 +1085,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     // Stripe says paid: the right amount and currency, for this booking, all of it the host's.
     const settleRow: JsonRecord = {
       id: bookingId, property_id: offer.propertyId, status: "cancelled", source: MUSE_BOOKING_SOURCE, created_at: now().toISOString(),
-      total_price: offer.total, currency: offer.currency, payment_route: null, refund_outcome: null, stripe_payment_intent_id: piId,
+      total_price: offer.total, currency: offer.currency, payment_route: null, refund_outcome: seenNow.refund_outcome, stripe_payment_intent_id: piId,
     };
     const expected = expectedPayment(settleRow, piId, mode);
     let problem = paymentProblem(pi, expected);
@@ -1063,22 +1102,23 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     if (!problem) {
       // A refund can have been made since Stripe gave its answer, which can also be the stored answer to an earlier try.
       const refunds = await readRefunds(deps, account.accountId, piId);
-      if (refunds) back = refundsNow(pi, refunds, null);
-      if (!back || !WHOLE.has(back.state)) return asItStands();
+      if (refunds) back = refundsNow(pi, refunds, asRecord(seenNow.refund_outcome));
+      if (crossed || !back || !WHOLE.has(back.state)) return asItStands();
     }
-    const wrote = problem ? null : await confirmPaid(deps, { id: bookingId, propertyId: offer.propertyId }, piId, account.accountId, null, { back });
+    const mine = asRecord(seenNow.refund_outcome);
+    const wrote = problem ? null : await confirmPaid(deps, { id: bookingId, propertyId: offer.propertyId }, piId, account.accountId, mine, { back });
     if (wrote === "changed" || wrote === "no") {
       // Stripe's answer can be older than what somebody else has written since, for example a refund. That two looked
       // at once is no reason to end the booking or to pay back: the booking and Stripe are read again.
       const { data, error } = await deps.db.from("bookings").select("status, refund_outcome").eq("id", bookingId).maybeSingle();
       if (error) return unknownOutcome();
       const standing = asRecord(data);
-      if (standing?.status === "pending" && standing.refund_outcome != null) return asItStands();
+      if (standing?.status === "pending" && asRecord(standing.refund_outcome)?.rev !== mine?.rev) return asItStands();
     }
     // The payment is wrong, or the dates are taken: ended whatever has been written. Otherwise only if nothing has.
-    const state: PaidState = wrote === "yes" ? "confirmed" : await endUnconfirmed(deps, bookingId, piId, problem || wrote === "taken" ? undefined : null);
+    const state: PaidState = wrote === "yes" ? "confirmed" : await endUnconfirmed(deps, bookingId, piId, problem || wrote === "taken" ? undefined : mine);
     if (state === "unknown") {
-      await noteMoney(seenNow, piId, account.accountId, deps);
+      await keepMoney(piId);
       console.error(JSON.stringify({ event: "muse_paid_state_unknown", bookingId, piId }));
       return refuse("payment_outcome_unknown",
         "The payment went through, but it is not known yet whether the booking was confirmed. hemmabo_get_booking returns the outcome: confirmed, or ended with the payment refunded in full.",
@@ -1134,6 +1174,10 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
       payment: { paid_to: "host_stripe_account", payment_intent_id: piId, platform_fee: 0, ...refunded },
       cancellation: { refund_schedule: offer.refundSchedule },
     });
+  } catch (fault) {
+    if (!onFault) throw fault;
+    console.error(JSON.stringify({ event: "muse_booking_fault_after_charge", bookingId }));
+    return await onFault();
   } finally {
     await release(deps.db, lock.lockId);
   }
@@ -1223,7 +1267,7 @@ type Saved = "saved" | "changed" | "failed";
  * Writes the next version, if the booking is still in one of these states and nobody has written since.
  * "changed": somebody has, and theirs stands. "failed": the database gave no yes, so the caller says so.
  */
-async function saveOutcome(row: JsonRecord, found: JsonRecord, states: string[], deps: MuseBookingDeps): Promise<Saved> {
+async function saveOutcome(row: JsonRecord, found: JsonRecord, states: string[], deps: MuseBookingDeps, also: JsonRecord = {}): Promise<Saved> {
   const known = knownOf(asRecord(row.refund_outcome));
   const seen = moneySeen(row);
   const next: JsonRecord = { ...known, ...found, ...(seen ? { money_seen_at: known.money_seen_at ?? found.at } : {}) };
@@ -1231,7 +1275,7 @@ async function saveOutcome(row: JsonRecord, found: JsonRecord, states: string[],
   if (seen && NEVER_PAID.has(String(next.action))) {
     Object.assign(next, { action: "unknown", reason: "money_seen_before", settled: false, needs_attention: true, next_check_at: new Date(Date.parse(String(found.at)) + HOUR).toISOString() });
   }
-  const saved = await writeOutcome(row, next, states, deps);
+  const saved = await writeOutcome(row, next, states, deps, also);
   if (saved === "saved") row.refund_outcome = next;
   row[LOOK] = { record: next, saved } satisfies Look;
   return saved;
@@ -1242,11 +1286,22 @@ const LOOK = "last_look";
 type Look = { record: JsonRecord; saved: Saved };
 const lookOf = (row: JsonRecord): Look | null => (row[LOOK] as Look | undefined) ?? null;
 
-async function writeOutcome(row: JsonRecord, next: JsonRecord, states: string[], deps: MuseBookingDeps): Promise<Saved> {
+/** What must not be lost is tried three times: the first word of money is known nowhere else until it is written down. */
+async function insist(deps: MuseBookingDeps, write: () => Promise<Saved>): Promise<Saved> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  for (let n = 1; ; n++) {
+    const saved = await write();
+    if (saved !== "failed" || n === 3) return saved;
+    await sleep(200 * n);
+  }
+}
+
+/** `also`: columns of the booking written in the same statement. */
+async function writeOutcome(row: JsonRecord, next: JsonRecord, states: string[], deps: MuseBookingDeps, also: JsonRecord = {}): Promise<Saved> {
   // Said before the write: a mark that cannot be stored is still in the log.
   if (next.needs_attention) console.error(JSON.stringify({ event: "muse_payment_needs_attention", bookingId: row.id, action: next.action, reason: next.reason ?? null }));
   const rev = asRecord(row.refund_outcome)?.rev;
-  let write = deps.db.from("bookings").update({ refund_outcome: next }).eq("id", String(row.id)).eq("source", MUSE_BOOKING_SOURCE).in("status", states);
+  let write = deps.db.from("bookings").update({ ...also, refund_outcome: next }).eq("id", String(row.id)).eq("source", MUSE_BOOKING_SOURCE).in("status", states);
   if (!states.includes("confirmed")) write = write.is("payment_route", null);
   const { data, error } = await (typeof rev === "string" ? write.eq("refund_outcome->>rev", rev) : write.is("refund_outcome->>rev", null))
     .select("id").maybeSingle();
@@ -1476,7 +1531,7 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
     }
     if (!before && nowMs - Date.parse(String(row.created_at)) < STUCK_AFTER_MS) {
       // Too early for a person. That money was seen is written down at once; the sweep writes it itself.
-      if (why !== "due" && moneySeen(row) && noted?.money_seen_at === undefined && !nodeRecord(noted)) await save("waiting", 0, { reason, ...facts });
+      if (moneySeen(row) && noted?.money_seen_at === undefined && !nodeRecord(noted)) await save("waiting", 0, { reason, ...facts });
       return failed ? "failed" : "left";
     }
     // Old and unread once can be one lost answer after an outage; twice in a row is a person's to see.
@@ -1506,7 +1561,15 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
   const named = { payment_intent_id: piId, payment_account_id: account.accountId };
   const pi = await readIntent(deps, account.accountId, piId);
   if (!pi) return unknown("intent_unreadable", named);
-  if (pi.id === piId && showsMoney(pi)) row[MONEY] = true;
+  /**
+   * Any answer about this payment that shows money is written down before the next look: that one can fail, or say that
+   * there is none. False when somebody else has written since: theirs is read by the next look.
+   */
+  const heed = async (o: JsonRecord | null): Promise<boolean> => {
+    if (o?.id !== piId || !showsMoney(o)) return true;
+    return (await noteMoney(row, piId, account.accountId, deps)) !== "changed";
+  };
+  if (!(await heed(pi))) return "left";
   const expected = expectedPayment(row, piId, mode);
   if (!isBookingsIntent(pi, expected)) {
     return answer(await save("unknown", DAY, { reason: "not_this_booking", ...named }, true), "needs_attention");
@@ -1516,7 +1579,8 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
   if (pi.status === "canceled" && !shownUnpaid(pi, expected)) return unknown("intent_contradicts_itself", named);
   if (pi.status === "canceled") return close("none", { reason: "intent_canceled", ...named });
   if (CANCELLABLE_INTENT.has(String(pi.status))) {
-    let cancelled: JsonRecord | null = null;
+    // Stripe's answer, also the payment that its refusal names: one that is paid can no longer be cancelled.
+    let cancelled: JsonRecord | null = null, told: JsonRecord | null = null;
     try {
       const resp = await deps.fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(piId)}/cancel`, {
         method: "POST",
@@ -1527,13 +1591,20 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
         body: "cancellation_reason=abandoned&expand[]=latest_charge",
         signal: AbortSignal.timeout(SETTLE_TIMEOUT_MS),
       });
-      if (resp.ok) cancelled = asRecord(await resp.json());
+      const said = asRecord(await resp.json());
+      if (resp.ok) cancelled = said;
+      told = cancelled ?? asRecord(asRecord(said?.error)?.payment_intent);
     } catch {
       cancelled = null;
     }
     // It may have been paid in this moment. An answer that does not show the opposite is not trusted: the payment is read.
     const closed = (o: JsonRecord | null) => o?.status === "canceled" && shownUnpaid(o, expected);
-    if (!closed(cancelled) && !closed(await readIntent(deps, account.accountId, piId))) return unknown("intent_not_cancelled", named);
+    if (!(await heed(told))) return "left";
+    if (!closed(cancelled)) {
+      const now = await readIntent(deps, account.accountId, piId);
+      if (!(await heed(now))) return "left";
+      if (!closed(now)) return unknown("intent_not_cancelled", named);
+    }
     return close("intent_cancelled", named);
   }
   if (pi.status !== "succeeded") return unknown("intent_in_progress", named);
@@ -2012,7 +2083,11 @@ export async function settleFromEvent(
   if ("content" in account) throw new Error("the host account of a Muse booking could not be read");
   if (account.accountId !== event.account) return "ignored";
   // Stripe's own signed word that the money came. It confirms nothing, and keeps the payment from being closed as never made.
-  if (event.type === "payment_intent.succeeded" && showsMoney(event.object) && isBookingsIntent(event.object, expectedPayment(row, piId, mode))) row[MONEY] = true;
+  if (event.type === "payment_intent.succeeded" && showsMoney(event.object) && isBookingsIntent(event.object, expectedPayment(row, piId, mode))) {
+    row[MONEY] = true;
+    // The booking can have lost it, and Stripe's list can lack it: the event says which payment it is.
+    row.stripe_payment_intent_id ??= piId;
+  }
 
   if (row.status === "pending") {
     const { intent, unread, fault } = await reconcilePending(row, deps);
@@ -2038,6 +2113,13 @@ export async function settleFromEvent(
       return "ok";
     }
     delete row[LOOK];
+    // The event is not answered before its word of the money is stored.
+    const noted = row[MONEY] === true ? await noteMoney(row, piId, account.accountId, deps) : "saved";
+    if (noted === "failed") throw new Error("the outcome of a Stripe event could not be stored");
+    if (noted === "changed") {
+      if (!(await readAgain(row, deps))) throw new Error("the Muse booking of a Stripe event could not be read");
+      continue;
+    }
     const done = await settleLatePayment(row, deps, "event");
     if (done === "failed") throw new Error("the outcome of a Stripe event could not be stored");
     if (lookOf(row)?.saved !== "changed" && !(done === "left" && isConfirmed(row))) return "ok";
@@ -2096,9 +2178,12 @@ async function reconcileOnce(row: JsonRecord, deps: MuseBookingDeps, lockId?: st
   const { id: piId } = await intentOf(row, deps, account.accountId);
   if (!piId) return {};
   const pi = await readIntent(deps, account.accountId, piId);
+  // Money: written down before anything else is asked, whatever Stripe says next.
+  if (pi?.id === piId && showsMoney(pi)) row[MONEY] = true;
+  if (row[MONEY] === true && (await noteMoney(row, piId, account.accountId, deps)) === "changed") return { changed: true };
   if (!pi) return {};
   const done = await confirmPending(row, pi, piId, account.accountId, mode, deps, lockId);
-  // Money, and no booking yet: written down, whatever Stripe says next.
+  // The refunds that were found, when it is not a booking, and the money when it could not be written before.
   if (!isConfirmed(row) && !done.changed && pi.id === piId && showsMoney(pi)) {
     const noted = await noteMoney(row, piId, account.accountId, deps, done.back);
     if (noted === "changed") return { ...done, changed: true };
@@ -2107,18 +2192,30 @@ async function reconcileOnce(row: JsonRecord, deps: MuseBookingDeps, lockId?: st
   return done;
 }
 
-/** Writes on a booking that is still pending that money, and which refunds of it, have been seen. It decides nothing else. */
-async function noteMoney(row: JsonRecord, piId: string, accountId: string, deps: MuseBookingDeps, back?: RefundFacts): Promise<Saved> {
-  row[MONEY] = true;
+/**
+ * Writes on a booking that is not confirmed that money has been seen, and while it is pending which refunds of it. It
+ * decides nothing else. An ended booking whose record says so already, or belongs to the node's own cancellation, is left.
+ */
+async function noteMoney(row: JsonRecord, piId: string, accountId: string, deps: MuseBookingDeps, back?: RefundFacts, also: JsonRecord = {}): Promise<Saved> {
   const noted = asRecord(row.refund_outcome);
+  if (row.status === "expired" || row.status === "cancelled") {
+    const recorded = nodeRecord(noted) || (noted?.kind === "muse_late_payment" && moneySeen({ refund_outcome: noted }));
+    row[MONEY] = true;
+    if (recorded) return "saved";
+    const found = outcomeRecord(undecided(noted) ? "waiting" : "unknown", (deps.now ?? (() => new Date()))().getTime(), 0, { reason: "money_seen", payment_intent_id: piId, payment_account_id: accountId });
+    const saved = await insist(deps, () => saveOutcome(row, found, ["expired", "cancelled"], deps));
+    if (saved !== "changed") delete row[LOOK];
+    return saved;
+  }
+  row[MONEY] = true;
   const known = new Map((Array.isArray(noted?.refunds) ? noted.refunds : []).map((r) => [asRecord(r)?.id, asRecord(r)?.status]));
   const news = !!back && (back.refunds.some((r) => known.get(r.id) !== r.status) || back.refunded_minor > Number(noted?.refunded_minor ?? 0));
   if (typeof noted?.money_seen_at === "string" && !news) return "saved";
   const at = (deps.now ?? (() => new Date()))().getTime();
-  const saved = await saveOutcome(row, outcomeRecord("waiting", at, 0, {
+  const saved = await insist(deps, () => saveOutcome(row, outcomeRecord("waiting", at, 0, {
     payment_intent_id: piId, payment_account_id: accountId,
     ...(news ? { refunded_minor: back.refunded_minor, pending_minor: back.pending_minor, ...(back.refunds.length ? { refunds: back.refunds } : {}) } : {}),
-  }), ["pending"], deps);
+  }), ["pending"], deps, also));
   delete row[LOOK];
   return saved;
 }

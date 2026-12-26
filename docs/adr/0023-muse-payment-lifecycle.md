@@ -110,6 +110,12 @@
    A refund that succeeded, waits or needs a step, whole or in part, never confirms a booking. One that failed or was
    canceled does not stop it: the money is the host's. Its record goes with the booking. The guest is told of a refund
    on a booking that is still pending as Stripe shows it.
+15. Money that Stripe has shown is written on the booking, with the payment's id, before anything else is asked or
+   answered (`keepMoney`, `noteMoney`). This holds for the answer to the charge, an event, a list, a look, and the
+   answer or the refusal to a cancellation. A write that fails is tried three times. Once the charge has been sent, no
+   answer says that nothing was charged unless Stripe showed that, and every answer about an unknown outcome has the
+   booking's id and guest token, also when the booking cannot be read or our own code fails. "This call charged
+   nothing" is said only by a call that sent no charge, and it says nothing about an earlier call.
 
 ## Where a payment stands
 
@@ -199,7 +205,8 @@ minutes finds the same things, later.
 - A booking can be cancelled after its status was read and before the answer arrives.
 - Rule 13 remembers what has once been shown and stored. If Stripe's very first answers about a payment were wrong
   and said, whole and coherent, that nothing was taken, nothing here could tell. An event for the payment opens it
-  again. A payment that was closed on two whole lists is also read again before the guest's next charge.
+  again. The same holds when the answer with the money never arrived, when the process stopped before it could write,
+  or when the database took no write, and Stripe then denies the payment. A payment that was closed on two whole lists is also read again before the guest's next charge.
 - When the first look cannot be stored, the receipt is held until the next check.
 - Stripe's events have whole seconds: a payment in the hold's last second counts as late. Stripe lists events
   for 30 days. A payment first read after that is paid back.
@@ -240,9 +247,9 @@ Simulated, one second for every five calls to Stripe, ten seconds a run, a run e
 confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
 looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
 That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds.
-The seventh to the tenth review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
+The seventh to the eleventh review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
 
-| | `d956bf0` | `f45ac1c` | After the seventh to the tenth review |
+| | `d956bf0` | `f45ac1c` | After the seventh to the eleventh review |
 |---|---|---|---|
 | Every payment asked for once | 5.0 h | 7.5 h | 7.5 h |
 | Every payment answered once by Stripe | 9.0 h | 12.7 h | 12.7 h |
@@ -259,7 +266,9 @@ Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-thir
 `-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, and `src/muse-payment-one-gate.contract.test.ts` (rule 13:
 every combination of truth, record and two answers, 4 704 of them, counted at the simulated Stripe) and
 `src/muse-payment-versioned-confirm.contract.test.ts` (rule 14: a refund, a second look, a cancellation or taken dates
-before every statement and every call to Stripe of every way to confirm), on
+before every statement and every call to Stripe of every way to confirm) and
+`src/muse-payment-first-answer.contract.test.ts` (rule 15: a fault at every step after the money was taken, in ten ways,
+with four later stories, counted in the simulated Stripe's own ledger), on
 `src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
-`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the tenth review's tests
+`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the eleventh review's tests
 on the versions before and after it.

@@ -180,19 +180,19 @@ arguments.
 | `offer_unavailable` | The host's signed offer could not be read |
 | `offer_not_verified` | The host's domain gave no verified offer that can be booked. `blocked_reason` says why when it is known |
 | `not_available` | The dates are taken or the stay is not possible. This call charged nothing |
-| `price_changed` | The quoted total is not the signed total. Nothing was charged |
+| `price_changed` | The quoted total is not the signed total. This call charged nothing |
 | `host_payment_account_missing` | The host has no connected Stripe account |
 | `host_payment_account_mode` | The host's Stripe account is in another mode than the server |
 | `host_payment_account_not_ready` | The host's Stripe account cannot take payments yet |
 | `host_payment_account_unreadable` | The host's payment account could not be read |
-| `currency_not_supported` | The home's currency does not have two decimals. Nothing was charged |
+| `currency_not_supported` | The home's currency does not have two decimals. This call charged nothing |
 | `network_profile_missing` | The host has no Stripe profile id for payment tokens |
 | `payment_not_configured`, `live_mode_not_enabled` | Payment is not enabled on the server |
 | `earlier_payment_unsettled` | An earlier payment by this guest for these nights could still go through, or is not yet refunded. This call charged nothing. See Retries |
-| `property_unreadable` | The home could not be read. Nothing was charged |
+| `property_unreadable` | The home could not be read. This call charged nothing |
 | `dates_locked`, `lock_failed` | The dates could not be held, for example while another call books them. This call charged nothing |
 | `booking_not_created` | The booking could not be created. This call charged nothing |
-| `payment_token_wrong_seller` | The payment token belongs to another seller. Nothing was charged |
+| `payment_token_wrong_seller` | The payment token belongs to another seller. This call charged nothing |
 | `payment_failed` | Stripe did not take the payment. No booking was made |
 | `payment_outcome_unknown` | It is not known yet whether the guest was charged or the booking confirmed. See Retries |
 | `attempt_ended` | An earlier call with the same `request_id` and token has ended and holds no booking now |
@@ -200,7 +200,7 @@ arguments.
 | `paid_not_confirmed` | The payment succeeded but the booking could not be confirmed. The full amount is to be paid back; `refund_status` says how far the refund has come. See Refund status |
 | `booking_ended` | The payment went through and the booking was confirmed, and then it was cancelled, before this answer. It holds no dates. `payment` says what is known of the refund |
 | `booking_state_unknown` | The booking's status could not be read or stored just now. Do not continue the payment. Read it again with `hemmabo_get_booking` |
-| `booking_not_found`, `booking_unreadable` | No booking matches the id and guest token, or it could not be read |
+| `booking_not_found`, `booking_unreadable` | No booking matches the id and guest token, or it could not be read. If an earlier call was made, it can have been charged: send the same call again |
 | `cancel_not_configured`, `cancel_refused` | The cancellation was not made |
 | `cancel_unreachable` | No clear answer, so the outcome is unknown. Read the status with `hemmabo_get_booking` before trying again |
 | `PAYMENT_ORIGIN_UNKNOWN` | No payment is recorded on the booking, for example while it is pending. Nothing was changed |
