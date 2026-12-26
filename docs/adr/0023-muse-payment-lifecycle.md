@@ -92,6 +92,13 @@
    payment or found another's. A refund that was recorded and is not shown now makes the answer `unknown`, and none
    is asked for again. A new attempt is made only after Stripe refused the last one. A booking for which a refund
    has been asked for is never confirmed late.
+13. One rule decides a new charge (`mayChargeAgain`), and it says no unless one of two things is shown: the whole
+   earlier payment is paid back, read at Stripe in this call, or nothing was charged and nothing can be, and no look
+   has ever shown money (`moneySeen`). The first answer or event that shows money is written down at once
+   (`money_seen_at`), also while the booking is still pending, and is never taken away. After that no answer, and no
+   number of them, closes the payment as never made: `saveOutcome`, the only writer, stores `unknown` for a person
+   instead. A payment's id counts wherever it is held, on the booking or in the record; two different ids are
+   unknown. "Not on Stripe's list" is looked at once more before a new charge.
 
 ## Where a payment stands
 
@@ -102,6 +109,7 @@ says where the money is.
 |---|---|---|---|
 | no booking | empty | A signed offer | `pending` |
 | `pending` | empty | Held 15 minutes; payment under way or unknown | `confirmed`, `cancelled`, `expired` |
+| `pending` | `waiting` with `money_seen_at` | As above, and Stripe has shown money. It decides nothing but that this is not forgotten | `confirmed`, `cancelled`, `expired` |
 | `confirmed` | `confirmed` | Paid and booked. Stripe's refunds are read at once, and again after ten minutes | the two rows below |
 | `confirmed` | `confirmed_checked` | No refund found at the last look | `confirmed_refunded`, or `cancel-booking` |
 | `confirmed` | `confirmed_refunded` | A refund was made outside this server. A person decides; read daily | `confirmed_checked` if the refund fails |
@@ -175,6 +183,9 @@ minutes finds the same things, later.
   cancelled one, `hemmabo_cancel_booking` says how the refund stands; `hemmabo_get_booking` says `cancelled` and
   nothing of that refund.
 - A booking can be cancelled after its status was read and before the answer arrives.
+- Rule 13 remembers what has once been shown and stored. If Stripe's very first answers about a payment were wrong
+  and said, whole and coherent, that nothing was taken, nothing here could tell. An event for the payment opens it
+  again. A payment that was closed on two whole lists is also read again before the guest's next charge.
 - When the first look cannot be stored, the receipt is held until the next check.
 - Stripe's events have whole seconds: a payment in the hold's last second counts as late. Stripe lists events
   for 30 days. A payment first read after that is paid back.
@@ -215,9 +226,9 @@ Simulated, one second for every five calls to Stripe, ten seconds a run, a run e
 confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
 looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
 That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds.
-The seventh and the eighth review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
+The seventh, the eighth and the ninth review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
 
-| | `d956bf0` | `f45ac1c` | After the seventh review, and after the eighth |
+| | `d956bf0` | `f45ac1c` | After the seventh, the eighth and the ninth review |
 |---|---|---|---|
 | Every payment asked for once | 5.0 h | 7.5 h | 7.5 h |
 | Every payment answered once by Stripe | 9.0 h | 12.7 h | 12.7 h |
@@ -231,7 +242,8 @@ gets its turn, one row in each group comes from a place that moves, and the rest
 is not emptied is an error in every run.
 
 Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
-`-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, on
+`-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, and `src/muse-payment-one-gate.contract.test.ts` (rule 13:
+every combination of truth, record and two answers, 4 704 of them, counted at the simulated Stripe), on
 `src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
-`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the eighth review's tests
+`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the ninth review's tests
 on the versions before and after it.

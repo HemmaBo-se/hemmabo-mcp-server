@@ -108,6 +108,17 @@ export function saysTaken(pi: JsonRecord): boolean {
 }
 
 /**
+ * This answer shows money: received, captured or paid back. Kept from then on (moneySeen in muse-booking.ts),
+ * because a later answer that shows none does not undo it. An authorization alone is not money.
+ */
+export function showsMoney(pi: JsonRecord): boolean {
+  const charge = asRecord(pi.latest_charge) ?? {};
+  const some = (v: unknown) => typeof v === "number" && v > 0;
+  return pi.status === "succeeded" || some(pi.amount_received) || some(charge.amount_captured) || some(charge.amount_refunded) ||
+    charge.refunded === true || (charge.paid === true && charge.captured === true);
+}
+
+/**
  * Null when the intent pays this booking exactly, in full, to the host alone, with nothing refunded. The
  * payment and its charge must both say so.
  *
