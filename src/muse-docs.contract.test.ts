@@ -6,7 +6,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { TOOLS } from "../api/mcp.js";
-import { MUSE_BOOKING_TOOLS } from "../lib/muse-booking.js";
 import { MUSE_TOOL_NAMES } from "../lib/muse-surface.js";
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
@@ -16,14 +15,11 @@ type Tool = {
   inputSchema: { properties?: Record<string, unknown>; required?: readonly string[] };
   annotations?: { readOnlyHint?: boolean };
 };
-const tools = [
-  ...(TOOLS as unknown as Tool[]).filter((t) => MUSE_TOOL_NAMES.has(t.name)),
-  ...(MUSE_BOOKING_TOOLS as unknown as Tool[]),
-];
+const tools = (TOOLS as unknown as Tool[]).filter((t) => MUSE_TOOL_NAMES.has(t.name));
 
 describe("docs/connect/muse.md says what /mcp/muse does", () => {
   it("documents exactly the tools the server has", () => {
-    assert.equal(tools.length, 8);
+    assert.equal(tools.length, 2);
     const headings = [...doc.matchAll(/^### `([a-z_]+)`$/gm)].map((m) => m[1]).sort();
     assert.deepEqual(headings, tools.map((t) => t.name).sort());
   });
@@ -40,16 +36,11 @@ describe("docs/connect/muse.md says what /mcp/muse does", () => {
     });
   }
 
-  it("lists every error code the booking tools return", () => {
-    const source = read("lib/muse-booking.ts") + read("lib/muse-review.ts");
-    const codes = new Set([
-      ...[...source.matchAll(/refuse\("([a-z_]+)"/g)].map((m) => m[1]),
-      ...[...source.matchAll(/error: "([a-z]+_[a-z_]+)"/g)].map((m) => m[1]),
-      "payment_token_wrong_seller", "payment_failed", "cancel_refused",
-    ]);
-    codes.delete("unknown_tool");
-    assert.ok(codes.size > 20);
-    for (const code of codes) assert.ok(doc.includes(`\`${code}\``), `${code} is not documented`);
+  it("describes the public review flow and the limits of discovery", () => {
+    assert.match(doc, /`host_url`/);
+    assert.match(doc, /calendar_sync_stale/);
+    assert.match(doc, /calendar_sync_unverified/);
+    assert.doesNotMatch(doc, /Bearer|review key|vrp_|hemmabo_book_stay|payment_token|offer_id/i);
   });
 
   it("holds no key", () => {
