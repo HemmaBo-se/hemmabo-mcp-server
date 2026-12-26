@@ -135,17 +135,18 @@ describe("R1 no second charge while the first is uncertain", () => {
     assert.equal(w.creates.length, 1);
   });
 
-  it("never charged at all: shown by two complete lists, and the guest can then book", async () => {
+  it("without an answer, even two complete empty lists leave the earlier attempt open", async () => {
     const w = world();
     w.net = (_u, _m, _run) => { throw new Error("no connection"); };
     await quiet(() => bookStay(ARGS, w.deps));
     w.net = null;
     w.expireHolds();
     for (const m of [20, 35, 45, 55]) { w.later(m * MIN); w.expireHolds(); await sweep(w); }
-    assert.equal(w.row.refund_outcome.settled, true);
+    assert.equal(w.row.refund_outcome.settled, false);
+    assert.equal(w.row.refund_outcome.needs_attention, true);
     assert.equal(w.row.refund_outcome.reason, "no_payment_intent");
-    assert.equal(body(await quiet(() => bookStay(AGAIN, w.deps))).status, "confirmed");
-    assert.equal(w.creates.length, 1);
+    assert.equal(body(await quiet(() => bookStay(AGAIN, w.deps))).error, "earlier_payment_unsettled");
+    assert.equal(w.creates.length, 0);
   });
 
   it("the guest cancels while the payment is under way, and it then succeeds: paid back", async () => {
@@ -864,7 +865,7 @@ describe("R8 found while the six were corrected", () => {
     assert.equal(w.refunds.length, 0);
   });
 
-  it("recorded as never charged, and Stripe then says it was: read again and paid back or booked", async () => {
+  it("unresolved after two lists, then Stripe reports payment: read again and paid back or booked", async () => {
     const w = world();
     w.net = () => { throw new Error("no connection"); };
     await quiet(() => bookStay(ARGS, w.deps));

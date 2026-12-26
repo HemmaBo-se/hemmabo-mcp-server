@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { bookStay, settleFromEvent, sweepLatePayments } from "../lib/muse-booking.js";
-import { ACCOUNT, ARGS, DAY, MIN, MINOR, SPT, T0, paidButEnded, read, take, world, type Row, type World } from "./muse-payment-world.js";
+import { ACCOUNT, ARGS, DAY, MIN, MINOR, SPT, T0, body, paidButEnded, read, take, world, type Row, type World } from "./muse-payment-world.js";
 
 console.log = console.warn = console.error = () => {};
 const NEW = { ...ARGS, payment_token: "spt_new", request_id: "req-new" };
@@ -211,7 +211,7 @@ describe("a guest who was never charged is not shut out", () => {
       assert.deepEqual([seen.second, w.creates.length, w.rows.filter((r) => r.status === "confirmed").length], [0, 2, 1]);
     });
   }
-  it("Stripe never got the request: after two whole lists the guest can pay", async () => {
+  it("no response and two whole empty lists do not prove that the request was never received", async () => {
     const w = newWorld();
     w.net = (url, m, run) => { if (m === "POST" && url.endsWith("/v1/payment_intents")) throw new Error("no connection"); return run(); };
     await bookStay(ARGS, w.deps);
@@ -219,7 +219,7 @@ describe("a guest who was never charged is not shut out", () => {
     w.later(20 * MIN);
     w.expireHolds();
     for (const at of [40 * MIN, 50 * MIN, 60 * MIN]) { w.later(at); await sweepLatePayments(w.deps); }
-    await bookStay(NEW, w.deps);
-    assert.deepEqual([w.creates.length, w.rows.filter((r) => r.status === "confirmed").length], [1, 1]);
+    assert.equal(body(await bookStay(NEW, w.deps)).error, "earlier_payment_unsettled");
+    assert.deepEqual([w.creates.length, w.rows.filter((r) => r.status === "confirmed").length], [0, 0]);
   });
 });

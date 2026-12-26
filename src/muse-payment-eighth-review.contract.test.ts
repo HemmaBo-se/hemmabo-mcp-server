@@ -415,3 +415,108 @@ describe("F2 a receipt that waits is held as soon as a refund is found", () => {
 
 it("the clock of these tests starts where the others do", () => assert.equal(new Date(T0).toISOString(), "2026-12-07T10:00:00.000Z"));
 void DAY;
+
+describe("Independent retry checks", () => {
+  for (const missing of ["object", "mode"]) it(`malformed success event lacking ${missing} blocks a retry`, async () => {
+    const w = await waiting();
+    w.list = (kind, page, url) => {
+      if (kind !== "events" || url.searchParams.get("type") !== "payment_intent.succeeded") return page;
+      const e: Row = { id: "evt_incomplete", type: "payment_intent.succeeded", livemode: false, data: {} };
+      if (missing === "mode") {
+        delete e.livemode;
+        e.data.object = { id: "pi_other", metadata: { booking_id: "00000000-0000-4000-8000-000000000001" } };
+      }
+      return { ...page, data: [e] };
+    };
+    assert.equal(body(await bookStay(NEW, w.deps)).error, "earlier_payment_unsettled");
+    assert.equal(w.creates.length, 1);
+  });
+
+  it("a concurrent change of payment id prevents a stale zero-payment decision", async () => {
+    const w = await waiting();
+    let crossed = false;
+    w.db = (op, run) => {
+      if (op.table === "bookings" && op.kind === "update" && ["none", "intent_cancelled"].includes(op.payload?.refund_outcome?.action)) {
+        w.row.stripe_payment_intent_id = "pi_in_flight";
+        crossed = true;
+      }
+      return run();
+    };
+    const result = body(await bookStay(NEW, w.deps));
+    assert.ok(crossed);
+    assert.equal(result.error, "earlier_payment_unsettled");
+    assert.equal(w.creates.length, 1);
+    assert.notEqual(w.row.refund_outcome?.settled, true);
+  });
+
+  for (const status of [402, 500]) it(`a paid intent for another booking in HTTP ${status} never identifies this payment`, async () => {
+    const w = newWorld();
+    w.net = (url, method, run) => {
+      if (method !== "POST" || !url.endsWith("/payment_intents")) return run();
+      const p = { id: "pi_foreign", status: "succeeded", amount_received: MINOR, livemode: false,
+        metadata: { booking_id: "00000000-0000-4000-8000-000000000001", property_id: w.row.property_id, agent_checkout: "muse" } };
+      return json({ error: { payment_intent: p } }, status);
+    };
+    const a = body(await bookStay(ARGS, w.deps));
+    assert.equal(a.error, "payment_outcome_unknown");
+    assert.equal(a.booking_id, w.row.id);
+    assert.doesNotMatch(JSON.stringify(a), /pi_foreign|payment went through/i);
+    assert.equal(w.row.stripe_payment_intent_id, null);
+    assert.notEqual(w.row.refund_outcome?.payment_intent_id, "pi_foreign");
+  });
+
+  for (const status of ["pending", "requires_action", "failed", "canceled", "partial", "unknown", "succeeded"]) {
+    it(`a host-canceled stay permits a new payment only after a verified full refund (${status})`, async () => {
+      const w = newWorld();
+      assert.equal(body(await bookStay(ARGS, w.deps)).status, "confirmed");
+      w.row.status = "cancelled";
+      refund(w, status === "partial" ? { amount: MINOR - 1 } : { status });
+      const old = structuredClone(w.row);
+      const asks = refundRequests(w);
+      const a = body(await bookStay(NEW, w.deps));
+      assert.deepEqual(w.row, old);
+      assert.equal(asks.length, 0);
+      assert.equal(w.creates.length, status === "succeeded" ? 2 : 1);
+      if (status === "succeeded") assert.equal(a.status, "confirmed");
+      else assert.equal(a.error, "earlier_payment_unsettled");
+    });
+  }
+});
+
+it("a refund that goes from complete to pending is flagged immediately, even before the ordinary deadline", async () => {
+  const { w, asked } = await paidBack();
+  w.refunds[0].status = "pending";
+  for (const hour of [1, 2, 60]) {
+    w.later(hour * HOUR);
+    await read(w);
+    assert.equal(w.row.refund_outcome.action, "refund_pending");
+    assert.equal(w.row.refund_outcome.needs_attention, true);
+    assert.equal(asked.length, 1);
+  }
+});
+
+describe("A retry needs a definite pre-execution refusal", () => {
+  for (const reason of ["both limited", "unidentified", "lost reply", "intent reference"]) {
+    it(reason, async () => {
+      const w = newWorld();
+      let tries = 0;
+      w.net = (url, method, run) => {
+        if (method !== "POST" || !url.endsWith("/payment_intents")) return run();
+        if (++tries === 1 && reason === "lost reply") throw new Error("no reply");
+        if (reason === "intent reference") return json({ error: { type: "invalid_request_error", payment_intent: "pi_unclear" } }, 400);
+        const headers = new Headers();
+        if (reason !== "unidentified") headers.set("Stripe-Rate-Limited-Reason", "endpoint-rate");
+        return Response.json({ error: { message: "limited" } }, { status: 429, headers });
+      };
+      const a = body(await bookStay(ARGS, w.deps));
+      const safe = reason === "both limited";
+      assert.equal(a.error, safe ? "payment_failed" : "payment_outcome_unknown");
+      w.net = null;
+      w.later(40 * MIN); w.expireHolds(); await sweepLatePayments(w.deps);
+      w.later(50 * MIN); await sweepLatePayments(w.deps);
+      const b = body(await bookStay(NEW, w.deps));
+      assert.equal(safe ? b.status : b.error, safe ? "confirmed" : "earlier_payment_unsettled");
+      assert.equal(w.creates.length, safe ? 1 : 0);
+    });
+  }
+});

@@ -67,12 +67,19 @@
 7. A result that the database does not store is logged and counted as `failed`, and the check answers HTTP 500.
    So does a check that did not reach every payment that was due (`unfinished`, `longest_wait_min`, log
    `muse_sweep_behind`).
-8. "This guest was never charged" needs two whole lists from Stripe, at least five minutes apart and at least
-   30 minutes after the booking, that both lack the payment. A list is whole when every page has the shape
-   Stripe documents, `has_more` is a boolean, no page repeats, and the last one says `false`. Anything else
-   is unknown, and the same guest is not charged again for those nights. Time alone proves nothing.
-   A payment on the list that cannot be told apart from this booking's (no booking id, or a wrong one, and
-   nothing that shows another sale) makes the answer unknown too.
+8. After a lost reply, check the host's whole payment list at least twice, at least five minutes apart,
+   starting 30 minutes after the attempt. A list is whole only when every page is complete, no page repeats
+   and the last page explicitly ends the list. An unidentified sale blocks a retry. Two empty lists still
+   cannot distinguish a request that never arrived from a payment whose reply was lost. Keep the attempt
+   open for recovery, mark it for review and block a new charge. This can delay a genuinely unpaid guest.
+   A known pre-execution refusal or a request that was never sent can be retried. Two explicit
+   rate limits need a Stripe-Rate-Limited-Reason header on both responses and no payment reference.
+   A timeout or a missing header leaves the attempt unresolved (https://docs.stripe.com/rate-limits).
+   For a canceled payment require the identified intent, its expanded entry on the account and positive
+   proof of cancellation from the cancellation request or a matching `payment_intent.canceled` event.
+   Check the account's success events too. An unreadable or conflicting result blocks a new charge.
+   Save the verified cancellation against the intent and account, and compare the prior intent id and
+   payment record version in the same database write.
 9. The guest is told what the database holds now, never what an old copy said. A step to complete a payment
    is given only for a booking whose hold is running. When that cannot be read: `booking_state_unknown`.
    The status is read last, after Stripe, so a booking cancelled while the answer is made is not called confirmed.
@@ -98,7 +105,9 @@
    (`money_seen_at`), also while the booking is still pending, and is never taken away. After that no answer, and no
    number of them, closes the payment as never made: `saveOutcome`, the only writer, stores `unknown` for a person
    instead. A payment's id counts wherever it is held, on the booking or in the record; two different ids are
-   unknown. "Not on Stripe's list" is looked at once more before a new charge.
+   unknown. The same guest and overlapping dates also trigger a read-only check after the host cancels
+   a confirmed stay. Only a verified full refund then permits another automatic payment. The host retains
+   control of that cancellation and refund, including a partial or non-refundable cancellation.
 14. A booking is confirmed only on the version of `refund_outcome` that was read before Stripe was asked for the
    payment and its refunds. The database checks that in the statement that sets `confirmed` (`confirmPaid`,
    `sameVersion`): the same `rev`, or no `rev`, or no record at all, as it was read. Whatever somebody else has written
@@ -114,7 +123,10 @@
    answered (`keepMoney`, `noteMoney`). This holds for the answer to the charge, an event, a list, a look, and the
    answer or the refusal to a cancellation. A write that fails is tried three times. Once the charge has been sent, no
    answer says that nothing was charged unless Stripe showed that, and every answer about an unknown outcome has the
-   booking's id and guest token, also when the booking cannot be read or our own code fails. "This call charged
+   booking's id and guest token, also when the booking cannot be read or our own code fails.
+   An error naming a paid intent must identify this attempt, property, mode and checkout before
+   the guest is told it succeeded. A payment awaiting authentication is recorded with its account
+   and id in the versioned record as well as in the booking's payment column. "This call charged
    nothing" is said only by a call that sent no charge, and it says nothing about an earlier call.
 
 ## Where a payment stands
@@ -172,10 +184,10 @@ where source = 'muse' and refund_outcome->>'needs_attention' = 'true';
 
 ## Webhooks
 
-An event only says which payment to look at. For `payment_intent.succeeded`, `charge.refunded`,
+An authenticated success event is saved as evidence immediately. For `payment_intent.succeeded`, `charge.refunded`,
 `charge.refund.updated` and `refund.*` on a connected account, `api/stripe-webhook.ts` finds the Muse
 booking, checks that the account is its host's, and reads the payment at Stripe (`settleFromEvent`). Late,
-repeated, false and disordered events therefore change nothing by themselves.
+repeated or disordered events alone cannot confirm a stay or start a refund. Unauthenticated events are refused.
 
 | What happens | Answer to Stripe |
 |---|---|
@@ -203,10 +215,12 @@ minutes finds the same things, later.
   cancelled one, `hemmabo_cancel_booking` says how the refund stands; `hemmabo_get_booking` says `cancelled` and
   nothing of that refund.
 - A booking can be cancelled after its status was read and before the answer arrives.
-- Rule 13 remembers what has once been shown and stored. If Stripe's very first answers about a payment were wrong
-  and said, whole and coherent, that nothing was taken, nothing here could tell. An event for the payment opens it
-  again. The same holds when the answer with the money never arrived, when the process stopped before it could write,
-  or when the database took no write, and Stripe then denies the payment. A payment that was closed on two whole lists is also read again before the guest's next charge.
+- A refund shown as completed can subsequently be reversed. Rechecking before a new attempt cannot
+  prevent a reversal after that check. Track the outstanding balance, mark the reversal for follow-up
+  and keep it visible in the simulated ledger. The host manages refunds on previously confirmed stays.
+- When the original request never reached Stripe and no rejection can be verified, the guest may need
+  help before trying the same dates again. The database and logs mark unresolved cases. Delivery of
+  alerts to a person is a separate launch requirement.
 - When the first look cannot be stored, the receipt is held until the next check.
 - Stripe's events have whole seconds: a payment in the hold's last second counts as late. Stripe lists events
   for 30 days. A payment first read after that is paid back.
@@ -270,5 +284,7 @@ before every statement and every call to Stripe of every way to confirm) and
 `src/muse-payment-first-answer.contract.test.ts` (rule 15: a fault at every step after the money was taken, in ten ways,
 with four later stories, counted in the simulated Stripe's own ledger), on
 `src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
-`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the eleventh review's tests
-on the versions before and after it.
+`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there compares the twelfth review's tests
+against both pairs of versions. The retry check counts every balance above one stay at retry time
+and after recovery, including interrupted requests and failed writes. A refund that failed after a
+new payment began is reported separately. An alert recorded in the database does not repay the guest.

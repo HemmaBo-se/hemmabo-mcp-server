@@ -37,16 +37,19 @@ const LIES: Record<string, (w: World) => void> = {
 const truth = (w: World) => { w.show = (pi) => pi; w.list = (_k, page) => page; w.net = null; w.db = null; };
 
 /** 26 hours in which Stripe goes on with it, a new attempt, 60 hours in which all works. */
-async function later(w: World, lie: (w: World) => void, again?: () => Promise<unknown>): Promise<void> {
+async function later(w: World, lie: (w: World) => void, again?: () => Promise<unknown>): Promise<number> {
   truth(w); lie(w);
   for (const step of [10, 10, 10, 60, 25 * 60]) {
     w.clock += step * MIN; w.expireHolds(); await sweepLatePayments(w.deps);
     // An event that was answered with an error is sent again by Stripe, for days (docs.stripe.com/webhooks).
     if (again && (await again()) !== "again") again = undefined;
   }
+  const before = ledger(w);
   await bookStay(NEW, w.deps);
+  const atRetry = Math.max(before, ledger(w));
   truth(w);
   for (let n = 0; n < 60; n++) { w.clock += HOUR; w.expireHolds(); await sweepLatePayments(w.deps); }
+  return Math.max(atRetry, ledger(w));
 }
 
 describe("the review's own two cases", () => {
@@ -147,11 +150,12 @@ describe("the money has been taken: whatever fails at whatever step, for one, tw
       const stored = w.row.payment_route != null || typeof w.row.refund_outcome?.money_seen_at === "string";
       w.datesTaken = false;
       const kept = told && (stored || !(dead || (long === Infinity && ["it cannot write", "nothing answers"].includes(fault))));
-      await later(w, lies, way === "Stripe's event" && (dead || String(a) === "again") ? () => event(w, sent) : undefined);
-      const holds = ledger(w);
-      // Left out, and counted: nobody was told, or the process or the database was gone before it could be written down.
-      if (holds > MINOR && !kept && lie !== "the truth") { const k = !told ? "no answer with the money ever came" : dead ? "the process stopped before the next statement" : "the database took no write"; unkept[k] = (unkept[k] ?? 0) + 1; continue; }
-      if (holds > MINOR) bad(`Stripe holds ${holds}`);
+      const holds = await later(w, lies, way === "Stripe's event" && (dead || String(a) === "again") ? () => event(w, sent) : undefined);
+      // Count all excess payments, including at the retry itself. They all fail 12H below.
+      if (holds > MINOR) {
+        const k = !told ? "no answer" : dead ? "process stopped" : !kept ? "write failed" : "payment was known";
+        unkept[k] = (unkept[k] ?? 0) + 1;
+      }
       const live = w.rows.filter((r) => r.status === "confirmed").length;
       if (live > 1) bad(`${live} bookings`);
       const open = w.rows.filter((r) => r.status !== "confirmed" && w.intents.some((p) => p.metadata.booking_id === r.id && p.status === "succeeded" && !w.refunds.some((x) => x.payment_intent === p.id && x.status === "succeeded")));
@@ -160,9 +164,9 @@ describe("the money has been taken: whatever fails at whatever step, for one, tw
     t.diagnostic(`${mine} cases`);
     assert.equal(failures.length, 0, `${failures.length} of ${mine}: ${failures.slice(0, 4).join(" | ")}`);
   });
-  it("says how many were run and left out", (t) => {
+  it("12H no double charge, even if the answer or the write was lost", (t) => {
     t.diagnostic(`${ran} cases. Stripe holds two payments, after it had denied the first one, in ${Object.values(unkept).reduce((x, y) => x + y, 0)}: ${JSON.stringify(unkept)}`);
-    // The process can only stop unheard in the one step between Stripe's answer and the statement that writes it down.
+    assert.equal(Object.values(unkept).reduce((x, y) => x + y, 0), 0, "FAULT 12: previous payment still held");
     assert.ok(ran > 1000);
   });
 });

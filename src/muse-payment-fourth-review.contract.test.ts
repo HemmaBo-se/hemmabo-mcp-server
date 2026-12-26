@@ -76,7 +76,7 @@ describe("S1 a payment in Stripe's list that cannot be identified", () => {
     });
   }
 
-  it("the host's other sales in the same minutes stand in nobody's way", async () => {
+  it("other sales are not mistaken for this attempt and cannot release an unknown payment", async () => {
     const w = world();
     w.net = () => { throw new Error("no connection"); };
     await again(w, ARGS);
@@ -88,8 +88,10 @@ describe("S1 a payment in Stripe's list that cannot be identified", () => {
       { ...sale, id: "pi_guest", amount: MINOR, metadata: { booking_id: OTHER, property_id: PROPERTY, agent_checkout: "muse" } },
     );
     await twoLooks(w);
-    assert.equal(w.row.refund_outcome.action, "none");
-    assert.equal((await again(w)).status, "confirmed");
+    assert.equal(w.row.refund_outcome.action, "unknown");
+    assert.equal(w.row.refund_outcome.reason, "no_payment_intent");
+    assert.equal(w.row.refund_outcome.payment_intent_id, undefined);
+    assert.equal((await again(w)).error, "earlier_payment_unsettled");
   });
 
   it("a cancelled payment that says it took money is not called uncharged", async () => {

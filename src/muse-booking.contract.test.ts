@@ -591,7 +591,12 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
   it("expired with an intent that could still charge: the intent is cancelled", async () => {
     for (const st of ["requires_action", "requires_payment_method", "requires_confirmation", "requires_capture"]) {
       const { db, ops } = hostDb({ booking: { data: { id: BOOKING } } });
-      const { fetch: f, calls } = fakeFetch((c) => ({ body: latePaid({ status: c.url.endsWith("/cancel") ? "canceled" : st, amount_received: 0, latest_charge: null }) }));
+      const canceled = latePaid({ status: "canceled", amount_received: 0, latest_charge: null });
+      const { fetch: f, calls } = fakeFetch((c) => {
+        if (c.url.includes("/v1/events?")) return { body: { data: [], has_more: false } };
+        if (c.url.includes("/v1/payment_intents?")) return { body: { data: [canceled], has_more: false } };
+        return { body: c.url.endsWith("/cancel") ? canceled : { ...canceled, status: st } };
+      });
       assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "intent_cancelled", st);
       assert.ok(calls.some((c) => c.url.endsWith(`/v1/payment_intents/${PI}/cancel`)));
       assert.equal(calls.some(isRefundPost), false);
@@ -813,7 +818,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal(w.refunds.length, 1);
   });
 
-  it("Stripe never got the request: nothing is refunded, and it is settled only after thirty minutes and two whole lists", async () => {
+  it("no response and two empty lists: no refund, no automatic release, logged for review", async () => {
     const w = world({ lose: "before" });
     await bookStay(BOOK_ARGS, w.d);
     w.row.status = "expired";
@@ -824,7 +829,9 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal((await sweepLatePayments(w.d)).left, 1);
     assert.equal(w.row.refund_outcome.settled, false, "one list without it is not proof");
     w.later(41);
-    assert.equal((await sweepLatePayments(w.d)).none, 1);
+    await sweepLatePayments(w.d);
+    assert.equal(w.row.refund_outcome.settled, false);
+    assert.equal(w.row.refund_outcome.needs_attention, true);
     assert.equal((w.row as Record<string, any>).refund_outcome.reason, "no_payment_intent");
     assert.deepEqual(w.refunds, []);
   });
@@ -882,7 +889,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal(body(await getBooking({ booking_id: ID, guest_token: "gt-1" }, w.d)).status, "pending");
   });
 
-  it("a lost answer and a 429, in either order, is unknown; two 429 is a failed payment", async () => {
+  it("lost answers and unidentified 429 responses are unknown in either order", async () => {
     const lostFirst = world({ lose: "after", tries: 1 });
     const f = lostFirst.d.fetch;
     let n = 0;
@@ -896,8 +903,8 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal(limitedFirst.intents.size, 1);
 
     const limited = world({ lose: "never", statuses: [429, 429] });
-    assert.equal(body(await bookStay(BOOK_ARGS, limited.d)).error, "payment_failed");
-    assert.equal(limited.row.status, "cancelled");
+    assert.equal(body(await bookStay(BOOK_ARGS, limited.d)).error, "payment_outcome_unknown");
+    assert.equal(limited.row.status, "pending");
     assert.equal(limited.intents.size, 0);
   });
 

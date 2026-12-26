@@ -230,6 +230,12 @@ export function world() {
     };
     if (u.pathname === "/v1/payment_intents") return paged("payment_intents", [...intents].reverse());
     if (u.pathname === "/v1/events") {
+      // Cancellation is a separate positive observation, taken from the ledger, not the GET override.
+      if (u.searchParams.get("type") === "payment_intent.canceled") {
+        return paged("events", intents.filter((p) => p.status === "canceled" && p.created * 1000 > w.clock - 30 * DAY)
+          .map((p) => ({ id: `evt_cancel_${p.id}`, object: "event", type: "payment_intent.canceled",
+            livemode: p.livemode, created: p.created, data: { object: structuredClone(p) } })));
+      }
       // Events can be listed for 30 days (docs.stripe.com/events/how-events-work).
       return paged("events", intents.filter((p) => p.paid_at !== undefined && p.paid_at > w.clock - 30 * DAY && (u.searchParams.get("type") ?? "payment_intent.succeeded") === "payment_intent.succeeded")
         .sort((a, b) => b.paid_at - a.paid_at).map((p) => ({ id: `evt_${p.id}`, object: "event", type: "payment_intent.succeeded", livemode: p.livemode, created: Math.floor(p.paid_at / 1000), data: { object: structuredClone(p) } })));
