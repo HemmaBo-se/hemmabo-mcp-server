@@ -139,7 +139,7 @@ A booking cannot be changed to other dates through the connector.
 ### Refund status
 
 For a payment that was taken without a confirmed booking, or that was refunded while the booking was confirmed.
-On a confirmed booking `refund_state` says how the refund stands at Stripe (`refunded`, `partly_refunded`,
+On a confirmed booking, and on a pending one whose payment has been refunded, `refund_state` says how the refund stands at Stripe (`refunded`, `partly_refunded`,
 `refund_pending`, `refund_requires_action` or `unknown`), `paid_in_full` is `false` when a refund is known, and
 `message` says it in words. A refund never cancels the booking by itself: the host decides.
 

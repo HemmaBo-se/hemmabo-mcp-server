@@ -99,6 +99,17 @@
    number of them, closes the payment as never made: `saveOutcome`, the only writer, stores `unknown` for a person
    instead. A payment's id counts wherever it is held, on the booking or in the record; two different ids are
    unknown. "Not on Stripe's list" is looked at once more before a new charge.
+14. A booking is confirmed only on the version of `refund_outcome` that was read before Stripe was asked for the
+   payment and its refunds. The database checks that in the statement that sets `confirmed` (`confirmPaid`,
+   `sameVersion`): the same `rev`, or no `rev`, or no record at all, as it was read. Whatever somebody else has written
+   since, a refund, a problem or a cancellation, therefore stands, and nothing is confirmed. Such a conflict is not an answer
+   about the payment: it ends nothing and pays nothing back. The booking and Stripe are read again, up to three times, and
+   decided anew; after that the next look does it. This holds for the first call, the same call again, the guest's
+   question, Stripe's event, the scheduled check and a late confirmation.
+   The first call reads the payment's refunds before it confirms, because Stripe's answer to the charge can be old.
+   A refund that succeeded, waits or needs a step, whole or in part, never confirms a booking. One that failed or was
+   canceled does not stop it: the money is the host's. Its record goes with the booking. The guest is told of a refund
+   on a booking that is still pending as Stripe shows it.
 
 ## Where a payment stands
 
@@ -109,7 +120,7 @@ says where the money is.
 |---|---|---|---|
 | no booking | empty | A signed offer | `pending` |
 | `pending` | empty | Held 15 minutes; payment under way or unknown | `confirmed`, `cancelled`, `expired` |
-| `pending` | `waiting` with `money_seen_at` | As above, and Stripe has shown money. It decides nothing but that this is not forgotten | `confirmed`, `cancelled`, `expired` |
+| `pending` | `waiting` with `money_seen_at` | As above, and Stripe has shown money. With the refunds that were seen. It decides nothing but that this is not forgotten | `confirmed`, `cancelled`, `expired` |
 | `confirmed` | `confirmed` | Paid and booked. Stripe's refunds are read at once, and again after ten minutes | the two rows below |
 | `confirmed` | `confirmed_checked` | No refund found at the last look | `confirmed_refunded`, or `cancel-booking` |
 | `confirmed` | `confirmed_refunded` | A refund was made outside this server. A person decides; read daily | `confirmed_checked` if the refund fails |
@@ -129,6 +140,7 @@ says where the money is.
 
 Impossible, and held by the database write itself:
 
+- `pending` or `expired` to `confirmed` over a record that is newer than the one the decision was made on (rule 14).
 - `cancelled` to `confirmed`. `expired` to `confirmed` with a refund asked for: that confirmation requires
   `status = expired` and the version (`rev`) that was read, before `refunding` is written.
 - Two bookings on the same nights: the lock, and `guard_paid_booking_availability` in the write.
@@ -175,7 +187,9 @@ minutes finds the same things, later.
 ## Known limits
 
 - Until the Connect endpoint exists, a refund the host makes is found by the check: within about a day, or a
-  month for a stay that ended more than 35 days ago. Stripe offers no lock across a refund and a confirmation.
+  month for a stay that ended more than 35 days ago. Stripe offers no lock across a refund and a confirmation:
+  a refund made after our last look, and written down by nobody before the booking is confirmed, is found by the look that follows
+  at once, before the receipt. The booking is then `confirmed_refunded`, and a person decides.
 - Between our look at Stripe and the node sending the receipt a refund can still be made. The node looks
   again right before it sends once `hemmabo-smart-stays` #4176 is live; a refund made after that last look,
   while the e-mail is handed over, cannot be stopped.
@@ -226,9 +240,9 @@ Simulated, one second for every five calls to Stripe, ten seconds a run, a run e
 confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
 looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
 That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds.
-The seventh, the eighth and the ninth review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
+The seventh to the tenth review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
 
-| | `d956bf0` | `f45ac1c` | After the seventh, the eighth and the ninth review |
+| | `d956bf0` | `f45ac1c` | After the seventh to the tenth review |
 |---|---|---|---|
 | Every payment asked for once | 5.0 h | 7.5 h | 7.5 h |
 | Every payment answered once by Stripe | 9.0 h | 12.7 h | 12.7 h |
@@ -243,7 +257,9 @@ is not emptied is an error in every run.
 
 Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
 `-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, and `src/muse-payment-one-gate.contract.test.ts` (rule 13:
-every combination of truth, record and two answers, 4 704 of them, counted at the simulated Stripe), on
+every combination of truth, record and two answers, 4 704 of them, counted at the simulated Stripe) and
+`src/muse-payment-versioned-confirm.contract.test.ts` (rule 14: a refund, a second look, a cancellation or taken dates
+before every statement and every call to Stripe of every way to confirm), on
 `src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
-`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the ninth review's tests
+`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the tenth review's tests
 on the versions before and after it.

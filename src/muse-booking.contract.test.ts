@@ -338,7 +338,7 @@ describe("Muse booking: payment options", () => {
 describe("Muse booking: book and pay", () => {
   it("charges the token as a direct charge on the host's account and confirms the booking", async () => {
     const { db, ops } = hostDb();
-    const { fetch: f, calls } = fakeFetch(() => ({ body: paidIntent("pi_test_1") }));
+    const { fetch: f, calls } = fakeFetch(stripeWith(paidIntent("pi_test_1")));
     const d = deps(db, f);
     const r = await bookStay(BOOK_ARGS, d);
     const b = body(r);
@@ -347,7 +347,8 @@ describe("Muse booking: book and pay", () => {
     assert.equal(b.payment.platform_fee, 0);
     assert.equal(b.seller.role, "seller_and_merchant_of_record");
 
-    assert.equal(calls.length, 1);
+    // One charge; then its refunds are read, so that one made meanwhile is seen before the booking is confirmed.
+    assert.deepEqual(calls.map((c) => [c.init?.method ?? "GET", isRefundList(c)]), [["POST", false], ["GET", true]]);
     const headers = calls[0].init?.headers as Record<string, string>;
     assert.equal(headers["Stripe-Account"], ACCOUNT);
     assert.match(headers["Idempotency-Key"], /^muse_book_muse-req-1_490000_sek_/);
