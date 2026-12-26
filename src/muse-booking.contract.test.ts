@@ -201,7 +201,7 @@ describe("Muse booking: closed in production", () => {
     for (const name of MUSE_BOOKING_TOOL_NAMES) {
       const res = (await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: BOOK_ARGS } }, CTX_MUSE)) as any;
       assert.equal(res.result.isError, true);
-      assert.equal(JSON.parse(res.result.content[0].text).error, "agent_transactions_closed");
+      assert.equal(JSON.parse(res.result.content[0].text).error, "Tool not available on this connector.");
     }
     let built = false;
     const r = await runMuseBookingTool("hemmabo_book_stay", BOOK_ARGS, () => { built = true; throw new Error("built"); });
@@ -946,10 +946,10 @@ describe("Muse booking: Meta's test account (§5.5), in its own test environment
     };
   }
 
-  it("open for Meta's review only; real bookings stay shut", () => {
-    assert.equal(MUSE_REVIEW_ENABLED, true);
-    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = true;/);
-    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), true);
+  it("the legacy reviewer and both production gates stay closed", () => {
+    assert.equal(MUSE_REVIEW_ENABLED, false);
+    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = false;/);
+    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), false);
     assert.equal(museReviewCaller(`Bearer ${KEY}`, { ...ENV, MUSE_REVIEW_SUPABASE_URL: undefined }), false);
     assert.equal(museBookingOpen(), false);
     assert.equal(AGENT_TRANSACTIONS_ENABLED, false);
@@ -1012,10 +1012,10 @@ describe("Muse booking: Meta's test account (§5.5), in its own test environment
     }
   });
 
-  it("the test account on /mcp/muse sees the booking tools; anyone else does not", async () => {
-    const list = async (museReview: boolean) => ((await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { ...CTX_MUSE, museReview })) as any)
-      .result.tools.map((t: { name: string }) => t.name) as string[];
-    assert.equal((await list(true)).includes("hemmabo_book_stay"), true);
-    assert.equal((await list(false)).includes("hemmabo_book_stay"), false);
+  it("a legacy review context cannot see booking tools", async () => {
+    const ctx = { ...CTX_MUSE, museReview: true };
+    const res = await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, ctx) as any;
+    const names = res.result.tools.map((t: { name: string }) => t.name);
+    for (const n of MUSE_BOOKING_TOOL_NAMES) assert.equal(names.includes(n), false, n);
   });
 });

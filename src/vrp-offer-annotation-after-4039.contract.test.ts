@@ -242,8 +242,9 @@ const SURFACES: McpSurface[] = ["full", "chatgpt", "muse"];
 
 describe("vrp_get_verified_stay_offer annotations after #4039", () => {
   for (const surface of SURFACES) {
-    it(`A/C/D: tools/list on ${surface} declares the offer tool not read-only, not destructive, not idempotent, open world`, async () => {
+    it(`A/C/D: tools/list on ${surface} exposes only supported offer capabilities`, async () => {
       const tool = (await listTools(surface)).find((t) => t.name === OFFER_TOOL);
+      if (surface === "muse") return assert.equal(tool, undefined);
       assert.ok(tool, `${OFFER_TOOL} must be listed on ${surface}`);
       assert.deepEqual(tool.annotations, OFFER_ANNOTATIONS);
     });
@@ -298,7 +299,12 @@ describe("vrp_get_verified_stay_offer annotations after #4039", () => {
         for (const re of stale) assert.doesNotMatch(text, re, `${where}: ${re}`);
         assert.doesNotMatch(text, overclaim, `${where}: must not promise the price is always stored`);
       }
-      const offer = (await listTools(surface)).find((t) => t.name === OFFER_TOOL)!;
+      const offer = (await listTools(surface)).find((t) => t.name === OFFER_TOOL);
+      if (surface === "muse") {
+        assert.equal(offer, undefined);
+        continue;
+      }
+      assert.ok(offer);
       assert.match(offer.description, /may store the quoted price/, `${surface}: the offer tool says the host may store the price`);
       assert.match(offer.description, /(?:does not reserve the dates|does not hold the dates)/, `${surface}: price hold is not a date hold`);
     }
@@ -308,15 +314,13 @@ describe("vrp_get_verified_stay_offer annotations after #4039", () => {
     }
   });
 
-  for (const surface of ["full", "muse"] as McpSurface[]) {
-    it(`H: on ${surface} the signed booking link comes back exactly as the node issued it`, async () => {
-      const node = mockHostNode();
-      const result = await callOffer(surface);
-      const body = result.structuredContent ?? JSON.parse(result.content[0].text);
-      assert.equal(node.offerRequests.length, 1);
-      assert.equal(body.official_offer_summary.direct_booking_url, node.issuedUrls[0]);
-    });
-  }
+  it("H: the full server preserves the signed booking link exactly", async () => {
+    const node = mockHostNode();
+    const result = await callOffer("full");
+    const body = result.structuredContent ?? JSON.parse(result.content[0].text);
+    assert.equal(node.offerRequests.length, 1);
+    assert.equal(body.official_offer_summary.direct_booking_url, node.issuedUrls[0]);
+  });
 
   it("I: price, validity and availability keep their own meaning in the offer tool's description", async () => {
     const offer = (await listTools("full")).find((t) => t.name === OFFER_TOOL)!;

@@ -16,8 +16,10 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { parseDate } from "./vrp-offer-rules.js";
 import { resolveQuote } from "./pricing.js";
 import { checkAvailability, resolveEffectiveMinNights, type BufferNights } from "./availability.js";
+import { checkMuseCalendar, MUSE_PROPERTY_FIELDS, hostDomain } from "./muse-calendar.js";
 import { DEFAULT_MIN_NIGHTS, nightsBetween, minNightsRefusalReason } from "./availability-core.js";
 import {
   checkIcalImportFreshness,
@@ -66,6 +68,8 @@ export interface ToolClients {
   supabase: SupabaseClient;
   /** Anon client — subject to RLS. Used for published property/snapshot reads. */
   reader: SupabaseClient;
+  /** Set by the Muse transport only. Never read from tool arguments. */
+  discoveryOnly?: boolean;
 }
 
 // ── Discovery signals: canonical, language-independent amenity / policy / suitability /
@@ -714,10 +718,13 @@ type SearchPropertyRow = {
   latitude: number | null;
   longitude: number | null;
   max_guests: number | null;
-  currency: string | null;
+  currency?: string | null;
   property_type: string | null;
-  direct_booking_discount: number | null;
+  direct_booking_discount?: number | null;
   min_nights: number | null;
+  max_nights?: number | null;
+  booking_window_months?: number | null;
+  timezone?: string | null;
   buffer_nights_before: number | null;
   buffer_nights_after: number | null;
 };
@@ -1032,8 +1039,17 @@ export async function executeTool(
   args: Record<string, unknown>,
   clients: ToolClients
 ): Promise<ToolResult> {
-  const { supabase, reader } = clients;
+  const { supabase, reader, discoveryOnly } = clients;
   const canonicalName = normalizeToolName(name);
+  if (discoveryOnly) {
+    // Use the same UTC day as minimum-stay calculations. parseDate is a pure calendar check.
+    if (!Number.isFinite(parseDate(args.checkIn)) || !Number.isFinite(parseDate(args.checkOut))) {
+      return toolError("Expected real calendar dates in YYYY-MM-DD format.");
+    }
+    if (String(args.checkIn) < new Date().toISOString().slice(0, 10)) {
+      return toolError("Arrival date is in the past (UTC).");
+    }
+  }
 
   switch (canonicalName) {
     case "hemmabo_search_properties": {
@@ -1061,23 +1077,27 @@ export async function executeTool(
       // Every published node that fits the party, read to its end in one
       // fixed order. One unpaged query is cut by the server's row cap, and
       // the nodes outside it would never be considered.
-      const propertiesRead = await readAllInOrder<SearchPropertyRow>((from, to) =>
-        reader
-          .from("properties")
-          .select("id, name, domain, region, city, country, latitude, longitude, max_guests, currency, property_type, direct_booking_discount, min_nights, buffer_nights_before, buffer_nights_after")
+      const propertiesRead = await readAllInOrder<SearchPropertyRow>((from, to) => {
+        const table = reader.from("properties");
+        const query = discoveryOnly
+          ? table.select(MUSE_PROPERTY_FIELDS)
+          : table.select("id, name, domain, region, city, country, latitude, longitude, max_guests, currency, property_type, direct_booking_discount, min_nights, buffer_nights_before, buffer_nights_after");
+        return query
           .eq("published", true)
           .gte("max_guests", guests)
           .order("name", { ascending: true })
           .order("id", { ascending: true })
-          .range(from, to),
-      );
+          .range(from, to);
+      });
       if (propertiesRead.failed) {
         // The database's own error text stays in the log; the caller gets a
         // plain sentence (the message named table and column internals).
         console.error("[search] properties query error:", propertiesRead.message);
         return toolError("Property search is temporarily unavailable. Try again shortly.");
       }
-      const properties = propertiesRead.rows;
+      const properties = discoveryOnly
+        ? propertiesRead.rows.filter((p) => hostDomain(p.domain) !== null)
+        : propertiesRead.rows;
 
       // An explicit proximity request always checks coordinates. For a bare
       // place, preserve existing matches. Never widen because of failed
@@ -1152,12 +1172,25 @@ export async function executeTool(
       const noHostSourceTerms = conditionKeys.filter((t) => resolveTerm(t).basis === "no_host_source");
       // Discovery signals: one prefetch for all matched properties (service-role — the flags
       // are public, shown on the property page, so they must reach anonymous agent calls too).
-      const signalsById = await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById, policyById);
+      const signalsById = discoveryOnly ? undefined : await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById, policyById);
       const results = [];
       const unavailableMatches = [];
       let anyMinNightsViolation = false;
       const requestedNights = nightsBetween(checkIn, checkOut);
       for (const prop of matchedProperties) {
+        if (discoveryOnly) {
+          const calendar = await checkMuseCalendar(supabase, prop, checkIn, checkOut, guests);
+          const hit = {
+            propertyId: prop.id, name: prop.name, domain: prop.domain,
+            region: prop.region, city: prop.city, country: prop.country,
+            propertyType: prop.property_type, maxGuests: prop.max_guests,
+            ...distanceOf(prop.id), ...calendar,
+          };
+          if (calendar.available) results.push(hit);
+          else unavailableMatches.push({ ...hit, alternativeDates: [] });
+          // No rate calculation, host request or alternative-date lookup in Muse.
+          continue;
+        }
         // The property row is already in hand — pass its turnaround buffer and
         // min-nights through instead of one extra properties read per property.
         const propBuffers: BufferNights = {
@@ -1254,7 +1287,7 @@ export async function executeTool(
           nights: quote.nights, available: true,
           ...distanceOf(prop.id),
           ...amenityFactsOf(prop.id),
-          ...(signalsById.get(prop.id) ? { signals: signalsById.get(prop.id) } : {}),
+          ...(signalsById?.get(prop.id) ? { signals: signalsById.get(prop.id) } : {}),
         });
       }
 
@@ -1276,6 +1309,11 @@ export async function executeTool(
       };
       results.sort(alphabetical);
       unavailableMatches.sort(alphabetical);
+
+      if (discoveryOnly) {
+        const body = { checkIn, checkOut, guests, properties: results, unavailableMatches };
+        return { content: [{ type: "text", text: JSON.stringify(body) }] };
+      }
 
       return {
         content: [{
@@ -1338,6 +1376,17 @@ export async function executeTool(
       if (dateErr) return { content: [{ type: "text", text: JSON.stringify({ error: dateErr }) }], isError: true };
       const orderErr = validateDateOrder(checkIn, checkOut);
       if (orderErr) return { content: [{ type: "text", text: JSON.stringify({ error: orderErr }) }], isError: true };
+
+      if (discoveryOnly) {
+        const { data: property, error } = await reader.from("properties")
+          .select(MUSE_PROPERTY_FIELDS).eq("id", propertyId).eq("published", true).single();
+        if (error || !property || !hostDomain(property.domain)) return toolError("Property not found");
+        const calendar = await checkMuseCalendar(supabase, property, checkIn, checkOut, guests);
+        return {
+          content: [{ type: "text", text: JSON.stringify({ propertyId, checkIn, checkOut, ...calendar }) }],
+          ...("unverified" in calendar ? { isError: true } : {}),
+        };
+      }
 
       // Node parity (CEO order 2026-08-19): search enforces the same per-node
       // rules as the node's /api/availability — capacity first, then
