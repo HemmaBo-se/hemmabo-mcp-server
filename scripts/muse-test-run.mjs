@@ -10,7 +10,7 @@
 // Env: STRIPE_TEST_SECRET_KEY (required), MUSE_TEST_PROFILE (the host's Stripe profile id, if any).
 // Prints one JSON report built only from Stripe's and the booking code's answers; nothing read from
 // the environment is printed.
-import { bookStay, getPaymentOptions, refundUnconfirmedPayment, settleLatePayment, MUSE_BOOKING_SOURCE } from "../dist/lib/muse-booking.js";
+import { bookStay, getPaymentOptions, settleLatePayment, MUSE_BOOKING_SOURCE } from "../dist/lib/muse-booking.js";
 import { sptApiVersion } from "../dist/src/stripe.js";
 
 const KEY = process.env.STRIPE_TEST_SECRET_KEY ?? "";
@@ -63,12 +63,12 @@ function db() {
       update(p) { op.kind = "update"; op.payload = p; return q; },
       eq(k, v) { op.filters.push(["eq", k, v]); return q; },
       is(k, v) { op.filters.push(["is", k, v]); return q; },
-      in() { return q; }, not() { return q; }, gte() { return q; }, order() { return q; }, limit() { return q; },
+      in() { return q; }, neq() { return q; }, lt() { return q; }, gt() { return q; }, lte(k, v) { op.filters.push(["lte", k, v]); return q; }, or() { return q; }, order() { return q; }, limit() { return q; },
       maybeSingle() { return run(); }, single() { return run(); },
-      then(a, b) { return run().then(a, b); },
+      then(a, b) { return run(true).then(a, b); },
     };
-    const match = (row) => op.filters.every(([k, key, v]) => k === "eq" ? row[key] === v : (row[key] ?? null) === v);
-    async function run() {
+    const match = (row) => op.filters.every(([k, key, v]) => k === "eq" ? row[key] === v : k === "lte" ? Date.parse(row[key]) <= (v === "now" ? Date.now() : Date.parse(v)) : (row[key] ?? null) === v);
+    async function run(list = false) {
       if (table === "host_direct_charge_accounts") return { data: { stripe_account_id: ACCOUNT, livemode: false, charges_ready_at: "2026-12-06T19:50:27Z" }, error: null };
       if (table === "properties") return { data: { id: propertyId, name: "Villa Åkerlyckan", domain: DOMAIN, host_id: "test-host" }, error: null };
       if (table === "bookings" && op.kind === "insert") {
@@ -83,7 +83,7 @@ function db() {
         Object.assign(hit, op.payload);
         return { data: { id: hit.id }, error: null };
       }
-      return { data: null, error: null };
+      return { data: list ? [] : null, error: null };
     }
     return q;
   };
@@ -142,9 +142,9 @@ step("payment on the host's own account", pi.status === 200 && pi.body?.status =
 });
 
 // 5. Cancel and refund on the host's account (the same Stripe call cancel-booking makes for a direct charge).
-const refund = await refundUnconfirmedPayment(deps, ACCOUNT, piId);
+const refund = await stripe("POST", "/v1/refunds", { payment_intent: piId });
 const charge = await stripe("GET", `/v1/payment_intents/${piId}?expand[]=latest_charge`);
-step("refunded in full on the host's account", refund.refunded && charge.body?.latest_charge?.amount_refunded === pi.body?.amount, { refund_id: refund.refundId ?? null, amount_refunded: charge.body?.latest_charge?.amount_refunded ?? null });
+step("refunded in full on the host's account", refund.body?.status === "succeeded" && charge.body?.latest_charge?.amount_refunded === pi.body?.amount, { refund_id: refund.body?.id ?? null, refund_status: refund.body?.status ?? null, amount_refunded: charge.body?.latest_charge?.amount_refunded ?? null });
 
 // 6. Late payment: a card that needs authentication leaves the booking pending; after the hold it is
 //    expired and the late-payment guard cancels the intent so it can never charge.

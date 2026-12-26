@@ -113,7 +113,8 @@ export function museReviewDeps(
     supabaseUrl: cfg.url,
     supabaseAnonKey: cfg.anonKey,
     // The test environment's own notifications; no channel manager.
-    afterConfirmed: async (_propertyId, bookingId) => {
+    afterConfirmed: async (_propertyId, bookingId, tell) => {
+      if (tell?.receipt === false) return;
       const result = await requestConfirmationEmail(
         (input, init) => parts.fetch(input, init),
         `${cfg.url}/functions/v1/send-agent-booking-confirmation`,

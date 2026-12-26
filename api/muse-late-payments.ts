@@ -1,14 +1,17 @@
 /**
  * Muse late payments — the floor that pays back a payment without a confirmed booking.
  *
- * Vercel Cron calls it every 10 minutes (vercel.json). While Muse's own lock and the test account's
- * lock are both closed (MUSE_BOOKING_ENABLED, MUSE_REVIEW_ENABLED) it answers before auth, a database
- * client or Stripe: nothing runs. The test environment is swept with its own database only. Open, only Vercel Cron (Authorization: Bearer CRON_SECRET) runs
- * sweepLatePayments; without CRON_SECRET every call is refused.
+ * Vercel Cron calls it every 10 minutes (vercel.json), and only Vercel Cron: without
+ * Authorization: Bearer CRON_SECRET every call is refused before a database client or Stripe.
+ * It runs whatever Muse's booking locks say (docs/adr/0023-muse-payment-lifecycle.md): a closed lock
+ * stops new bookings, and a payment that has already started is still confirmed or paid back. With no
+ * Muse booking to settle, it reads the database and never calls Stripe. The test environment is swept
+ * with its own database and test key only. A sweep that could not run, could not store a result, or
+ * did not reach every payment that was due, answers 500, so it shows as a failed cron run.
  */
 import { timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "./_types.js";
-import { museBookingOpen, sweepLatePayments } from "../lib/muse-booking.js";
+import { sweepLatePayments, type SweepCounts } from "../lib/muse-booking.js";
 import { MUSE_REVIEW_ENABLED, reviewEnvironment } from "../lib/muse-review.js";
 import { museBookingDeps, museReviewBookingDeps } from "./mcp.js";
 
@@ -21,29 +24,35 @@ function authorized(req: VercelRequest): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+/** Not a quiet run: a result was not stored, or a payment that was due was not looked at. */
+export const sweepFailed = (counts: SweepCounts): boolean => counts.failed > 0 || counts.unfinished > 0;
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader("Cache-Control", "no-store");
-  const production = museBookingOpen();
-  const review = MUSE_REVIEW_ENABLED && reviewEnvironment(process.env).ok;
-  if (!production && !review) {
-    res.status(200).json({ ran: false, reason: "muse_booking_closed" });
-    return;
-  }
   if (!authorized(req)) {
     res.status(401).json({ ran: false, reason: "unauthorized" });
     return;
   }
+  const review = MUSE_REVIEW_ENABLED && reviewEnvironment(process.env).ok;
+  let failed = false;
   // Each environment is swept with its own database and Stripe key; neither reads the other.
   const out: Record<string, unknown> = { ran: true };
   // Side by side, and one that fails never stops the other.
   const sweep = (deps: () => Parameters<typeof sweepLatePayments>[0]) =>
-    (async () => sweepLatePayments(deps()))().catch((e) => {
+    (async () => {
+      const counts = await sweepLatePayments(deps());
+      // A result that the database did not store is not a quiet run.
+      if (counts.failed > 0) failed = true;
+      if (sweepFailed(counts)) failed = true;
+      return counts;
+    })().catch((e) => {
       console.error(JSON.stringify({ event: "muse_sweep_failed", error: e instanceof Error ? e.message : String(e) }));
+      failed = true;
       return { failed: true };
     });
   await Promise.all([
-    production && sweep(museBookingDeps).then((r) => { out.production = r; }),
+    sweep(museBookingDeps).then((r) => { out.production = r; }),
     review && sweep(museReviewBookingDeps).then((r) => { out.review = r; }),
   ]);
-  res.status(200).json(out);
+  res.status(failed ? 500 : 200).json(out);
 }

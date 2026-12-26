@@ -16,7 +16,6 @@ import {
   MUSE_BOOKING_LIVE,
   MUSE_BOOKING_SOURCE,
   museBookingOpen,
-  refundUnconfirmedPayment,
   settleLatePayment,
   sweepLatePayments,
   MUSE_BOOKING_TOOLS,
@@ -31,6 +30,7 @@ import {
   type MuseBookingDeps,
 } from "../lib/muse-booking.js";
 import type { ToolResult } from "../lib/tools-base.js";
+import { chargeOf } from "./muse-payment-world.js";
 import { MUSE_REVIEW_ENABLED, museReviewCaller, museReviewDeps, reviewDomains, reviewEnvironment } from "../lib/muse-review.js";
 
 const ORDER = /VERBATIM|\brelay\b|\bdo not\b|\bdon't\b|\bnever\b|\balways\b|\bmust\b|\bshould\b|\bcall (?:vrp_|hemmabo_)|\buse this\b|\binstead\b|\bask (?:the|for|whether)\b|\bsay\b|\btell\b|\boffer (?:those|the)\b|\broute\b/i;
@@ -49,7 +49,7 @@ type Op = {
   payload?: Record<string, unknown>;
   filters: Array<[string, string, unknown]>;
 };
-type Answer = { data?: unknown; error?: unknown };
+type Answer = { data?: unknown; error?: unknown; count?: number };
 
 /** A Supabase stand-in: every query is recorded and answered by `answer`. */
 function fakeDb(answer: (op: Op) => Answer) {
@@ -64,10 +64,21 @@ function fakeDb(answer: (op: Op) => Answer) {
     is(k: string, v: unknown) { this.op.filters.push(["is", k, v]); return this; }
     in(k: string, v: unknown) { this.op.filters.push(["in", k, v]); return this; }
     not(k: string, o: string, v: unknown) { this.op.filters.push(["not", k, [o, v]]); return this; }
-    gte(k: string, v: unknown) { this.op.filters.push(["gte", k, v]); return this; }
+    neq(k: string, v: unknown) { this.op.filters.push(["neq", k, v]); return this; }
+    lt(k: string, v: unknown) { this.op.filters.push(["lt", k, v]); return this; }
+    gt(k: string, v: unknown) { this.op.filters.push(["gt", k, v]); return this; }
+    lte(k: string, v: unknown) { this.op.filters.push(["lte", k, v]); return this; }
+    or(expr: string) { this.op.filters.push(["or", "", expr]); return this; }
+    range(from: number, to: number) { this.op.filters.push(["range", "", [from, to]]); return this; }
     order() { return this; }
     limit(n: number) { this.op.filters.push(["limit", "", n]); return this; }
-    private run() { ops.push(this.op); return Promise.resolve({ data: null, error: null, ...answer(this.op) }); }
+    private run() {
+      ops.push(this.op);
+      const a = { data: null, error: null, ...answer(this.op) } as Answer;
+      // A query for a page answers a list, an empty one too.
+      if (!a.error && !Array.isArray(a.data) && this.op.filters.some(([k]) => k === "limit" || k === "range")) a.data = a.data ? [a.data] : [];
+      return Promise.resolve(a);
+    }
     maybeSingle() { return this.run(); }
     single() { return this.run(); }
     then<T>(res: (v: Answer) => T, rej?: (e: unknown) => T) { return this.run().then(res, rej); }
@@ -105,12 +116,16 @@ const ACCOUNT_ROW = { stripe_account_id: ACCOUNT, livemode: false, charges_ready
 
 /** Database answers for a ready host and a free calendar. */
 function hostDb(over: Partial<Record<string, Answer>> = {}) {
+  let confirmed = false;
   return fakeDb((op) => {
     if (op.table === "host_direct_charge_accounts") return over.account ?? { data: ACCOUNT_ROW };
     if (op.table === "properties") return over.property ?? { data: { id: PROPERTY, name: "Test Stay", domain: DOMAIN, host_id: "host-1" } };
-    if (op.table === "bookings" && op.kind === "insert") return over.insert ?? { data: { id: BOOKING, guest_token: "gt-1" } };
-    if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "confirmed") return over.confirm ?? { data: { id: BOOKING } };
+    if (op.table === "bookings" && op.kind === "insert") return over.insert ?? { data: { id: op.payload!.id, guest_token: "gt-1" } };
+    if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "confirmed") { confirmed = !over.confirm; return over.confirm ?? { data: { id: BOOKING } }; }
+    // Read again before the guest is answered. (This stand-in keeps no rows; muse-payment-world.ts does.)
+    if (op.table === "bookings" && op.kind === "select" && confirmed && !over.booking) return { data: { id: BOOKING, status: "confirmed", refund_outcome: { action: "not_kept_here" } } };
     if (op.table === "bookings" && op.kind === "update" && op.payload?.status === "cancelled") return { data: { id: BOOKING } };
+    if (op.table === "bookings" && op.kind === "update" && op.payload?.refund_outcome) return over.outcome ?? { data: { id: BOOKING } };
     if (op.table === "bookings" && op.kind === "select") return over.booking ?? { data: null };
     return {};
   });
@@ -150,6 +165,20 @@ function deps(db: MuseBookingDeps["db"], f: typeof fetch, extra: Partial<MuseBoo
   };
 }
 
+/** A PaymentIntent on the host's account that pays the whole stay, as Stripe describes it. */
+function paidIntent(id: string, over: Record<string, unknown> = {}, bookingId = attemptBookingId("muse-req-1", SPT)): Record<string, any> {
+  const pi: Record<string, any> = {
+    id, status: "succeeded", livemode: false, amount: 490000, amount_received: 490000, currency: "sek", application_fee_amount: null, transfer_data: null,
+    metadata: { booking_id: bookingId, property_id: PROPERTY, agent_checkout: "muse" },
+  };
+  return { ...pi, latest_charge: chargeOf(pi), ...over };
+}
+const isRefundPost = (c: Call) => c.url.endsWith("/v1/refunds") && c.init?.method === "POST";
+const isRefundList = (c: Call) => c.url.includes("/v1/refunds?");
+/** Stripe with one intent, no refund yet, and refunds that get this answer. */
+const stripeWith = (pi: Record<string, any>, refund: { status?: number; body: unknown } = { body: { id: "re_1", amount: 490000, currency: "sek", status: "succeeded" } }) => (c: Call) =>
+  isRefundPost(c) ? { ...refund, body: { payment_intent: new URLSearchParams(String(c.init?.body)).get("payment_intent"), ...(refund.body as object) } } : isRefundList(c) ? { body: { data: [], has_more: false } } : { body: pi };
+
 const BOOK_ARGS = {
   domain: DOMAIN, checkIn: "2027-01-15", checkOut: "2027-01-17", guests: 2,
   quoted_total: 4900, currency: "SEK", guest_name: "Test Guest", guest_email: "guest@example.test",
@@ -182,13 +211,25 @@ describe("Muse booking: closed in production", () => {
     assert.doesNotMatch(acp, /muse-booking|MUSE_BOOKING/);
   });
 
-  it("the late-payment cron does nothing while Muse's lock is shut", async () => {
+  it("the late-payment cron runs for Vercel Cron only, before any database or Stripe, whatever the locks say", async () => {
     const { default: handler } = await import("../api/muse-late-payments.js");
-    let status = 0; let sent: any = null;
-    const res = { setHeader() {}, status(n: number) { status = n; return this; }, json(b: unknown) { sent = b; } } as any;
-    await handler({ headers: {} } as any, res);
-    assert.equal(status, 200);
-    assert.deepEqual(sent, { ran: false, reason: "muse_booking_closed" });
+    const secret = process.env.CRON_SECRET;
+    const ask = async (authorization?: string) => {
+      const got = { status: 0, sent: null as any };
+      const res = { setHeader() {}, status(n: number) { got.status = n; return this; }, json(b: unknown) { got.sent = b; } } as any;
+      await handler({ headers: { authorization } } as any, res);
+      return got;
+    };
+    try {
+      delete process.env.CRON_SECRET;
+      assert.deepEqual(await ask("Bearer undefined"), { status: 401, sent: { ran: false, reason: "unauthorized" } });
+      process.env.CRON_SECRET = "cron-secret-for-this-test";
+      assert.equal((await ask()).status, 401);
+      assert.equal((await ask("Bearer wrong")).status, 401);
+    } finally {
+      if (secret === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = secret;
+    }
+    assert.doesNotMatch(readFileSync(join(process.cwd(), "api", "muse-late-payments.ts"), "utf8"), /museBookingOpen|MUSE_BOOKING_ENABLED/);
   });
 
   it("/mcp/muse lists no booking tool while the gate is shut", async () => {
@@ -297,7 +338,7 @@ describe("Muse booking: payment options", () => {
 describe("Muse booking: book and pay", () => {
   it("charges the token as a direct charge on the host's account and confirms the booking", async () => {
     const { db, ops } = hostDb();
-    const { fetch: f, calls } = fakeFetch(() => ({ body: { id: "pi_test_1", status: "succeeded" } }));
+    const { fetch: f, calls } = fakeFetch(() => ({ body: paidIntent("pi_test_1") }));
     const d = deps(db, f);
     const r = await bookStay(BOOK_ARGS, d);
     const b = body(r);
@@ -324,10 +365,14 @@ describe("Muse booking: book and pay", () => {
 
     const origin = ops.find((o) => o.kind === "update" && o.payload?.payment_route)!;
     assert.deepEqual(
-      { ...origin.payload, payment_origin_recorded_at: undefined },
+      { ...origin.payload, payment_origin_recorded_at: undefined, refund_outcome: undefined },
       { status: "confirmed", stripe_payment_intent_id: "pi_test_1", expires_at: null, payment_route: "direct_charge", payment_account_id: ACCOUNT, payment_origin_intent_id: "pi_test_1",
-        payment_origin_source: "agent_checkout", payment_origin_recorded_at: undefined },
+        payment_origin_source: "agent_checkout", payment_origin_recorded_at: undefined, refund_outcome: undefined },
     );
+    // Only while the hold lasts, on the database's clock; and the payment is read again after it.
+    assert.ok(origin.filters.some(([k, f2, v]) => k === "gt" && f2 === "expires_at" && v === "now"));
+    const check = origin.payload?.refund_outcome as any;
+    assert.deepEqual([check.action, check.settled, check.next_check_at], ["confirmed", false, "2026-12-07T10:10:00.000Z"]);
     assert.deepEqual(d.released, [LOCK]);
     assert.deepEqual(d.pinged, [PROPERTY]);
   });
@@ -335,7 +380,7 @@ describe("Muse booking: book and pay", () => {
   it("stores the guest's language for the confirmation e-mail: one of the twelve, else English", async () => {
     for (const [given, stored] of [["de", "de"], ["xx", "en"], [undefined, "en"]] as const) {
       const { db, ops } = hostDb();
-      const { fetch: f } = fakeFetch(() => ({ body: { id: "pi_test_1", status: "succeeded" } }));
+      const { fetch: f } = fakeFetch(() => ({ body: paidIntent("pi_test_1") }));
       await bookStay({ ...BOOK_ARGS, ...(given ? { guest_language: given } : {}) }, deps(db, f));
       assert.equal(ops.find((o) => o.kind === "insert")?.payload?.guest_language, stored);
     }
@@ -444,7 +489,7 @@ describe("Muse booking: status and cancellation", () => {
 
   it("a pending booking whose payment has since succeeded on the host's account is confirmed on read", async () => {
     const { db, ops } = hostDb({ booking: { data: PENDING } });
-    const { fetch: f, calls } = fakeFetch(() => ({ body: { id: "pi_test_2", status: "succeeded" } }));
+    const { fetch: f, calls } = fakeFetch(stripeWith(paidIntent("pi_test_2", {}, BOOKING)));
     const r = await getBooking({ booking_id: BOOKING, guest_token: "gt-1" }, deps(db, f));
     assert.equal(body(r).status, "confirmed");
     assert.equal((calls[0].init?.headers as Record<string, string>)["Stripe-Account"], ACCOUNT);
@@ -471,56 +516,66 @@ describe("Muse booking: status and cancellation", () => {
   });
 });
 
+/** The sweep's queue of ended bookings without a record. */
+const neverLookedAt = (op: Op) => op.kind === "select" && op.filters.some((x) => x[0] === "or" && String(x[2]).includes("rev.is.null"));
+
+/** The database refuses the confirmation; every other write goes through. */
+const refusedDb = () => hostDb({ confirm: { data: null }, outcome: { data: { id: BOOKING } } });
+
 describe("Muse booking: a payment without a confirmed booking is paid back", () => {
   const PI = "pi_test_late";
-  const LATE_ROW = { id: BOOKING, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: PI };
+  const LATE_ROW = { id: BOOKING, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, created_at: "2026-12-07T09:00:00Z", total_price: 4900, currency: "SEK", payment_route: null, refund_outcome: null, stripe_payment_intent_id: PI };
+  const latePaid = (over: Record<string, unknown> = {}) => paidIntent(PI, over, BOOKING);
 
   it("a Muse booking is written with source muse", async () => {
     const { db, ops } = hostDb();
-    const { fetch: f } = fakeFetch(() => ({ body: { id: PI, status: "succeeded" } }));
+    const { fetch: f } = fakeFetch(() => ({ body: paidIntent(PI) }));
     await bookStay(BOOK_ARGS, deps(db, f));
     const ins = ops.find((o) => o.table === "bookings" && o.kind === "insert");
     assert.equal(ins?.payload?.source, "muse");
   });
 
   it("paid but not confirmed: refunded at once, in full, on the host's account, once per intent", async () => {
-    const { db, ops } = hostDb({ confirm: { data: null } });
-    const { fetch: f, calls } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_1" } } : { body: { id: PI, status: "succeeded" } });
+    const { db, ops } = refusedDb();
+    const { fetch: f, calls } = fakeFetch(stripeWith(paidIntent(PI)));
     const r = await bookStay(BOOK_ARGS, deps(db, f));
     const b = body(r);
     assert.equal(b.error, "paid_not_confirmed");
     assert.equal(b.refund_status, "refunded");
-    const refund = calls.find((c) => c.url.endsWith("/v1/refunds"));
-    assert.ok(refund);
+    assert.equal(calls.filter(isRefundPost).length, 1);
+    const refund = calls.find(isRefundPost);
     const h = refund!.init!.headers as Record<string, string>;
     assert.equal(h["Stripe-Account"], ACCOUNT);
     assert.equal(h["Idempotency-Key"], `muse_unconfirmed_refund_${PI}`);
     const sent = new URLSearchParams(String(refund!.init!.body));
     assert.equal(sent.get("payment_intent"), PI);
     assert.equal(sent.get("amount"), null, "full refund: no amount");
-    const rec = ops.find((o) => o.kind === "update" && o.payload?.refund_outcome);
-    assert.equal((rec?.payload?.refund_outcome as any).action, "refunded");
-    assert.ok(rec?.filters.some(([k, f2, v]) => k === "is" && f2 === "refund_outcome" && v === null));
+    // Written before Stripe is asked, then with Stripe's answer; each names the version it replaces.
+    const recs = ops.filter((o) => o.kind === "update" && o.payload?.refund_outcome && o.payload.status !== "confirmed");
+    assert.deepEqual(recs.map((o) => (o.payload?.refund_outcome as any).action), ["refunding", "refunded"]);
+    assert.ok(recs[0].filters.some(([k, f2, v]) => k === "is" && f2 === "refund_outcome->>rev" && v === null));
+    assert.ok(recs[1].filters.some(([k, f2, v]) => k === "eq" && f2 === "refund_outcome->>rev" && v === (recs[0].payload?.refund_outcome as any).rev));
+    for (const o of recs) assert.ok(o.filters.some(([k, f2, v]) => k === "in" && f2 === "status" && JSON.stringify(v) === '["expired","cancelled"]'));
   });
 
-  it("paid but not confirmed, Stripe silent: the answer says the refund is pending and nothing is recorded", async () => {
-    const { db, ops } = hostDb({ confirm: { data: null } });
-    const { fetch: f } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { status: 500, body: {} } : { body: { id: PI, status: "succeeded" } });
+  it("paid but not confirmed, Stripe silent: the answer says the refund is pending, and that is what is recorded", async () => {
+    const { db, ops } = refusedDb();
+    const { fetch: f } = fakeFetch(stripeWith(paidIntent(PI), { status: 500, body: {} }));
     const b = body(await bookStay(BOOK_ARGS, deps(db, f)));
     assert.equal(b.refund_status, "refund_pending");
-    assert.equal(ops.some((o) => o.payload?.refund_outcome), false);
+    assert.deepEqual(ops.filter((o) => o.payload?.refund_outcome && o.payload.status !== "confirmed").map((o) => (o.payload?.refund_outcome as any).action), ["refunding"]);
   });
 
   it("an intent already refunded in full counts as paid back", async () => {
-    const { db } = hostDb();
-    const { fetch: f } = fakeFetch(() => ({ status: 400, body: { error: { code: "charge_already_refunded" } } }));
-    const r = await refundUnconfirmedPayment(deps(db, f), ACCOUNT, PI);
-    assert.equal(r.refunded, true);
+    const { db } = hostDb({ booking: { data: { id: BOOKING } } });
+    const { fetch: f, calls } = fakeFetch((c) => isRefundList(c) ? { body: { data: [{ id: "re_host", payment_intent: PI, amount: 490000, currency: "sek", status: "succeeded" }], has_more: false } } : { body: latePaid({ latest_charge: { ...chargeOf(latePaid()), amount_refunded: 490000, refunded: true } }) });
+    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "refunded");
+    assert.equal(calls.some(isRefundPost), false);
   });
 
   it("expired after the hold, then paid: refunded and recorded", async () => {
     const { db, ops } = hostDb({ booking: { data: { id: BOOKING } } });
-    const { fetch: f, calls } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_2" } } : { body: { id: PI, status: "succeeded", latest_charge: { amount_refunded: 0 } } });
+    const { fetch: f, calls } = fakeFetch(stripeWith(latePaid()));
     const out = await settleLatePayment({ ...LATE_ROW }, deps(db, f));
     assert.equal(out, "refunded");
     assert.ok(calls[0].url.includes(`/v1/payment_intents/${PI}`));
@@ -531,23 +586,23 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
   it("expired with an intent that could still charge: the intent is cancelled", async () => {
     for (const st of ["requires_action", "requires_payment_method", "requires_confirmation", "requires_capture"]) {
       const { db, ops } = hostDb({ booking: { data: { id: BOOKING } } });
-      const { fetch: f, calls } = fakeFetch(() => ({ body: { id: PI, status: st } }));
+      const { fetch: f, calls } = fakeFetch((c) => ({ body: latePaid({ status: c.url.endsWith("/cancel") ? "canceled" : st, amount_received: 0, latest_charge: null }) }));
       assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "intent_cancelled", st);
       assert.ok(calls.some((c) => c.url.endsWith(`/v1/payment_intents/${PI}/cancel`)));
-      assert.equal(calls.some((c) => c.url.endsWith("/v1/refunds")), false);
+      assert.equal(calls.some(isRefundPost), false);
       assert.ok(ops.some((o) => (o.payload?.refund_outcome as any)?.action === "intent_cancelled"));
     }
   });
 
-  it("a charge someone already refunded in part is never touched", async () => {
+  it("a charge someone already refunded in part is never touched, and is marked for a person", async () => {
     const { db } = hostDb({ booking: { data: { id: BOOKING } } });
-    const { fetch: f, calls } = fakeFetch(() => ({ body: { id: PI, status: "succeeded", latest_charge: { amount_refunded: 100 } } }));
-    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "none");
-    assert.equal(calls.some((c) => c.url.endsWith("/v1/refunds")), false);
+    const { fetch: f, calls } = fakeFetch((c) => isRefundList(c) ? { body: { data: [{ id: "re_host", payment_intent: PI, amount: 100, currency: "sek", status: "succeeded" }], has_more: false } } : { body: latePaid({ latest_charge: { ...chargeOf(latePaid()), amount_refunded: 100 } }) });
+    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "needs_attention");
+    assert.equal(calls.some(isRefundPost), false);
   });
 
   it("processing or an unanswered Stripe is left for the next run, unrecorded", async () => {
-    for (const respond of [() => ({ body: { id: PI, status: "processing" } }), () => ({ status: 500, body: {} })]) {
+    for (const respond of [() => ({ body: latePaid({ status: "processing" }) }), () => ({ status: 500, body: {} })]) {
       const { db, ops } = hostDb();
       const { fetch: f } = fakeFetch(respond);
       assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "left");
@@ -555,15 +610,16 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
     }
   });
 
-  it("leaves confirmed, other-source, recorded, live-key and pending bookings alone, without Stripe", async () => {
+  it("leaves confirmed, other-source, settled, not yet due and pending bookings alone, without Stripe", async () => {
     const rows = [
       { ...LATE_ROW, status: "confirmed" },
       { ...LATE_ROW, status: "pending" },
       { ...LATE_ROW, source: "ai-agent" },
       { ...LATE_ROW, source: null },
       { ...LATE_ROW, payment_route: "direct_charge" },
-      { ...LATE_ROW, refund_outcome: { action: "refunded" } },
-      { ...LATE_ROW, stripe_payment_intent_id: null },
+      { ...LATE_ROW, refund_outcome: { action: "intent_cancelled", settled: true } },
+      { ...LATE_ROW, refund_outcome: { action: "refund_pending", settled: false, next_check_at: "2026-12-07T10:30:00Z" } },
+      { ...LATE_ROW, created_at: undefined, stripe_payment_intent_id: null },
     ];
     for (const row of rows) {
       const { db } = hostDb();
@@ -573,22 +629,33 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
     }
     const { db } = hostDb();
     const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
-    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f, { stripeKey: "sk_live_1" })), "left");
+    assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f, { stripeKey: "sk_live_1" })), "left", "a live key never settles on a test account");
     assert.equal(calls.length, 0);
   });
 
-  it("the sweep asks only for unsettled Muse bookings of the last seven days", async () => {
-    const { db, ops } = hostDb({ booking: { data: [{ ...LATE_ROW }] } });
-    const { fetch: f } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_3" } } : { body: { id: PI, status: "succeeded", latest_charge: { amount_refunded: 0 } } });
+  it("the sweep asks for every Muse booking whose payment is not settled, however old", async () => {
+    const { db, ops } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW }
+      : op.kind !== "select" ? { data: { id: BOOKING } }
+      : neverLookedAt(op) ? { data: [{ ...LATE_ROW }], count: 1 } : { data: [], count: 0 });
+    const { fetch: f } = fakeFetch(stripeWith(latePaid()));
     const counts = await sweepLatePayments(deps(db, f));
     assert.equal(counts.refunded, 1);
-    const q = ops.find((o) => o.table === "bookings" && o.kind === "select")!;
-    const has = (k: string, f2: string, v: unknown) => q.filters.some((x) => x[0] === k && x[1] === f2 && JSON.stringify(x[2]) === JSON.stringify(v));
-    assert.ok(has("eq", "source", "muse"));
-    assert.ok(has("in", "status", ["pending", "expired", "cancelled"]));
-    assert.ok(has("is", "payment_route", null));
-    assert.ok(has("is", "refund_outcome", null));
-    assert.ok(has("gte", "created_at", "2026-11-30T10:00:00.000Z"));
+    const counted = ops.filter((o) => o.kind === "select" && o.table === "bookings" && !o.filters.some((x) => x[0] === "range"));
+    const at = "2026-12-07T10:00:00.000Z";
+    // Together these are every Muse booking whose payment can still change.
+    const queues = [
+      [["eq", "status", "pending"], ["is", "payment_route", null], ["lte", "created_at", "2026-12-07T09:58:00.000Z"]],
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["or", "", "refund_outcome->>kind.is.null,refund_outcome->>rev.is.null"]],
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["lte", "refund_outcome->>next_check_at", at]],
+      [["eq", "status", "confirmed"], ["lte", "refund_outcome->>next_check_at", at]],
+      [["eq", "status", "confirmed"], ["is", "refund_outcome->>next_check_at", null], ["or", "", "refund_outcome.is.null,refund_outcome->>kind.eq.muse_late_payment"]],
+      // Paid back and closed by an earlier version: a refund can fail later (muse-payment-sixth-review, F1).
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["is", "refund_outcome->>next_check_at", null], ["eq", "refund_outcome->>action", "refunded"]],
+      [["eq", "refund_outcome->>needs_attention", "true"]],
+    ].map((q) => JSON.stringify([["eq", "source", "muse"], ...q]));
+    // Exactly these filters and no other: no age limit.
+    assert.deepEqual(counted.map((o) => JSON.stringify(o.filters)), queues);
+    assert.ok(ops.some((o) => neverLookedAt(o) && o.filters.some((x) => x[0] === "range")), "counted, then read");
   });
 });
 
@@ -597,7 +664,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
   const T0 = Date.parse("2026-12-07T10:00:00Z");
 
   /** One booking row and one Stripe account that keep their state between calls. */
-  type World = { lose: "before" | "after" | "500" | "never"; tries?: number; statuses?: number[]; db?: (op: Op, run: () => Answer) => Answer };
+  type World = { lose: "before" | "after" | "500" | "never"; paidAtMinute?: number; tries?: number; statuses?: number[]; db?: (op: Op, run: () => Answer) => Answer };
   function world(opts: World) {
     let row = null as Record<string, any> | null;
     const intents = new Map<string, Record<string, any>>();
@@ -606,6 +673,9 @@ describe("Muse booking: Stripe's answer is lost", () => {
     let clock = T0;
     let creates = 0;
     const { db } = fakeDb((op) => (opts.db ? opts.db(op, () => answer(op)) : answer(op)));
+    const col = (k: string) => { const [c, j] = k.split("->>"); return (j ? row![c]?.[j] : row![c]) ?? null; };
+    /** SQL: a comparison with null is never true. */
+    const before = (a: any, op: string, b: any) => a !== null && (op === "lt" ? a < b : op === "gt" ? a > b : a <= b);
     function answer(op: Op): Answer {
       if (op.table === "host_direct_charge_accounts") return { data: ACCOUNT_ROW };
       if (op.table === "properties") return { data: { id: PROPERTY, name: "Test Stay", domain: DOMAIN, host_id: "host-1" } };
@@ -615,21 +685,28 @@ describe("Muse booking: Stripe's answer is lost", () => {
         return { data: { id: row.id, guest_token: "gt-1" } };
       }
       const hit = row && op.filters.every(([kind, k, v]) =>
-        kind === "eq" ? row![k] === v : kind === "is" ? (row![k] ?? null) === v : kind === "in" ? (v as unknown[]).includes(row![k]) : true);
+        kind === "eq" ? col(k) === v : kind === "neq" ? col(k) !== v : kind === "is" ? col(k) === v : kind === "in" ? (v as unknown[]).includes(row![k])
+          : kind === "lt" || kind === "gt" || kind === "lte" ? before(col(k), kind, v === "now" ? new Date(clock).toISOString() : v)
+          : kind === "or" ? row!.refund_outcome == null || col("refund_outcome->>rev") === null || col("refund_outcome->>next_check_at") <= new Date(clock).toISOString() && col("refund_outcome->>next_check_at") !== null : true);
       if (op.kind === "update") {
         if (hit) Object.assign(row!, op.payload);
         return { data: hit ? { id: row!.id } : null };
       }
       const found = hit ? { ...row! } : null;
-      return { data: op.filters.some((x) => x[0] === "limit") ? (found ? [found] : []) : found };
+      return { data: op.filters.some((x) => x[0] === "limit" || x[0] === "range") ? (found ? [found] : []) : found, count: found ? 1 : 0 };
     }
     const f = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+      const paidBack = (pi: string) => refunds.some((r) => r.includes(`payment_intent=${pi}&`));
       if (url.endsWith("/v1/refunds")) {
         refunds.push(String(init?.body));
-        for (const pi of intents.values()) if (String(init?.body).includes(pi.id)) pi.latest_charge.amount_refunded = 1;
-        return json({ id: "re_1" });
+        for (const pi of intents.values()) if (paidBack(pi.id)) Object.assign(pi.latest_charge, { amount_refunded: 490000, refunded: true });
+        return json({ id: "re_1", payment_intent: new URLSearchParams(String(init?.body)).get("payment_intent"), amount: 490000, currency: "sek", status: "succeeded" });
+      }
+      if (url.includes("/v1/refunds?")) {
+        const pi = new URL(url).searchParams.get("payment_intent")!;
+        return json({ data: paidBack(pi) ? [{ id: "re_1", payment_intent: pi, amount: 490000, currency: "sek", status: "succeeded" }] : [], has_more: false });
       }
       if (url.endsWith("/v1/payment_intents") && init?.method === "POST") {
         creates++;
@@ -639,12 +716,15 @@ describe("Muse booking: Stripe's answer is lost", () => {
         if (forced) return json({ error: { message: "forced" } }, forced);
         const lose = opts.lose !== "never" && losses-- > 0;
         if (lose && opts.lose === "before") throw new Error("network");
-        if (!intents.has(key)) intents.set(key, { id: `pi_${intents.size + 1}`, status: "succeeded", metadata: { booking_id: bookingId }, latest_charge: { amount_refunded: 0 } });
+        if (!intents.has(key)) intents.set(key, paidIntent(`pi_${intents.size + 1}`, {}, bookingId!));
         if (lose && opts.lose === "after") throw new Error("network");
         if (lose) return json({ error: { message: "server" } }, 500);
         return json(intents.get(key));
       }
-      if (url.includes("/v1/payment_intents?")) return json({ data: [{ id: "pi_other", metadata: {} }, ...intents.values()], has_more: false });
+      if (url.includes("/v1/payment_intents?")) return json({ data: [{ id: "pi_other", amount: 1200, currency: "sek", metadata: {} }, ...intents.values()], has_more: false });
+      if (url.includes("/v1/events?")) {
+        return json({ data: [...intents.values()].map((pi) => ({ id: `evt_${pi.id}`, type: "payment_intent.succeeded", livemode: false, created: T0 / 1000 + (opts.paidAtMinute ?? 0) * 60, data: { object: pi } })), has_more: false });
+      }
       return json([...intents.values()].find((pi) => url.includes(pi.id)) ?? {});
     }) as typeof fetch;
     const d = deps(db, f, { sleep: async () => {}, now: () => new Date(clock) });
@@ -715,7 +795,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
   });
 
   it("the hold ran out first: the payment without a saved intent is found and refunded in full", async () => {
-    const w = world({ lose: "after" });
+    const w = world({ lose: "after", paidAtMinute: 16 });
     await bookStay(BOOK_ARGS, w.d);
     w.row.status = "expired";
     w.later(20);
@@ -728,14 +808,17 @@ describe("Muse booking: Stripe's answer is lost", () => {
     assert.equal(w.refunds.length, 1);
   });
 
-  it("Stripe never got the request: nothing is refunded, and it is settled only after thirty minutes", async () => {
+  it("Stripe never got the request: nothing is refunded, and it is settled only after thirty minutes and two whole lists", async () => {
     const w = world({ lose: "before" });
     await bookStay(BOOK_ARGS, w.d);
     w.row.status = "expired";
     w.later(20);
     assert.equal((await sweepLatePayments(w.d)).left, 1);
-    assert.equal(w.row.refund_outcome ?? null, null);
+    assert.equal(w.row.refund_outcome.action, "waiting");
     w.later(31);
+    assert.equal((await sweepLatePayments(w.d)).left, 1);
+    assert.equal(w.row.refund_outcome.settled, false, "one list without it is not proof");
+    w.later(41);
     assert.equal((await sweepLatePayments(w.d)).none, 1);
     assert.equal((w.row as Record<string, any>).refund_outcome.reason, "no_payment_intent");
     assert.deepEqual(w.refunds, []);
@@ -815,7 +898,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
 
   it("the host's account cannot take new charges: a payment already made is still paid back", async () => {
     let ready = true;
-    const w = world({ lose: "after", db: (op, run) =>
+    const w = world({ lose: "after", paidAtMinute: 16, db: (op, run) =>
       !ready && op.table === "host_direct_charge_accounts" ? { data: { ...ACCOUNT_ROW, charges_ready_at: null } } : run() });
     await bookStay(BOOK_ARGS, w.d);
     ready = false;
@@ -841,23 +924,32 @@ describe("Muse booking: Stripe's answer is lost", () => {
   });
 
   it("rows that cannot be settled do not keep a later one waiting", async () => {
-    const stuck = Array.from({ length: 40 }, (_, i) => ({ id: `stuck-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: "pi_stuck", created_at: "2026-12-06T10:00:00Z" }));
+    const stuck = Array.from({ length: 40 }, (_, i) => ({ id: `stuck-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, total_price: 4900, currency: "SEK", stripe_payment_intent_id: `pi_stuck-${i}`, created_at: "2026-12-07T09:00:00Z" }));
     const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW }
-      : op.kind === "select" ? { data: [...stuck, { ...stuck[0], id: BOOKING, stripe_payment_intent_id: "pi_paid" }] } : { data: { id: BOOKING } });
-    const { fetch: f } = fakeFetch((c) => c.url.endsWith("/v1/refunds") ? { body: { id: "re_1" } }
-      : { body: c.url.includes("pi_paid") ? { id: "pi_paid", status: "succeeded", latest_charge: { amount_refunded: 0 } } : { id: "pi_stuck", status: "processing" } });
+      : op.kind !== "select" ? { data: { id: BOOKING } }
+      : neverLookedAt(op) ? { count: 41, data: [...stuck, { ...stuck[0], id: BOOKING, stripe_payment_intent_id: "pi_paid" }] } : { data: [], count: 0 });
+    const { fetch: f } = fakeFetch((c) => stripeWith(c.url.includes("pi_paid") ? paidIntent("pi_paid", {}, BOOKING)
+      : ((n) => paidIntent(`pi_${n}`, { status: "processing" }, n))(/stuck-\d+/.exec(c.url)?.[0] ?? ""))(c));
     const counts = await sweepLatePayments(deps(db, f));
     assert.equal(counts.refunded, 1);
     assert.equal(counts.left, 40);
-    assert.equal(Object.values(await sweepLatePayments(deps(db, f), 0)).reduce((a, b) => a + b), 0, "stops when its time is used");
+    const { due, attention_open, unfinished, longest_wait_min, ...acted } = await sweepLatePayments(deps(db, f), 0);
+    assert.equal(due, 41);
+    assert.equal(unfinished, 41, "and says so");
+    assert.equal(Object.values(acted).reduce((a, b) => a + b), 0, "stops when its time is used");
   });
 
   it("every row is the first one in some run, also when the count is a multiple of the step", async () => {
     for (const count of [1, 5, 7, 77]) {
       const firsts = new Set<string>();
       for (let run = 0; run < count; run++) {
-        const rows = Array.from({ length: count }, (_, i) => ({ id: `r-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: `pi_${i}`, created_at: "2026-12-06T10:00:00Z" }));
-        const { db } = fakeDb((op) => op.table === "host_direct_charge_accounts" ? { data: ACCOUNT_ROW } : { data: rows });
+        const rows = Array.from({ length: count }, (_, i) => ({ id: `r-${i}`, property_id: PROPERTY, status: "expired", source: MUSE_BOOKING_SOURCE, payment_route: null, refund_outcome: null, stripe_payment_intent_id: `pi_${i}`, created_at: "2026-12-07T09:59:00Z" }));
+        const { db } = fakeDb((op) => {
+          if (op.table === "host_direct_charge_accounts") return { data: ACCOUNT_ROW };
+          if (!neverLookedAt(op)) return { data: op.kind === "select" ? [] : null, count: 0 };
+          const [from, to] = (op.filters.find((x) => x[0] === "range")?.[2] ?? [0, count]) as [number, number];
+          return { data: rows.slice(from, to + 1), count };
+        });
         const { fetch: f, calls } = fakeFetch(() => ({ body: { status: "processing" } }));
         await sweepLatePayments(deps(db, f, { now: () => new Date(T0 + run * 600_000) }));
         firsts.add(calls[0].url);

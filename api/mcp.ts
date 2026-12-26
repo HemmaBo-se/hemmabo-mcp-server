@@ -302,7 +302,7 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
-/** Dependencies of the Muse booking tools (lib/muse-booking.ts); built only while Muse's lock is open. */
+/** Dependencies of the Muse booking tools and of the late-payment sweep (lib/muse-booking.ts, api/muse-late-payments.ts). */
 /** The host domain's public signed offer (read over HTTPS, no database). */
 export const museOfferReader: MuseBookingDeps["getOffer"] = (stay) => executeTool("vrp_get_verified_stay_offer", {
   domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
@@ -332,12 +332,14 @@ export function museBookingDeps(): MuseBookingDeps {
     // The guest's confirmation e-mail (the node's send-agent-booking-confirmation, the same receipt
     // stripe-webhook sends, once per booking) and the node's channex-ari-push, as its own booking
     // paths ping it; the nightly sweep is the floor.
-    afterConfirmed: async (propertyId, bookingId) => {
+    afterConfirmed: async (propertyId, bookingId, tell) => {
       if (!supabaseUrl) return;
       const base = supabaseUrl.replace(/\/+$/, "");
       const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
       const calls: Promise<unknown>[] = [];
-      if (serviceKey) {
+      if (tell?.receipt === false) {
+        // Held until the payment has been checked for refunds (lib/muse-booking.ts, checkConfirmed).
+      } else if (serviceKey) {
         // The answer is read: 503, a timeout or a network error is asked again (the node claims the
         // send before it goes out, so a second ask never sends a second e-mail); what is still open
         // after three tries is sent by the node's hourly sweep.
