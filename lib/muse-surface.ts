@@ -14,9 +14,9 @@ export const MUSE_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 export const MUSE_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   hemmabo_search_properties:
-    "Searches published vacation rentals by dates, guest count, optional location and host-declared amenities. Returns matching homes with links to their own websites, in alphabetical order. No prices or ranking.",
+    "Searches published vacation rentals by dates, guest count, optional location and host-declared amenities. Lists matches alphabetically with each home's website and the minimum age for the person booking, when known. No prices or ranking.",
   hemmabo_check_availability:
-    "Checks a published home's calendar for specific dates and an optional guest count. Returns availability, reasons for a mismatch, or an error when the calendar cannot be verified. No dates are held.",
+    "Checks a published home's calendar for specific dates and an optional guest count. Reports the minimum age for the person booking when known. Returns availability, reasons for a mismatch, or an error when the calendar cannot be verified. No dates are held.",
 };
 
 /**
@@ -50,10 +50,10 @@ export const MUSE_DIRECTIVE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export const MUSE_SERVER_DESCRIPTION =
-  "HemmaBo is vacation rental software. This connector finds published homes, checks availability and returns links to hosts' websites. Hosts manage their own sites and calendars.";
+  "HemmaBo is vacation rental software. This connector finds published homes, checks availability and returns links to hosts' websites. Each home may have a minimum age for the person booking.";
 
 export const MUSE_SERVER_INSTRUCTIONS =
-  "Two read-only tools. hemmabo_search_properties matches homes by dates, location, guest count and amenities. hemmabo_check_availability checks dates for one property. Dates use YYYY-MM-DD. Availability is a point-in-time check.";
+  "Two read-only tools. hemmabo_search_properties matches homes by dates, location, guest count and amenities. hemmabo_check_availability checks dates for one property. Dates use YYYY-MM-DD. Availability is a point-in-time check. The minimum_guest_age field gives the minimum age in years for the person booking. Null means unknown. Neither tool verifies age or identity.";
 
 export const MUSE_OFF_SURFACE_ERROR = {
   error: "Tool not available on this connector.",
@@ -81,6 +81,13 @@ function facts(row: JsonRecord): JsonRecord {
   if (domain) {
     out.domain = domain;
     out.host_url = "https://" + domain;
+  }
+  // Match the host onboarding range. A missing limit is unknown, even when
+  // the calendar is open. The subject is fixed, never copied from guest data.
+  if ("minimum_guest_age" in row && (domain || out.propertyId)) {
+    const age = row.minimum_guest_age;
+    out.minimum_guest_age = typeof age === "number" && Number.isInteger(age) && age >= 16 && age <= 99 ? age : null;
+    if (out.minimum_guest_age !== null) out.minimum_guest_age_applies_to = "person_booking";
   }
   return out;
 }

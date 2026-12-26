@@ -10,7 +10,7 @@ import { checkIcalImportFreshness } from "./ical-freshness.js";
 import { parseDate } from "./vrp-offer-rules.js";
 
 export const MUSE_PROPERTY_FIELDS =
-  "id, name, domain, region, city, country, latitude, longitude, max_guests, property_type, min_nights, max_nights, booking_window_months, timezone, buffer_nights_before, buffer_nights_after";
+  "id, name, domain, region, city, country, latitude, longitude, max_guests, minimum_guest_age, property_type, min_nights, max_nights, booking_window_months, timezone, buffer_nights_before, buffer_nights_after";
 
 type Property = {
   id: string;

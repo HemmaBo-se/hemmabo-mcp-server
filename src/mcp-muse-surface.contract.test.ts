@@ -155,6 +155,8 @@ describe("Muse surface (/mcp/muse)", () => {
       for (const t of tools) {
         assert.equal(t.annotations.readOnlyHint, true);
         assert.equal(t.annotations.destructiveHint, false);
+        assert.match(t.description, /minimum age for the person booking/i);
+        assert.equal(t.inputSchema.additionalProperties, false);
         assert.deepEqual(t.annotations, full.find((f: any) => f.name === t.name)?.annotations);
       }
     });
@@ -192,7 +194,43 @@ describe("Muse surface (/mcp/muse)", () => {
     assert.equal(init.serverInfo.title, "HemmaBo");
     assert.equal("configSchema" in init, false);
     assert.match(init.serverInfo.description, /availability/);
+    assert.match(init.serverInfo.description, /minimum age for the person booking/i);
+    assert.match(init.instructions, /minimum_guest_age/);
+    assert.match(init.instructions, /null means unknown/i);
     assert.doesNotMatch(JSON.stringify(init), /vrp_|signed offer|booking engine|stripe/i);
+  });
+
+  it("rejects age, identity and attestation inputs before dispatch without echoing them", async () => {
+    const network = mock.method(globalThis, "fetch", async () => { throw new Error("unexpected network"); });
+    const stay = { checkIn: "2099-01-01", checkOut: "2099-01-04", guests: 2 };
+    for (const name of MUSE_TOOL_NAMES) {
+      const property = name === "hemmabo_check_availability" ? { propertyId: "82000000-0000-4000-8000-000000000001" } : {};
+      const inputs = { age: 25, minimum_guest_age: 18, birthYear: 2001, dateOfBirth: "2001-08-15",
+        identityDocument: "private-marker", ageConfirmed: true, age_verified: true };
+      for (const [key, value] of Object.entries(inputs)) {
+        const reply = await rpc("tools/call", { name, arguments: { ...stay, ...property, [key]: value } });
+        assert.equal(reply.result.isError, true);
+        assert.deepEqual(JSON.parse(reply.result.content[0].text), { error: "Invalid arguments for " + name });
+        assert.doesNotMatch(JSON.stringify(reply), /private-marker|2001/);
+      }
+    }
+    assert.equal(network.mock.callCount(), 0);
+  });
+
+  it("publishes only the configured limit, never a guest's identity or verification status", () => {
+    const row = {
+      domain: DOMAIN, minimum_guest_age: 21, minimum_guest_age_applies_to: "hidden",
+      birthYear: "hidden", age: "hidden", age_verified: true, id_verification_required: true,
+      ageConfirmed: true, identityDocument: "hidden",
+    };
+    const result = shapeMuseToolResult("hemmabo_check_availability", {
+      content: [{ type: "text", text: JSON.stringify(row) }],
+    });
+    assert.deepEqual(result.structuredContent, {
+      domain: DOMAIN, host_url: `https://${DOMAIN}`, minimum_guest_age: 21,
+      minimum_guest_age_applies_to: "person_booking",
+    });
+    assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
   });
 
   it("serves no prompts and no widget resource", async () => {
@@ -297,7 +335,7 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
     const propertyId = "82000000-0000-4000-8000-000000000001";
     const home = {
       id: propertyId, name: "Cabin", domain: "cabin.example", published: true,
-      min_nights: 2, max_nights: 7, max_guests: 4, timezone: "Europe/Stockholm",
+      min_nights: 2, max_nights: 7, max_guests: 4, minimum_guest_age: 25, timezone: "Europe/Stockholm",
       buffer_nights_before: 0, buffer_nights_after: 0, booking_window_months: null,
     };
     const settings = {
@@ -307,10 +345,12 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
     };
     const previous = new Map(Object.keys(settings).map(k => [k, process.env[k]]));
     const requests: string[] = [];
+    let calendarError = false;
     mock.method(globalThis, "fetch", async (input: string | Request | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       const table = url.pathname.split("/").pop()!;
       requests.push([init?.method ?? "GET", url.host, table].join(" "));
+      if (calendarError && table === "bookings") return jsonResponse(null);
       if (table !== "properties") return jsonResponse([]);
       if (url.searchParams.get("select") === "channex_property_id") return jsonResponse([{ channex_property_id: null }]);
       if (url.searchParams.get("published") !== "eq.true") return jsonResponse([]);
@@ -346,8 +386,18 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
       assert.equal(guest[0].result.tools.length, 2);
       assert.equal(guest[1].result.structuredContent.properties[0].host_url, "https://cabin.example");
       assert.equal(guest[2].result.structuredContent.host_url, "https://cabin.example");
+      assert.equal(guest[1].result.structuredContent.properties[0].minimum_guest_age, 25);
+      assert.equal(guest[2].result.structuredContent.minimum_guest_age, 25);
       assert.equal(guest[2].result.structuredContent.available, true);
       for (const denied of guest.slice(3)) assert.equal(denied.result.isError, true);
+      calendarError = true;
+      const failed = await send();
+      assert.deepEqual(await send("Bearer " + settings.MUSE_REVIEW_API_KEY), failed);
+      assert.deepEqual(failed[1].result.structuredContent.properties, []);
+      assert.equal(failed[1].result.structuredContent.unavailableMatches[0].minimum_guest_age, 25);
+      assert.equal(failed[2].result.isError, true);
+      assert.equal(failed[2].result.structuredContent.available, false);
+      assert.equal(failed[2].result.structuredContent.minimum_guest_age, 25);
       assert.ok(requests.length > 0);
       for (const request of requests) {
         assert.match(request, /^GET db\.example (properties|property_date_settings|property_smart_pricing|property_blocked_dates|bookings|booking_locks)$/);

@@ -125,11 +125,56 @@ describe("Muse discovery with a synthetic calendar", () => {
     assert.equal(single.host_url, "https://cabin.example");
     assert.equal("booking_url" in single, false);
   });
+  it("keeps the minimum age tied to each home and the person booking on both reads", async () => {
+    const homes = [16, 18, 21, 25, 99].map((age, index) => ({
+      id: propertyId.slice(0, -1) + index, domain: `home${index}.example`, published: true,
+      name: `Home ${index}`, region: "Skåne", max_guests: 4, min_nights: 2, minimum_guest_age: age,
+    }));
+    const { run } = fixture({}, { properties: homes });
+    const { body } = await run(search, { region: "Skåne" });
+    assert.equal(body.properties.length, homes.length);
+    assert.equal("minimum_guest_age" in body, false);
+    for (const home of homes) {
+      const hit = body.properties.find((row: Row) => row.propertyId === home.id);
+      const single = (await run(availability, { propertyId: home.id })).body;
+      for (const row of [hit, single]) {
+        assert.equal(row.minimum_guest_age, home.minimum_guest_age);
+        assert.equal(row.minimum_guest_age_applies_to, "person_booking");
+        assert.equal(row.host_url, "https://" + home.domain);
+        assert.equal(row.available, true);
+      }
+    }
+  });
+  it("leaves a missing or invalid age unknown without changing availability", async () => {
+    for (const minimum_guest_age of [null, 0, 15, 100, 21.5, "21", { age: 21 }]) {
+      const { run } = fixture({ minimum_guest_age });
+      for (const row of [(await run(search)).body.properties[0], (await run(availability)).body]) {
+        assert.equal(row.minimum_guest_age, null);
+        assert.equal(row.available, true);
+      }
+    }
+  });
+  it("keeps the age policy independent of a blocked stay or an unreadable calendar", async () => {
+    for (const read of [
+      fixture({ minimum_guest_age: 25, min_nights: 3 }),
+      fixture({ minimum_guest_age: 25 }, {}, { table: "bookings", kind: "query error" }),
+    ]) {
+      const hits = (await read.run(search)).body;
+      assert.deepEqual(hits.properties, []);
+      for (const row of [hits.unavailableMatches[0], (await read.run(availability)).body]) {
+        assert.equal(row.available, false);
+        assert.equal(row.minimum_guest_age, 25);
+        assert.equal(row.minimum_guest_age_applies_to, "person_booking");
+      }
+    }
+  });
   for (const change of [{ published: false }, { domain: null }, { domain: "cabin.example/book" }, { domain: "cabin.example?offer=x" }]) {
     it("excludes unpublished homes and invalid domains from both reads: " + JSON.stringify(change), async () => {
-      const { run } = fixture(change);
+      const { run } = fixture({ ...change, minimum_guest_age: 25 });
       assert.deepEqual((await run(search)).body.properties, []);
-      assert.equal((await run(availability)).error, true);
+      const single = await run(availability);
+      assert.equal(single.error, true);
+      assert.equal("minimum_guest_age" in single.body, false);
     });
   }
   for (const status of ["stale", "missing", "error", "current"]) {
@@ -286,11 +331,12 @@ describe("Muse discovery with a synthetic calendar", () => {
     assert.equal((await longer.run(search, tooLong)).body.properties.length, 1);
   });
   it("leaves other clients' search results unchanged on the same calendar", async () => {
-    const { clients } = fixture();
+    const { clients } = fixture({ minimum_guest_age: 25 });
     const standard = await executeTool(search, dates, { reader: clients.reader, supabase: clients.supabase });
     const result = JSON.parse(standard.content[0].text);
     assert.equal(result.properties[0].booking_url, "https://cabin.example");
     assert.equal("host_url" in result.properties[0], false);
+    assert.equal("minimum_guest_age" in result.properties[0], false);
     assert.ok(result.agentGuidance);
   });
   it("honours capacity, minimum nights and maximum nights", async () => {
