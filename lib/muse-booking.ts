@@ -43,7 +43,7 @@ import {
   stripeErrorMessage,
   toStripeMinorUnits,
 } from "../src/stripe.js";
-import { OTHERS_MONEY, UNDECIDED_PAYMENT, isBookingsIntent, listedIntent, paymentProblem, refundFacts, refundsOn, type ExpectedPayment, type RefundFacts } from "./muse-payment-truth.js";
+import { OTHERS_MONEY, UNDECIDED_PAYMENT, UNPAID_INTENT, isBookingsIntent, listedIntent, paymentProblem, refundFacts, refundsOn, saysTaken, shownUnpaid, type ExpectedPayment, type RefundFacts } from "./muse-payment-truth.js";
 import type { ToolResult } from "./tools-base.js";
 
 /** Second lock: new charges with a live Stripe key are refused even when MUSE_BOOKING_ENABLED is open. */
@@ -381,6 +381,15 @@ async function holdReceipt(deps: MuseBookingDeps, bookingId: string, propertyId:
   return false;
 }
 
+/** A receipt that waits is held: a refund was found, or the payment is another. One that is being sent looks for itself, and one that has gone is not touched. */
+async function holdWaitingReceipt(deps: MuseBookingDeps, bookingId: string): Promise<boolean> {
+  const { error } = await deps.db.from("booking_messages")
+    .update({ status: "cancelled", subject: "Booking confirmation (held)", content: "Held: the payment has a refund, or is not the one the booking says." })
+    .eq("booking_id", bookingId).eq("message_kind", RECEIPT).eq("status", "pending");
+  if (error) console.error(JSON.stringify({ event: "muse_receipt_not_held", bookingId }));
+  return !error;
+}
+
 /** The payment stands: a held receipt may go. "released" when it was held, so that it is asked for once. "failed": it may still be held. */
 async function releaseReceipt(deps: MuseBookingDeps, bookingId: string): Promise<"released" | "not_held" | "failed"> {
   const { data, error } = await deps.db.from("booking_messages")
@@ -691,7 +700,14 @@ async function succeededAt(row: JsonRecord, deps: MuseBookingDeps, accountId: st
 
 /** The ids of the refunds that a look at this booking has found before. */
 const seenRefunds = (outcome: JsonRecord | null): unknown[] =>
-  (Array.isArray(outcome?.refunds) ? outcome.refunds : []).map((r) => asRecord(r)?.id).filter((id) => typeof id === "string");
+  [...(Array.isArray(outcome?.refunds) ? outcome.refunds : []).map((r) => asRecord(r)?.id), outcome?.refund_id].filter((id) => typeof id === "string");
+/** What earlier versions wrote without ids says all the same that there was a refund. */
+const REFUND_FOUND = new Set(["refunded", "refund_pending", "refund_requires_action", "refund_incomplete", "confirmed_refunded"]);
+/** Every refund on the payment, against what is known from before: one that is not there now makes the answer unknown. */
+function refundsNow(pi: JsonRecord, list: unknown[], before: JsonRecord | null): RefundFacts {
+  const facts = refundsOn(pi, list, seenRefunds(before));
+  return facts.state === "none" && REFUND_FOUND.has(String(before?.action)) ? { ...facts, state: "unknown" } : facts;
+}
 
 /** The payment this booking row expects. */
 function expectedPayment(row: JsonRecord, intentId: string, mode: "test" | "live"): ExpectedPayment {
@@ -938,7 +954,9 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
       // (docs.stripe.com/error-low-level). Only the intent itself, read now, shows that nothing was taken.
       const intent = declined && mayHaveCharged ? await readIntent(deps, account.accountId, declined) : named;
       const unpaid = intent
-        ? UNPAID_INTENT.has(String(intent.status)) && (!mayHaveCharged || asRecord(intent.metadata)?.booking_id === bookingId)
+        ? (mayHaveCharged ? shownUnpaid(intent, { intentId: String(declined), bookingId, propertyId: offer.propertyId, livemode: mode === "live" })
+          // Stripe's error is itself the answer to the only request that was made.
+          : UNPAID_INTENT.has(String(intent.status)) && !saysTaken(intent))
         : !mayHaveCharged;
       if (!unpaid) {
         if (declined) await deps.db.from("bookings").update({ stripe_payment_intent_id: declined }).eq("id", bookingId).is("stripe_payment_intent_id", null);
@@ -980,7 +998,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
         seller: { name: property.name ?? offer.propertyName, domain: offer.domain },
       });
     }
-    if (outcome !== "succeeded" && !UNPAID_INTENT.has(String(pi.status))) return unknownOutcome();
+    if (outcome !== "succeeded" && !shownUnpaid(pi, { intentId: piId, bookingId, propertyId: offer.propertyId, livemode: mode === "live" })) return unknownOutcome();
     if (outcome !== "succeeded") {
       await deps.db.from("bookings").update({ status: "cancelled" }).eq("id", bookingId).eq("status", "pending");
       return refuse("payment_failed", "Stripe did not take the payment. The booking was not made.", { payment_status: pi.status ?? null });
@@ -1064,8 +1082,6 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
 
 // ── A payment without a confirmed booking ────────────────────────────────────
 
-/** Intent states in which Stripe has taken no money. Any other state than these, succeeded and processing is unknown. */
-const UNPAID_INTENT = new Set(["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture", "canceled"]);
 /** Those that can still turn into a charge; cancelled so a late payment cannot happen. */
 const CANCELLABLE_INTENT = new Set([...UNPAID_INTENT].filter((s) => s !== "canceled"));
 
@@ -1114,12 +1130,22 @@ function outcomeRecord(action: string, atMs: number, wait: number | null, facts:
 /** The outcome of an attempt that Stripe never charged. */
 const neverCharged = (at: Date, reason: string) => outcomeRecord("none", at.getTime(), null, { reason });
 
+/**
+ * What is known of a payment and its refunds, whatever a later look finds or does not find. Every version replaces
+ * the one before, so each carries these on: a look that names a newer value says so, and one that does not, because
+ * the answer was missing or was about something else, forgets nothing.
+ */
+const KEPT = ["payment_intent_id", "payment_account_id", "received_minor", "currency", "attempt", "refused_attempt", "asked_at", "refunded_minor", "pending_minor", "refunds", "refund_id", "refunded_at", "confirmed_at"];
+const knownOf = (o: JsonRecord | null): JsonRecord =>
+  o?.kind === "muse_late_payment" ? Object.fromEntries(KEPT.filter((k) => o[k] !== undefined).map((k) => [k, o[k]])) : {};
+
 type Saved = "saved" | "changed" | "failed";
 /**
  * Writes the next version, if the booking is still in one of these states and nobody has written since.
  * "changed": somebody has, and theirs stands. "failed": the database gave no yes, so the caller says so.
  */
-async function saveOutcome(row: JsonRecord, next: JsonRecord, states: string[], deps: MuseBookingDeps): Promise<Saved> {
+async function saveOutcome(row: JsonRecord, found: JsonRecord, states: string[], deps: MuseBookingDeps): Promise<Saved> {
+  const next = { ...knownOf(asRecord(row.refund_outcome)), ...found };
   const saved = await writeOutcome(row, next, states, deps);
   if (saved === "saved") row.refund_outcome = next;
   row[LOOK] = { record: next, saved } satisfies Look;
@@ -1391,8 +1417,8 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
     return answer(await save("unknown", DAY, { reason: "not_this_booking", ...named }, true), "needs_attention");
   }
 
-  // A closed payment that says it took money contradicts itself.
-  if (pi.status === "canceled" && Number(pi.amount_received ?? 0) !== 0) return unknown("intent_contradicts_itself", named);
+  // Canceled closes nothing by itself: it must be shown that no money was taken.
+  if (pi.status === "canceled" && !shownUnpaid(pi, expected)) return unknown("intent_contradicts_itself", named);
   if (pi.status === "canceled") return answer(await save("none", null, { reason: "intent_canceled", ...named }), "none");
   if (CANCELLABLE_INTENT.has(String(pi.status))) {
     let cancelled: JsonRecord | null = null;
@@ -1403,15 +1429,16 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
           Authorization: `Bearer ${deps.stripeKey}`, "Stripe-Account": account.accountId,
           "Content-Type": "application/x-www-form-urlencoded", "Idempotency-Key": `muse_late_cancel_${piId}`,
         },
-        body: "cancellation_reason=abandoned",
+        body: "cancellation_reason=abandoned&expand[]=latest_charge",
         signal: AbortSignal.timeout(SETTLE_TIMEOUT_MS),
       });
       if (resp.ok) cancelled = asRecord(await resp.json());
     } catch {
       cancelled = null;
     }
-    // Not cancelled: it may have been paid in this moment, and is read again.
-    if (cancelled?.status !== "canceled") return unknown("intent_not_cancelled", named);
+    // It may have been paid in this moment. An answer that does not show the opposite is not trusted: the payment is read.
+    const closed = (o: JsonRecord | null) => o?.status === "canceled" && shownUnpaid(o, expected);
+    if (!closed(cancelled) && !closed(await readIntent(deps, account.accountId, piId))) return unknown("intent_not_cancelled", named);
     return answer(await save("intent_cancelled", null, named), "intent_cancelled");
   }
   if (pi.status !== "succeeded") return unknown("intent_in_progress", named);
@@ -1420,14 +1447,16 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
   const paid = { ...named, received_minor: received, currency: typeof pi.currency === "string" ? pi.currency : null };
   const listed = await readRefunds(deps, account.accountId, piId);
   if (!listed) return unknown("refunds_unreadable", named);
-  let facts: RefundFacts = refundsOn(pi, listed, seenRefunds(before));
+  let facts: RefundFacts = refundsNow(pi, listed, before);
+  // A new attempt only after Stripe refused the last one, however many looks there have been since.
   const attempts = Number(before?.attempt ?? 0);
-  let attempt = Math.max(1, attempts);
+  const attempt = attempts > 0 && (before?.action === "refund_refused" || before?.refused_attempt === attempts) ? attempts + 1 : Math.max(1, attempts);
   if (facts.state === "none") {
     const problem = paymentProblem(pi, expected);
     if (UNDECIDED_PAYMENT.has(problem) || problem === "refunded") return unknown("payment_incomplete", named);
     if (OTHERS_MONEY.has(problem)) return answer(await save("unknown", DAY, { reason: problem, ...paid }, true), "needs_attention");
-    if (row.status === "expired" && (!before || before.action === "confirming" || before.action === "unknown")) {
+    // Never booked after all once a refund has been asked for: that one may still be made.
+    if (row.status === "expired" && attempts === 0 && (!before || before.action === "confirming" || before.action === "unknown")) {
       const since = before?.action === "confirming" && typeof before.since === "string" ? before.since : new Date(nowMs).toISOString();
       const late = await confirmLate(row, pi, expected, account.accountId, deps, nowMs, since, lockId);
       if (late === "later") {
@@ -1447,7 +1476,6 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
         return "confirmed";
       }
     }
-    if (before?.action === "refund_refused") attempt = attempts + 1;
     if (!(await save("refunding", REFUND_CLAIM_MS, { ...paid, attempt, asked_at: askedAt }, refundAge >= STUCK_AFTER_MS))) return failed ? "failed" : "left";
     const asked = await requestRefund(deps, account.accountId, piId, bookingId, attempt);
     if ("unknown" in asked) {
@@ -1456,19 +1484,24 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
     }
     if ("refused" in asked) {
       // For example no balance on the host's account. Asked again, further and further apart.
-      return answer(await save("refund_refused", Math.min(DAY, 10 * MINUTE * 4 ** (attempt - 1)), { ...paid, attempt, asked_at: askedAt, reason: asked.refused }, true), "needs_attention");
+      return answer(await save("refund_refused", Math.min(DAY, 10 * MINUTE * 4 ** (attempt - 1)), { ...paid, attempt, refused_attempt: attempt, asked_at: askedAt, reason: asked.refused }, true), "needs_attention");
     }
     facts = refundFacts(received, piId, [asked.refund], { charge: pi.latest_charge, currency: pi.currency });
-    if (facts.state === "unknown") return "refund_pending";
+    if (facts.state === "unknown") {
+      // Not understood, but it names a refund: that one is looked for from now on, and none is asked for again.
+      const { id, amount, status } = asked.refund;
+      if (typeof id === "string" && id) await save("refunding", REFUND_CLAIM_MS, { ...paid, attempt, asked_at: askedAt, refunds: [{ id, amount: amount ?? null, status: status ?? null }] }, refundAge >= STUCK_AFTER_MS);
+      return failed ? "failed" : "refund_pending";
+    }
   }
-  const seen = { ...paid, attempt, asked_at: askedAt, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds };
+  const seen = { ...paid, attempt, asked_at: askedAt, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds, refunded_at: undefined };
   switch (facts.state) {
     case "refunded": {
-      const since = before?.action === "refunded" && typeof before.refunded_at === "string" ? before.refunded_at : new Date(nowMs).toISOString();
+      const since = typeof before?.refunded_at === "string" ? before.refunded_at : new Date(nowMs).toISOString();
       // Settled after the time in which Stripe says a refund can fail, and read daily all the same.
       const settled = nowMs - Date.parse(since) >= REFUND_WATCH_MS;
       const saved = await save("refunded", settled ? confirmedWait(0, row.check_out_date, nowMs) : DAY, { ...seen, refund_id: facts.refunds.find((r) => r.status === "succeeded")?.id ?? null, refunded_at: since }, false, settled);
-      if (!saved || before?.action === "refunded") return failed ? "failed" : "left";
+      if (!saved || typeof before?.refunded_at === "string") return failed ? "failed" : "left";
       console.warn(JSON.stringify({ event: "muse_late_payment_refunded", bookingId, piId }));
       return "refunded";
     }
@@ -1616,16 +1649,21 @@ async function checkConfirmedRow(deps: MuseBookingDeps, row: JsonRecord, why: "f
   if (!list || !pi || !mode) return unread();
   const problem = paymentProblem(pi, expectedPayment(row, piId, mode));
   if (problem === "unidentified" || problem === "not_succeeded") return unread();
-  const facts = refundsOn(pi, list, seenRefunds(before));
+  const facts = refundsNow(pi, list, before);
   if (facts.state === "unknown") return unread();
+  // The node reads the same record, and holds back by itself what it sees. Held here too, so that neither waits for the other.
+  const hold = async (action: string, facts: JsonRecord) => {
+    const held = await holdWaitingReceipt(deps, bookingId);
+    return note(action, held ? DAY : 0, facts, true, held ? null : "database");
+  };
   if (problem !== "not_this_booking" && facts.state !== "none" && facts.state !== "refund_failed") {
-    return note("confirmed_refunded", DAY, {
+    return hold("confirmed_refunded", {
       refund_state: facts.state, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds, reason: "refunded_while_confirmed",
-    }, true, null);
+    });
   }
   // Incomplete, or the charge says that something was paid back and no refund says so.
   if (UNDECIDED_PAYMENT.has(problem) || problem === "refunded") return unread();
-  if (problem) return note("payment_differs", DAY, { reason: problem }, true, null);
+  if (problem) return hold("payment_differs", { reason: problem });
 
   // The money is the host's. The receipt first: a record that says all is well is written when it is.
   const receipt = await releaseReceipt(deps, bookingId);
@@ -1973,7 +2011,7 @@ async function endedRefund(row: JsonRecord, deps: MuseBookingDeps): Promise<Json
     const list = await readRefunds(deps, accountId, piId);
     const pi = list && await readIntent(deps, accountId, piId);
     const mode = keyMode(deps.stripeKey);
-    const { state } = list && pi && mode && isBookingsIntent(pi, expectedPayment(row, piId, mode)) ? refundsOn(pi, list, seenRefunds(asRecord(row.refund_outcome))) : { state: "unknown" };
+    const { state } = list && pi && mode && isBookingsIntent(pi, expectedPayment(row, piId, mode)) ? refundsNow(pi, list, asRecord(row.refund_outcome)) : { state: "unknown" };
     return refundView({ action: state === "none" ? "none" : state === "refund_failed" || state === "partly_refunded" ? "refund_incomplete" : state });
   }
   for (let n = 0; n < LOOKS; n++) {

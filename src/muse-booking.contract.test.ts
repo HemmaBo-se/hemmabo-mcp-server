@@ -586,7 +586,7 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
   it("expired with an intent that could still charge: the intent is cancelled", async () => {
     for (const st of ["requires_action", "requires_payment_method", "requires_confirmation", "requires_capture"]) {
       const { db, ops } = hostDb({ booking: { data: { id: BOOKING } } });
-      const { fetch: f, calls } = fakeFetch((c) => ({ body: latePaid({ status: c.url.endsWith("/cancel") ? "canceled" : st }) }));
+      const { fetch: f, calls } = fakeFetch((c) => ({ body: latePaid({ status: c.url.endsWith("/cancel") ? "canceled" : st, amount_received: 0, latest_charge: null }) }));
       assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "intent_cancelled", st);
       assert.ok(calls.some((c) => c.url.endsWith(`/v1/payment_intents/${PI}/cancel`)));
       assert.equal(calls.some(isRefundPost), false);

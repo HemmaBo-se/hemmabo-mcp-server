@@ -82,6 +82,31 @@ function agreeingCharge(pi: JsonRecord): JsonRecord | null {
     idOf(charge.payment_intent) === pi.id && Number.isInteger(charge.amount_refunded) && typeof charge.refunded === "boolean" ? charge : null;
 }
 
+/** Intent states in which Stripe has taken no money. Any other state than these, succeeded and processing is unknown. */
+export const UNPAID_INTENT: ReadonlySet<string> = new Set(["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture", "canceled"]);
+
+/** A charge that took nothing: it failed. The four say the same thing, and one that does not contradicts the others. */
+const tookNothing = (charge: JsonRecord): boolean =>
+  charge.status === "failed" && charge.paid === false && charge.amount_captured === 0 && charge.captured !== true;
+
+/**
+ * Is it shown that this payment took no money? Its status alone never shows it. It must be this booking's payment,
+ * say itself that 0 was received (a missing amount is not 0), and have no charge, or one that failed and is its own.
+ * A charge that is only named by its id, or not mentioned, says nothing: it is read with the charge (expand). The
+ * same for a payment that Stripe calls canceled, for its answer when we cancel one, and for a card that was declined.
+ */
+export function shownUnpaid(pi: JsonRecord, expected: Pick<ExpectedPayment, "intentId" | "bookingId" | "propertyId" | "livemode">): boolean {
+  if (!UNPAID_INTENT.has(String(pi.status)) || !isBookingsIntent(pi, expected) || pi.amount_received !== 0) return false;
+  const charge = asRecord(pi.latest_charge);
+  return pi.latest_charge === null || (!!charge && tookNothing(charge) && idOf(charge.payment_intent) === pi.id && charge.livemode === pi.livemode);
+}
+
+/** Something in the answer says that money was taken, whatever its status says. */
+export function saysTaken(pi: JsonRecord): boolean {
+  const charge = asRecord(pi.latest_charge);
+  return (pi.amount_received != null && pi.amount_received !== 0) || (!!charge && !tookNothing(charge));
+}
+
 /**
  * Null when the intent pays this booking exactly, in full, to the host alone, with nothing refunded. The
  * payment and its charge must both say so.

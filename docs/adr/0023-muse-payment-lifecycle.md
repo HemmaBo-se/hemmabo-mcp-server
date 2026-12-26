@@ -60,6 +60,10 @@
    and replays the result of a request that began to execute, for at least 24 hours; an error before that
    (bad parameter, key, rate limit) is not stored (docs.stripe.com, Advanced error handling). "Not charged"
    is said only when no answer was lost, or when the PaymentIntent itself is read and has taken nothing.
+   - A status is not that proof, `canceled` neither (`shownUnpaid`). The PaymentIntent must be this booking's, say
+     that 0 was received, and have no charge or its own failed one. A missing amount is not 0. The same goes for the
+     answer to our own cancellation: one that does not show it is followed by one new read, and if that does not
+     show it either the payment stays open, no new charge is made, and it is read again.
 7. A result that the database does not store is logged and counted as `failed`, and the check answers HTTP 500.
    So does a check that did not reach every payment that was due (`unfinished`, `longest_wait_min`, log
    `muse_sweep_behind`).
@@ -77,10 +81,17 @@
    `confirmed_checked` is written after that, so a receipt that could not be let go is tried again.
    A partial refund cancels nothing, and money already paid back is never paid back again. Refunds are added
    up only when each has its own id and belongs to the payment, and the sum must agree with the charge.
+   A receipt that still waits is held again when a refund is found.
 11. Refunds a host makes later are looked for as long as the booking exists: after ten minutes, then at a
    pause that grows to a day, and from 35 days after check-out every 30 days. There is no last day, because
    Stripe sets no time limit for a card refund. A confirmed booking from before this check has no record of
    it; it has a queue of its own and gets one at its first look.
+
+12. What is known of a payment and its refunds is never dropped (`KEPT`): the ids, the amounts, the attempt and the
+   refunds go with every later version of `refund_outcome`, also when the look that writes it could not read the
+   payment or found another's. A refund that was recorded and is not shown now makes the answer `unknown`, and none
+   is asked for again. A new attempt is made only after Stripe refused the last one. A booking for which a refund
+   has been asked for is never confirmed late.
 
 ## Where a payment stands
 
@@ -204,9 +215,9 @@ Simulated, one second for every five calls to Stripe, ten seconds a run, a run e
 confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
 looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
 That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds.
-The seventh review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
+The seventh and the eighth review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
 
-| | `d956bf0` | `f45ac1c` | After the seventh review |
+| | `d956bf0` | `f45ac1c` | After the seventh review, and after the eighth |
 |---|---|---|---|
 | Every payment asked for once | 5.0 h | 7.5 h | 7.5 h |
 | Every payment answered once by Stripe | 9.0 h | 12.7 h | 12.7 h |
@@ -220,7 +231,7 @@ gets its turn, one row in each group comes from a place that moves, and the rest
 is not emptied is an error in every run.
 
 Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
-`-fifth-review`, `-sixth-review` and `-seventh-review.contract.test.ts`, on
+`-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, on
 `src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
-`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the seventh review's tests
+`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the eighth review's tests
 on the versions before and after it.
