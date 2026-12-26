@@ -38,6 +38,9 @@ describe("docs/connect/muse.md says what /mcp/muse does", () => {
 
   it("describes the public review flow and the limits of discovery", () => {
     assert.match(doc, /`host_url`/);
+    assert.match(doc, /`minimum_guest_age`/);
+    assert.match(doc, /`minimum_guest_age_applies_to` set to `person_booking`/);
+    assert.match(doc, /`null`, which means the limit is unknown/);
     assert.match(doc, /calendar_sync_stale/);
     assert.match(doc, /calendar_sync_unverified/);
     assert.doesNotMatch(doc, /Bearer|review key|vrp_|hemmabo_book_stay|payment_token|offer_id/i);

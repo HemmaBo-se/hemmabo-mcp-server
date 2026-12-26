@@ -718,6 +718,7 @@ type SearchPropertyRow = {
   latitude: number | null;
   longitude: number | null;
   max_guests: number | null;
+  minimum_guest_age?: number | null;
   currency?: string | null;
   property_type: string | null;
   direct_booking_discount?: number | null;
@@ -1184,6 +1185,7 @@ export async function executeTool(
             propertyId: prop.id, name: prop.name, domain: prop.domain,
             region: prop.region, city: prop.city, country: prop.country,
             propertyType: prop.property_type, maxGuests: prop.max_guests,
+            minimum_guest_age: prop.minimum_guest_age ?? null,
             ...distanceOf(prop.id), ...calendar,
           };
           if (calendar.available) results.push(hit);
@@ -1383,7 +1385,9 @@ export async function executeTool(
         if (error || !property || !hostDomain(property.domain)) return toolError("Property not found");
         const calendar = await checkMuseCalendar(supabase, property, checkIn, checkOut, guests);
         return {
-          content: [{ type: "text", text: JSON.stringify({ propertyId, checkIn, checkOut, ...calendar }) }],
+          content: [{ type: "text", text: JSON.stringify({
+            propertyId, checkIn, checkOut, minimum_guest_age: property.minimum_guest_age ?? null, ...calendar,
+          }) }],
           ...("unverified" in calendar ? { isError: true } : {}),
         };
       }

@@ -9,7 +9,26 @@ current price and terms, book and pay the host directly.
 - Endpoint `https://www.hemmabo.com/mcp/muse`
 - MCP Streamable HTTP over POST, JSON-RPC 2.0, stateless
 - Headers `Content-Type: application/json` and `Accept: application/json, text/event-stream`
-- Public access. Reviewers and guests see the same two tools. No sign-in or test account is needed.
+- Reviewers and guests see the same two public tools. The connector requires no HemmaBo account.
+
+## Age requirements
+
+[Meta limits access to Muse in the EU to people aged 18 or older](https://about.fb.com/news/2026/12/meet-muse-your-personal-ai-agent-now-in-the-eu/).
+Meta handles account checks separately. The connector accepts no age, date
+of birth, identity document or age confirmation from a guest.
+
+Each home can have its own minimum age for the person booking. Both tools
+report it in years as `minimum_guest_age` with
+`minimum_guest_age_applies_to` set to `person_booking`. For example, 25
+means the person making the booking needs to be at least 25. This gives
+no information about accompanying children. A missing or invalid limit
+returns `null`, which means the limit is unknown.
+
+An open calendar says nothing about a guest's eligibility. Guests confirm
+their age themselves when booking on the host's website. The connector
+does not verify age or identity.
+
+## Tools
 
 | Tool | Class | Effect |
 |---|---|---|
@@ -65,6 +84,6 @@ property error. Invalid inputs return an error. HTTP 429 indicates a rate limit.
 2. Run search for two guests and a future week, with no location filter.
    Inventory varies. If no home matches, try different future dates.
 3. For an available match, repeat the dates and guest count with its
-   `propertyId` in the calendar check. Inspect the host website link in the
-   search result. No purchase or private guest information is needed.
+   `propertyId` in the calendar check. Compare the host website and minimum
+   age in both results. No purchase or private guest information is needed.
 4. Repeat with departure equal to arrival. Both tools reject the date range.
