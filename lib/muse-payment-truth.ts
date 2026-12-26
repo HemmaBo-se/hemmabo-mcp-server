@@ -51,10 +51,10 @@ export function listedIntent(pi: JsonRecord, expected: Pick<ExpectedPayment, "bo
 
 export type PaymentProblem =
   | "not_succeeded" | "unidentified" | "not_this_booking" | "wrong_currency" | "wrong_amount" | "platform_fee" | "other_recipient"
-  | "incomplete" | "refund_unknown" | "refunded";
+  | "incomplete" | "refunded";
 
 /** Missing or contradictory: asked again. Neither confirmed nor paid back on it. */
-export const UNDECIDED_PAYMENT: ReadonlySet<PaymentProblem | null> = new Set<PaymentProblem | null>(["not_succeeded", "unidentified", "incomplete", "refund_unknown"]);
+export const UNDECIDED_PAYMENT: ReadonlySet<PaymentProblem | null> = new Set<PaymentProblem | null>(["not_succeeded", "unidentified", "incomplete"]);
 /** Money that is not the host's alone: a person decides, nothing is paid back without one. */
 export const OTHERS_MONEY: ReadonlySet<PaymentProblem | null> = new Set<PaymentProblem | null>(["not_this_booking", "platform_fee", "other_recipient"]);
 
@@ -64,12 +64,32 @@ function sharedWith(o: JsonRecord): "platform_fee" | "other_recipient" | null {
   return o.transfer_data != null || o.on_behalf_of != null || o.destination != null || o.transfer != null ? "other_recipient" : null;
 }
 
+const idOf = (v: unknown): unknown => asRecord(v)?.id ?? v;
 const same = (currency: unknown, expected: string): boolean => typeof currency === "string" && currency.toLowerCase() === expected.toLowerCase();
 
 /**
+ * The payment's charge, when it says the same as the payment, field by field: taken, whole, in that currency, for
+ * that payment, and how much of it is paid back. Null when anything is missing or contradicts. Every field asked
+ * for is one that Stripe's API says is always there (github.com/stripe/openapi, schema charge); payment_intent can
+ * be null there, and then the charge is not shown to be this payment's.
+ */
+function agreeingCharge(pi: JsonRecord): JsonRecord | null {
+  // Unexpanded, latest_charge is an id and says nothing.
+  const charge = asRecord(pi.latest_charge);
+  if (!charge || typeof pi.currency !== "string" || !Number.isInteger(pi.amount) || !Number.isInteger(pi.amount_received)) return null;
+  return charge.amount === pi.amount && charge.amount_captured === pi.amount_received && charge.paid === true && charge.captured === true &&
+    charge.status === "succeeded" && charge.livemode === pi.livemode && same(charge.currency, pi.currency) &&
+    idOf(charge.payment_intent) === pi.id && Number.isInteger(charge.amount_refunded) && typeof charge.refunded === "boolean" ? charge : null;
+}
+
+/**
  * Null when the intent pays this booking exactly, in full, to the host alone, with nothing refunded. The
- * payment and its charge must both say so: every field named here is one that Stripe's API says is always
- * there, or null when there is nothing (github.com/stripe/openapi, schemas payment_intent and charge).
+ * payment and its charge must both say so.
+ *
+ * The order decides what may be paid back without a person (settleLatePayment): whose the payment is, whether
+ * all of the money is the host's, and whether everything about it is there and agrees come first. A wrong amount
+ * or currency is said last, and so only of a payment about which nothing else is wrong: that one is paid back.
+ *
  * hemmabo-smart-stays decides the same in _shared/agent-booking-payment.ts before the receipt goes out;
  * contracts/muse-payment-vectors.json is the same file in both and keeps them together.
  */
@@ -80,21 +100,15 @@ export function paymentProblem(pi: JsonRecord, expected: ExpectedPayment): Payme
   if ([meta.booking_id, meta.property_id, meta.agent_checkout].some((v) => typeof v !== "string")) return "unidentified";
   if (meta.booking_id !== expected.bookingId) return "unidentified";
   if (!isBookingsIntent(pi, expected)) return "not_this_booking";
-  if (typeof pi.currency !== "string" || !Number.isInteger(pi.amount) || !Number.isInteger(pi.amount_received)) return "incomplete";
-  if (!same(pi.currency, expected.currency)) return "wrong_currency";
-  if (pi.amount !== expected.amountMinor || pi.amount_received !== expected.amountMinor) return "wrong_amount";
-  const shared = sharedWith(pi);
+  // A fee or another recipient is a person's to look at, whatever else is missing.
+  const shared = sharedWith(pi) ?? sharedWith(asRecord(pi.latest_charge) ?? {});
   if (shared) return shared;
-  // Unexpanded, latest_charge is an id and says nothing.
-  const charge = asRecord(pi.latest_charge);
-  if (!charge || !Number.isInteger(charge.amount_refunded)) return "refund_unknown";
-  if (charge.amount !== pi.amount || charge.amount_captured !== pi.amount_received || charge.paid !== true || charge.captured !== true ||
-    charge.status !== "succeeded" || charge.livemode !== pi.livemode || !same(charge.currency, pi.currency) ||
-    (asRecord(charge.payment_intent)?.id ?? charge.payment_intent) !== pi.id || typeof charge.refunded !== "boolean") return "incomplete";
-  const sharedCharge = sharedWith(charge);
-  if (sharedCharge) return sharedCharge;
+  const charge = agreeingCharge(pi);
+  if (!charge) return "incomplete";
   if (charge.amount_refunded !== 0) return "refunded";
-  return charge.refunded ? "incomplete" : null;
+  if (charge.refunded) return "incomplete";
+  if (!same(pi.currency, expected.currency)) return "wrong_currency";
+  return pi.amount !== expected.amountMinor || pi.amount_received !== expected.amountMinor ? "wrong_amount" : null;
 }
 
 export type RefundState =
@@ -120,26 +134,26 @@ export interface RefundFacts {
   refunds: Array<{ id: string; amount: number; status: string }>;
 }
 
-/** Does the charge itself say that the whole payment has been paid back? The list alone is not enough to charge again. */
-export const chargeRefundedInFull = (pi: JsonRecord, receivedMinor: number): boolean =>
-  asRecord(pi.latest_charge)?.amount_refunded === receivedMinor;
-
+const UNKNOWN_REFUNDS: RefundFacts = { state: "unknown", refunded_minor: 0, pending_minor: 0, refunds: [] };
 const NOT_PAID_BACK = new Set(["failed", "canceled"]);
 
 /**
  * The refunds on one payment, by each refund's own status (docs.stripe.com/refunds), against the amount
  * received. A refund that is listed twice, that is not on this payment, or refunds of more than was
- * received contradict themselves: unknown.
+ * received contradict themselves: unknown. With `of`, the payment's own charge and currency, each refund must
+ * also be in that currency (Stripe always says it) and, when it names a charge (it can be null), of that one.
+ * What the refunds say alone: refundsOn also asks the charge.
  */
-export function refundFacts(receivedMinor: number, intentId: string, list: unknown[]): RefundFacts {
-  const unknown: RefundFacts = { state: "unknown", refunded_minor: 0, pending_minor: 0, refunds: [] };
+export function refundFacts(receivedMinor: number, intentId: string, list: unknown[], of?: { charge: unknown; currency: unknown }): RefundFacts {
+  const unknown = UNKNOWN_REFUNDS;
   if (!Number.isInteger(receivedMinor) || receivedMinor <= 0) return unknown;
   const refunds: RefundFacts["refunds"] = [];
   const seen = new Set<string>();
   let refunded = 0, pending = 0, action = 0;
   for (const item of list) {
     const r = asRecord(item);
-    if (!r || typeof r.id !== "string" || !r.id || seen.has(r.id) || (asRecord(r.payment_intent)?.id ?? r.payment_intent) !== intentId || !Number.isInteger(r.amount) || (r.amount as number) < 0 || typeof r.status !== "string") return unknown;
+    if (!r || typeof r.id !== "string" || !r.id || seen.has(r.id) || idOf(r.payment_intent) !== intentId || !Number.isInteger(r.amount) || (r.amount as number) < 0 || typeof r.status !== "string") return unknown;
+    if (of && (typeof of.currency !== "string" || !same(r.currency, of.currency) || (r.charge != null && idOf(r.charge) !== idOf(of.charge)))) return unknown;
     seen.add(r.id);
     const amount = r.amount as number;
     if (r.status === "succeeded") refunded += amount;
@@ -155,4 +169,27 @@ export function refundFacts(receivedMinor: number, intentId: string, list: unkno
     : refunded + pending + action > 0 ? "partly_refunded"
     : "refund_failed";
   return { state, refunded_minor: refunded, pending_minor: pending + action, refunds };
+}
+
+/**
+ * The refunds on a payment, as the refunds and the payment's charge say together. This is what the guest is told,
+ * what a new charge waits for, and what decides whether a refund may be asked for: no figure is enough alone.
+ *
+ * Unknown when the charge does not agree with the payment (agreeingCharge); when what it says is paid back is less
+ * than the refunds that succeeded or more than those and the ones on their way; when its own yes or no to "refunded"
+ * does not fit; and when a refund seen before (`known`, by id) is no longer there: Stripe keeps a failed refund in
+ * the list, so one that is missing is an answer that is not whole. A refund that failed is said even so: it is no
+ * promise to the guest, and a person looks at it.
+ */
+export function refundsOn(pi: JsonRecord, list: unknown[], known: unknown[] = []): RefundFacts {
+  const charge = agreeingCharge(pi);
+  if (!charge) return UNKNOWN_REFUNDS;
+  const received = pi.amount_received as number, back = charge.amount_refunded as number;
+  const facts = refundFacts(received, String(pi.id), list, { charge: charge.id, currency: pi.currency });
+  const there = new Set(facts.refunds.map((r) => r.id));
+  if (facts.state === "unknown" || known.some((id) => !there.has(String(id)))) return UNKNOWN_REFUNDS;
+  if (facts.state === "refund_failed") return facts;
+  if (back < facts.refunded_minor || back > facts.refunded_minor + facts.pending_minor) return UNKNOWN_REFUNDS;
+  if (charge.refunded !== (back === received) && !(facts.pending_minor > 0 && charge.refunded === false)) return UNKNOWN_REFUNDS;
+  return facts;
 }

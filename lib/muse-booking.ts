@@ -43,7 +43,7 @@ import {
   stripeErrorMessage,
   toStripeMinorUnits,
 } from "../src/stripe.js";
-import { OTHERS_MONEY, UNDECIDED_PAYMENT, chargeRefundedInFull, isBookingsIntent, listedIntent, paymentProblem, refundFacts, type ExpectedPayment, type RefundFacts } from "./muse-payment-truth.js";
+import { OTHERS_MONEY, UNDECIDED_PAYMENT, isBookingsIntent, listedIntent, paymentProblem, refundFacts, refundsOn, type ExpectedPayment, type RefundFacts } from "./muse-payment-truth.js";
 import type { ToolResult } from "./tools-base.js";
 
 /** Second lock: new charges with a live Stripe key are refused even when MUSE_BOOKING_ENABLED is open. */
@@ -384,7 +384,7 @@ async function holdReceipt(deps: MuseBookingDeps, bookingId: string, propertyId:
 /** The payment stands: a held receipt may go. "released" when it was held, so that it is asked for once. "failed": it may still be held. */
 async function releaseReceipt(deps: MuseBookingDeps, bookingId: string): Promise<"released" | "not_held" | "failed"> {
   const { data, error } = await deps.db.from("booking_messages")
-    // scheduled_at: the node's hourly run looks seven days back from it.
+    // scheduled_at: from when it is due. The node's hourly run takes the ones that have waited longest first.
     .update({ status: "pending", scheduled_at: (deps.now ?? (() => new Date()))().toISOString(),
       subject: "Booking confirmation (checked)", content: "The payment has been checked. The receipt can be sent." })
     .eq("booking_id", bookingId).eq("message_kind", RECEIPT).eq("status", "cancelled").select("id").maybeSingle();
@@ -689,6 +689,10 @@ async function succeededAt(row: JsonRecord, deps: MuseBookingDeps, accountId: st
   return at;
 }
 
+/** The ids of the refunds that a look at this booking has found before. */
+const seenRefunds = (outcome: JsonRecord | null): unknown[] =>
+  (Array.isArray(outcome?.refunds) ? outcome.refunds : []).map((r) => asRecord(r)?.id).filter((id) => typeof id === "string");
+
 /** The payment this booking row expects. */
 function expectedPayment(row: JsonRecord, intentId: string, mode: "test" | "live"): ExpectedPayment {
   const total = Number(row.total_price);
@@ -991,7 +995,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     let problem = paymentProblem(pi, expected);
     if (problem) {
       const read = await readIntent(deps, account.accountId, piId);
-      problem = read ? paymentProblem(read, expected) : "refund_unknown";
+      problem = read ? paymentProblem(read, expected) : "incomplete";
     }
     if (UNDECIDED_PAYMENT.has(problem)) return unknownOutcome();
     if (problem) console.error(JSON.stringify({ event: "muse_payment_mismatch", bookingId, piId, problem }));
@@ -1416,15 +1420,12 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
   const paid = { ...named, received_minor: received, currency: typeof pi.currency === "string" ? pi.currency : null };
   const listed = await readRefunds(deps, account.accountId, piId);
   if (!listed) return unknown("refunds_unreadable", named);
-  let facts: RefundFacts = refundFacts(received, piId, listed);
-  if (facts.state === "refunded" && !chargeRefundedInFull(pi, received)) return unknown("refunds_disagree", named);
+  let facts: RefundFacts = refundsOn(pi, listed, seenRefunds(before));
   const attempts = Number(before?.attempt ?? 0);
   let attempt = Math.max(1, attempts);
   if (facts.state === "none") {
-    // The charge says something was paid back that the list does not show: no refund on a guess.
-    if (asRecord(pi.latest_charge)?.amount_refunded !== 0) return unknown("refunds_disagree", named);
     const problem = paymentProblem(pi, expected);
-    if (UNDECIDED_PAYMENT.has(problem)) return unknown("payment_incomplete", named);
+    if (UNDECIDED_PAYMENT.has(problem) || problem === "refunded") return unknown("payment_incomplete", named);
     if (OTHERS_MONEY.has(problem)) return answer(await save("unknown", DAY, { reason: problem, ...paid }, true), "needs_attention");
     if (row.status === "expired" && (!before || before.action === "confirming" || before.action === "unknown")) {
       const since = before?.action === "confirming" && typeof before.since === "string" ? before.since : new Date(nowMs).toISOString();
@@ -1457,7 +1458,7 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
       // For example no balance on the host's account. Asked again, further and further apart.
       return answer(await save("refund_refused", Math.min(DAY, 10 * MINUTE * 4 ** (attempt - 1)), { ...paid, attempt, asked_at: askedAt, reason: asked.refused }, true), "needs_attention");
     }
-    facts = refundFacts(received, piId, [asked.refund]);
+    facts = refundFacts(received, piId, [asked.refund], { charge: pi.latest_charge, currency: pi.currency });
     if (facts.state === "unknown") return "refund_pending";
   }
   const seen = { ...paid, attempt, asked_at: askedAt, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds };
@@ -1482,7 +1483,7 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
       // Someone else's decision, or money that is back with the host: never refunded again on its own.
       return answer(await save("refund_incomplete", DAY, { ...seen, reason: facts.state }, true), "needs_attention");
     default:
-      return unknown("refund_status_unknown", named);
+      return unknown("refunds_disagree", named);
   }
 }
 
@@ -1615,11 +1616,9 @@ async function checkConfirmedRow(deps: MuseBookingDeps, row: JsonRecord, why: "f
   if (!list || !pi || !mode) return unread();
   const problem = paymentProblem(pi, expectedPayment(row, piId, mode));
   if (problem === "unidentified" || problem === "not_succeeded") return unread();
-  const facts = refundFacts(Number(pi.amount_received), piId, list);
+  const facts = refundsOn(pi, list, seenRefunds(before));
   if (facts.state === "unknown") return unread();
   if (problem !== "not_this_booking" && facts.state !== "none" && facts.state !== "refund_failed") {
-    // In full only when the payment itself says so too.
-    if (facts.state === "refunded" && !chargeRefundedInFull(pi, Number(pi.amount_received))) return unread();
     return note("confirmed_refunded", DAY, {
       refund_state: facts.state, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds, reason: "refunded_while_confirmed",
     }, true, null);
@@ -1937,7 +1936,7 @@ async function reconcilePending(row: JsonRecord, deps: MuseBookingDeps, lockId?:
   }
   // A refund on its way, or one that could not be read, never confirms a booking either.
   const refunds = await readRefunds(deps, account.accountId, piId);
-  const refunded = refunds ? refundFacts(Number(pi.amount_received), piId, refunds).state : "unknown";
+  const refunded = refunds ? refundsOn(pi, refunds).state : "unknown";
   if (refunded === "unknown") return { ...pending, unread: "refunds_unreadable" };
   if (refunded !== "none") return pending;
   const id = String(row.id), propertyId = String(row.property_id);
@@ -1973,10 +1972,9 @@ async function endedRefund(row: JsonRecord, deps: MuseBookingDeps): Promise<Json
     const piId = String(row.stripe_payment_intent_id), accountId = String(row.payment_account_id);
     const list = await readRefunds(deps, accountId, piId);
     const pi = list && await readIntent(deps, accountId, piId);
-    const received = Number(pi?.amount_received);
-    const { state } = refundFacts(received, piId, list ?? [null]);
-    const action = state === "none" ? "none" : state === "refund_failed" || state === "partly_refunded" ? "refund_incomplete" : state;
-    return refundView({ action: state === "refunded" && !(pi && chargeRefundedInFull(pi, received)) ? "unknown" : action });
+    const mode = keyMode(deps.stripeKey);
+    const { state } = list && pi && mode && isBookingsIntent(pi, expectedPayment(row, piId, mode)) ? refundsOn(pi, list, seenRefunds(asRecord(row.refund_outcome))) : { state: "unknown" };
+    return refundView({ action: state === "none" ? "none" : state === "refund_failed" || state === "partly_refunded" ? "refund_incomplete" : state });
   }
   for (let n = 0; n < LOOKS; n++) {
     delete row[LOOK];

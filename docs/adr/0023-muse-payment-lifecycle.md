@@ -21,7 +21,13 @@
    A fact that is missing or contradicts another is asked for again. Money that is not the host's alone is for a
    person to look at and is never paid back automatically. Stripe's own processing fee is not meant here: it is
    the host's. `hemmabo-smart-stays` decides the same before it sends anything, and
-   `contracts/muse-payment-vectors.json` is one file in both. It is confirmed under a live
+   `contracts/muse-payment-vectors.json` is one file in both.
+   - The order of the questions is part of the rule: is it this booking's payment; is all of the money the
+     host's (no fee, no other recipient, on the PaymentIntent and on its charge); is every fact there, and do
+     the two agree; is anything paid back; the currency; the amount. A wrong amount or currency is therefore an
+     answer only when nothing else is wrong, and only then may the payment be paid back automatically.
+
+   It is confirmed under a live
    lock on its dates (`booking_locks`), and the database's own guard has the last word on the calendar.
    - While the hold runs, on the database's clock: at once.
    - After the hold: only when Stripe's `payment_intent.succeeded` event shows that the payment was taken
@@ -30,8 +36,14 @@
      them, and the late payment is paid back. An answer that is missing is asked for again for an hour, then
      the payment is paid back. A hold that has ended is closed by whoever reads the booking first.
 3. A payment is refunded only when its booking has ended without a confirmation, and only when the
-   PaymentIntent belongs to that booking and rule 2 does not make it a booking. A confirmed booking is refunded by `cancel-booking` alone.
-4. A refund is complete when its status is `succeeded` for the whole amount received. A refund can fail
+   PaymentIntent belongs to that booking and rule 2 does not make it a booking. What cannot be read whole, or
+   contradicts itself, is read again and pays nothing back. A confirmed booking is refunded by `cancel-booking` alone.
+4. A refund is complete when its status is `succeeded` for the whole amount received, and when the refunds and
+   the payment's charge say the same (`refundsOn`): each refund in the payment's currency, of its charge when it
+   names one, with an id of its own; together what the charge says is paid back; and the charge's own yes or no
+   to `refunded` in line with it. A refund that was seen before and is no longer on the list makes the list
+   incomplete. Anything else is `unknown`: the guest is not told that the money is back, no new charge is made
+   for the same nights, and no second refund is asked for. A refund can fail
    after it has succeeded, so it is read daily for 35 days, then at least monthly once the stay is over, and again
    before the same guest is charged for the same nights, whatever was recorded before. One that is still pending after 10 days is marked for a
    person and still read. The 10 days are our limit, not Stripe's.
@@ -170,7 +182,7 @@ Not done here. Nothing in this repository may be called finished on the strength
 |---|---|---|
 | **Proposed in `hemmabo-smart-stays` #4176, not merged:** read the booking's refunds again right before the receipt and the host's notice are sent, in both the direct and the hourly path | `hemmabo-smart-stays`: `supabase/functions/_shared/agent-booking-confirmation.ts`, `sendAgentBookingConfirmation` | A refund after our look. On main (`34b4146`) the function reads neither `refund_outcome` nor Stripe |
 | **The same pull request:** treat a held row (`status = 'cancelled'`) as "do not send", not as an unknown state, and leave it out of the hourly selection | the same function, and the SQL function `agent_bookings_awaiting_confirmation` (a migration) | On main it answers 503 for one: no receipt goes out, but the row is tried every hour for seven days, and 20 such rows fill the hourly page |
-| **The same pull request:** send the host's notice only when the receipt may be sent | the same function, `hostNotice` | The host is told of a new booking also when it was refunded in the same moment |
+| **The same pull request:** send the host's notice only when the receipt may be sent: not while it is held, and nothing once the stay is over | the same function, `hostNotice` | The host is told of a new booking also when it was refunded in the same moment |
 | An endpoint for connected accounts, and `STRIPE_CONNECT_WEBHOOK_SECRET` | Stripe and Vercel, by the CEO | Refunds found at once instead of by the check |
 | Check that the key may list events on a host's account | Stripe | Rule 2 after the hold |
 
@@ -191,11 +203,24 @@ Not done here. Nothing in this repository may be called finished on the strength
 Simulated, one second for every five calls to Stripe, ten seconds a run, a run every ten minutes, as many
 confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
 looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
-That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds. Every queue
+That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds.
+The seventh review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
+
+| | `d956bf0` | `f45ac1c` | After the seventh review |
+|---|---|---|---|
+| Every payment asked for once | 5.0 h | 7.5 h | 7.5 h |
+| Every payment answered once by Stripe | 9.0 h | 12.7 h | 12.7 h |
+| Every confirmation checked, and the three owed payments paid back | 7.5 h | 12.7 h | 12.7 h |
+| The three owed payments paid back | 2.7 h | 2.8 h | 2.8 h |
+| Never looked at | 0 | 0 | 0 |
+
+The other 496 ended bookings have a payment that Stripe still processes: they stay in the queue and are marked for a
+person, in all three versions. That they need a look is right; that nobody is told is package 7. Every queue
 gets its turn, one row in each group comes from a place that moves, and the rest from the front. A queue that
 is not emptied is an error in every run.
 
 Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
-`-fifth-review` and `-sixth-review.contract.test.ts`, on
+`-fifth-review`, `-sixth-review` and `-seventh-review.contract.test.ts`, on
 `src/muse-payment-world.ts` (simulated Stripe and database). Together with the real code of `hemmabo-smart-stays`:
-`scripts/muse-joint-test.mjs` there.
+`scripts/muse-joint-test.mjs` there, and `scripts/muse-before-after.mjs` there runs the seventh review's tests
+on the versions before and after it.

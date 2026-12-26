@@ -208,10 +208,11 @@ describe("Muse payment lifecycle (simulated Stripe and database)", () => {
     done(w, "14", "failed, succeeded and refunded events out of order", "only Stripe's own state counts", `${failed.status}, then ${w.row.status}`);
   });
 
+  // The payment and its charge say the same: a payment that contradicts its charge is nobody's to pay back by itself (seventh review).
   for (const [no, what, shape] of [
-    ["15", "wrong amount", (pi: Row) => { pi.amount = pi.amount_received = 100; }],
-    ["15b", "received less than the amount", (pi: Row) => { pi.amount_received = 100; }],
-    ["16", "wrong currency", (pi: Row) => { pi.currency = "nok"; }],
+    ["15", "wrong amount", (pi: Row) => { pi.amount = pi.amount_received = pi.latest_charge.amount = pi.latest_charge.amount_captured = 100; }],
+    ["15b", "received less than the amount", (pi: Row) => { pi.amount_received = pi.latest_charge.amount_captured = 100; }],
+    ["16", "wrong currency", (pi: Row) => { pi.currency = pi.latest_charge.currency = "nok"; }],
   ] as const) {
     it(`${no} ${what}: never confirmed, what was taken is paid back`, async () => {
       const w = world();

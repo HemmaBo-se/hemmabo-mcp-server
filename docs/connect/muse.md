@@ -150,7 +150,7 @@ On a confirmed booking `refund_state` says how the refund stands at Stripe (`ref
 | `refund_pending` | The refund is requested or on its way. It is not complete yet |
 | `refund_needs_follow_up` | The refund was refused, failed, was cancelled, needs the guest's details, covers a part only, or has been on its way for more than ten days. On a `confirmed` booking: the payment was refunded outside this connector. It is marked for a person |
 | `payment_needs_follow_up` | The booking is `confirmed`, but its payment at Stripe is not the one the booking says. It is marked for a person |
-| `unknown` | Stripe's records could not be read: whether a payment went through, or has been paid back. After a day it is marked for a person. It is read again until it is known |
+| `unknown` | Stripe's records could not be read, or contradict each other: whether a payment went through, or has been paid back. After a day it is marked for a person. It is read again until it is known |
 
 ### Retries
 

@@ -176,7 +176,7 @@ function paidIntent(id: string, over: Record<string, unknown> = {}, bookingId = 
 const isRefundPost = (c: Call) => c.url.endsWith("/v1/refunds") && c.init?.method === "POST";
 const isRefundList = (c: Call) => c.url.includes("/v1/refunds?");
 /** Stripe with one intent, no refund yet, and refunds that get this answer. */
-const stripeWith = (pi: Record<string, any>, refund: { status?: number; body: unknown } = { body: { id: "re_1", amount: 490000, status: "succeeded" } }) => (c: Call) =>
+const stripeWith = (pi: Record<string, any>, refund: { status?: number; body: unknown } = { body: { id: "re_1", amount: 490000, currency: "sek", status: "succeeded" } }) => (c: Call) =>
   isRefundPost(c) ? { ...refund, body: { payment_intent: new URLSearchParams(String(c.init?.body)).get("payment_intent"), ...(refund.body as object) } } : isRefundList(c) ? { body: { data: [], has_more: false } } : { body: pi };
 
 const BOOK_ARGS = {
@@ -568,7 +568,7 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
 
   it("an intent already refunded in full counts as paid back", async () => {
     const { db } = hostDb({ booking: { data: { id: BOOKING } } });
-    const { fetch: f, calls } = fakeFetch((c) => isRefundList(c) ? { body: { data: [{ id: "re_host", payment_intent: PI, amount: 490000, status: "succeeded" }], has_more: false } } : { body: latePaid({ latest_charge: { amount_refunded: 490000 } }) });
+    const { fetch: f, calls } = fakeFetch((c) => isRefundList(c) ? { body: { data: [{ id: "re_host", payment_intent: PI, amount: 490000, currency: "sek", status: "succeeded" }], has_more: false } } : { body: latePaid({ latest_charge: { ...chargeOf(latePaid()), amount_refunded: 490000, refunded: true } }) });
     assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "refunded");
     assert.equal(calls.some(isRefundPost), false);
   });
@@ -596,7 +596,7 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
 
   it("a charge someone already refunded in part is never touched, and is marked for a person", async () => {
     const { db } = hostDb({ booking: { data: { id: BOOKING } } });
-    const { fetch: f, calls } = fakeFetch((c) => isRefundList(c) ? { body: { data: [{ id: "re_host", payment_intent: PI, amount: 100, status: "succeeded" }], has_more: false } } : { body: latePaid({ latest_charge: { amount_refunded: 100 } }) });
+    const { fetch: f, calls } = fakeFetch((c) => isRefundList(c) ? { body: { data: [{ id: "re_host", payment_intent: PI, amount: 100, currency: "sek", status: "succeeded" }], has_more: false } } : { body: latePaid({ latest_charge: { ...chargeOf(latePaid()), amount_refunded: 100 } }) });
     assert.equal(await settleLatePayment({ ...LATE_ROW }, deps(db, f)), "needs_attention");
     assert.equal(calls.some(isRefundPost), false);
   });
@@ -701,12 +701,12 @@ describe("Muse booking: Stripe's answer is lost", () => {
       const paidBack = (pi: string) => refunds.some((r) => r.includes(`payment_intent=${pi}&`));
       if (url.endsWith("/v1/refunds")) {
         refunds.push(String(init?.body));
-        for (const pi of intents.values()) if (paidBack(pi.id)) pi.latest_charge.amount_refunded = 490000;
-        return json({ id: "re_1", payment_intent: new URLSearchParams(String(init?.body)).get("payment_intent"), amount: 490000, status: "succeeded" });
+        for (const pi of intents.values()) if (paidBack(pi.id)) Object.assign(pi.latest_charge, { amount_refunded: 490000, refunded: true });
+        return json({ id: "re_1", payment_intent: new URLSearchParams(String(init?.body)).get("payment_intent"), amount: 490000, currency: "sek", status: "succeeded" });
       }
       if (url.includes("/v1/refunds?")) {
         const pi = new URL(url).searchParams.get("payment_intent")!;
-        return json({ data: paidBack(pi) ? [{ id: "re_1", payment_intent: pi, amount: 490000, status: "succeeded" }] : [], has_more: false });
+        return json({ data: paidBack(pi) ? [{ id: "re_1", payment_intent: pi, amount: 490000, currency: "sek", status: "succeeded" }] : [], has_more: false });
       }
       if (url.endsWith("/v1/payment_intents") && init?.method === "POST") {
         creates++;

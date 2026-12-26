@@ -177,11 +177,17 @@ export function world() {
     then<T>(res: (v: Answer) => T, rej?: (e: unknown) => T) { return this.go().then(res, rej); }
   }
 
+  /**
+   * What Stripe's API says a refund always has (currency), and the charge it was made from (github.com/stripe/openapi,
+   * schema refund). Added to a refund that a test writes by hand; one made by a call has them, and a test can take them away.
+   */
+  const refundFields = (pi: string): Row => { const c = intents.find((p) => p.id === pi)?.latest_charge; return { object: "refund", currency: c?.currency ?? "sek", charge: c?.id ?? null }; };
+  const made = new Set<Row>();
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
   /** The intent as Stripe shows it now. */
   const shown = (pi: Row) => {
     const back = refunds.filter((r) => r.payment_intent === pi.id && !["failed", "canceled"].includes(r.status)).reduce((n, r) => n + r.amount, 0);
-    return json(w.show(structuredClone({ ...pi, latest_charge: pi.latest_charge && { ...pi.latest_charge, amount_refunded: back, ...("refunded" in pi.latest_charge ? { refunded: pi.latest_charge.refunded || (back > 0 && back === pi.latest_charge.amount) } : {}) } })));
+    return json(w.show(structuredClone({ ...pi, latest_charge: pi.latest_charge && { ...pi.latest_charge, amount_refunded: back, ...("refunded" in pi.latest_charge ? { refunded: pi.latest_charge.refunded || (back > 0 && back === pi.latest_charge.amount_captured) } : {}) } })));
   };
   function stripe(url: string, init?: RequestInit): Response {
     const u = new URL(url);
@@ -240,12 +246,16 @@ export function world() {
       const pi = intents.find((p) => p.id === form.get("payment_intent"))!;
       const left = pi.amount_received - refunds.filter((r) => r.payment_intent === pi.id && !["failed", "canceled"].includes(r.status)).reduce((n, r) => n + r.amount, 0);
       if (left <= 0) return json({ error: { type: "invalid_request_error", code: "charge_already_refunded" } }, 400);
-      const re = { id: `re_${refunds.length + 1}`, object: "refund", payment_intent: pi.id, amount: left, status: w.refundStatus };
+      const re = { ...refundFields(pi.id), id: `re_${refunds.length + 1}`, payment_intent: pi.id, amount: left, status: w.refundStatus };
+      made.add(re);
       refunds.push(re);
       keys.set(key, { status: 200, body: re.id });
       return json(re);
     }
-    if (u.pathname === "/v1/refunds") return paged("refunds", refunds.filter((r) => r.payment_intent === u.searchParams.get("payment_intent")));
+    if (u.pathname === "/v1/refunds") {
+      const of = u.searchParams.get("payment_intent");
+      return paged("refunds", refunds.filter((r) => r.payment_intent === of).map((r) => (made.has(r) ? r : { ...refundFields(of!), ...r })));
+    }
     const pi = intents.find((p) => p.id === id);
     return pi ? shown(pi) : json({ error: { code: "resource_missing" } }, 404);
   }

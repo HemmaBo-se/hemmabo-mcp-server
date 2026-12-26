@@ -9,7 +9,7 @@ import { afterEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { bookStay, sweepLatePayments } from "../lib/muse-booking.js";
-import { paymentProblem, refundFacts } from "../lib/muse-payment-truth.js";
+import { paymentProblem, refundsOn } from "../lib/muse-payment-truth.js";
 import { ARGS, DAY, MIN, MINOR, SPT, body, charged, paidButEnded, read, take, world, type Answer, type Op, type Row, type World } from "./muse-payment-world.js";
 import { ENV, deliver, event, network, paidAtThree, post, quiet } from "./muse-payment-http.js";
 
@@ -277,7 +277,7 @@ function facts(v: { set?: Row; remove?: string[] }): Row {
   return f;
 }
 const VERDICT: Record<string, string> = {
-  not_succeeded: "unknown", unidentified: "unknown", refund_unknown: "unknown", incomplete: "unknown", not_this_booking: "mismatch", wrong_currency: "mismatch", wrong_amount: "mismatch",
+  not_succeeded: "unknown", unidentified: "unknown", incomplete: "unknown", not_this_booking: "mismatch", wrong_currency: "mismatch", wrong_amount: "mismatch",
   platform_fee: "mismatch", other_recipient: "mismatch", refunded: "refunded",
 };
 
@@ -289,7 +289,7 @@ describe("F3 what a payment is worth is decided as hemmabo-smart-stays decides i
         intentId: f.booking.stripe_payment_intent_id, bookingId: f.booking.id, propertyId: f.booking.property_id, livemode: false,
         amountMinor: Math.round(f.booking.total_price * 100), currency: f.booking.currency,
       });
-      const { state } = refundFacts(f.intent.amount_received, f.booking.stripe_payment_intent_id, f.refunds);
+      const { state } = refundsOn(f.intent, f.refunds);
       const verdict = f.refunds.length && state === "unknown" ? "unknown"
         : !["none", "refund_failed", "unknown"].includes(state) ? "refunded"
         // The charge says that something is paid back, and no refund says so.
