@@ -8,7 +8,7 @@
 
 A host's website publishes a cryptographically signed stay offer. The server fetches the offer and checks its signature against the public key that website publishes, verifying its source and whether its signed details have changed. The guest books directly with the host and pays the host. 0% booking commission.
 
-- **Connect:** `https://www.hemmabo.com/mcp` (remote, nothing to install), or open the [HemmaBo app in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_69fccc58e3088191a22cffe6fd5ad075).
+- **Connect:** `https://www.hemmabo.com/mcp` (remote, nothing to install), open the [HemmaBo app in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_69fccc58e3088191a22cffe6fd5ad075), or add [HemmaBo in Claude](https://claude.ai/directory/connectors/hemmabo).
 - **Open standard:** built on the [Vacation Rental Protocol (VRP)](https://vacationrentalprotocol.com). A host node is discovered at `/.well-known/vacation-rental.json` on the host's own website.
 
 [![Three screenshots from the recorded Villa Åkerlyckan demo: a guest asks for a stay, the agent verifies the host’s signed offer, and the result links to the host’s booking site.](https://raw.githubusercontent.com/HemmaBo-se/hemmabo-mcp-server/main/assets/readme/verified-stay-flow.jpg)](https://www.hemmabo.com/hemmabo-in-chatgpt.mp4)
