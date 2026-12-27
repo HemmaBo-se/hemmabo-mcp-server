@@ -157,6 +157,59 @@ describe("checkRateLimit window enforcement", () => {
   });
 });
 
+describe("anonymous counter privacy", () => {
+  async function counter(ip: string, now: number, env: NodeJS.ProcessEnv = ENV, kind: "anon" | "bearer" | "strict" = "anon") {
+    const bodies: string[] = [];
+    const result = await checkRateLimit(kind, ip, {
+      env, now: () => now,
+      fetch: async (_input, init) => {
+        bodies.push(String(init?.body));
+        return Response.json([{ result: 1 }, { result: 1 }]);
+      },
+    });
+    // Assertions must run outside fetch because the limiter catches network errors.
+    assert.equal(result.remaining, result.limit! - 1);
+    assert.equal(bodies.length, 1);
+    const commands = JSON.parse(bodies[0]);
+    const key: string = commands[0][1];
+    assert.deepEqual(commands, [["INCR", key], ["PEXPIRE", key, "65000"]]);
+    assert.ok(!bodies[0].includes(env.UPSTASH_REDIS_REST_TOKEN!));
+    if (env.RATE_LIMIT_PSEUDONYM_KEY) assert.ok(!bodies[0].includes(env.RATE_LIMIT_PSEUDONYM_KEY));
+    return key;
+  }
+
+  it("keeps raw and normalised IPs out of both Redis commands", async () => {
+    for (const ip of ["192.0.2.7", "2001:db8::1", "192.0.2.7\r\nINJECT"]) {
+      const key = await counter(ip, 120000);
+      assert.equal(key.includes(ip), false);
+      assert.equal(key.includes(ip.replace(/[^A-Za-z0-9._-]/g, "_")), false);
+      assert.match(key, /^mcp:rl:anon:[a-f0-9]{64}:120000$/);
+    }
+  });
+
+  it("shares the same counter within a minute and rotates the pseudonym itself at the boundary", async () => {
+    const ip = "192.0.2.7";
+    const first = await counter(ip, 120000);
+    assert.equal(first, await counter(ip, 179999));
+    assert.notEqual(first, await counter("192.0.2.8", 120000));
+    assert.notEqual(first.split(":")[3], (await counter(ip, 180000)).split(":")[3]);
+  });
+
+  it("supports an independent key across backend credential changes", async () => {
+    const ip = "192.0.2.7";
+    const rotated = { ...ENV, UPSTASH_REDIS_REST_TOKEN: "second-test-token" };
+    const dedicated = { RATE_LIMIT_PSEUDONYM_KEY: "independent-test-secret" };
+    assert.notEqual(await counter(ip, 0), await counter(ip, 0, rotated));
+    assert.equal(await counter(ip, 0, { ...ENV, ...dedicated }), await counter(ip, 0, { ...rotated, ...dedicated }));
+    assert.notEqual(await counter(ip, 0), await counter(ip, 0, { ...ENV, ...dedicated }));
+  });
+
+  it("leaves authenticated and strict buckets unchanged", async () => {
+    assert.equal(await counter("t_abc", 120000, ENV, "bearer"), "mcp:rl:bearer:t_abc:120000");
+    assert.equal(await counter("oauth:client", 120000, ENV, "strict"), "mcp:rl:strict:oauth_client:120000");
+  });
+});
+
 describe("safe identifier handling", () => {
   it("rejects a count when identifier contains poison characters but does not throw", async () => {
     const result = await checkRateLimit("anon", "1.2.3.4\r\nINJECT", {

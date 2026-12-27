@@ -1,6 +1,7 @@
 /** Muse uses the same calendar as the other clients, with no follow-up calls to a host. */
 import { describe, it, mock, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { executeTool, type ToolClients } from "../lib/tools.js";
 import { shapeMuseToolResult } from "../lib/muse-surface.js";
 
@@ -11,7 +12,7 @@ const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOSt
 const dates = { checkIn: day(60), checkOut: day(62), guests: 2 };
 
 type Row = Record<string, unknown>;
-type Fault = { table: string; kind: "empty body" | "query error" };
+type Fault = { table: string; kind: "empty body" | "query error"; message?: string };
 function fixture(overrides: Row = {}, rows: Record<string, Row[]> = {}, fault?: Fault) {
   const projections: string[] = [];
   const reads: string[] = [];
@@ -43,7 +44,7 @@ function fixture(overrides: Row = {}, rows: Record<string, Row[]> = {}, fault?: 
       }
       if (fault?.table === table) {
         const failed = fault.kind === "query error";
-        return { data: null, error: failed ? { message: "synthetic read failure" } : null, status: failed ? 503 : 200 };
+        return { data: null, error: failed ? { message: fault.message ?? "synthetic read failure" } : null, status: failed ? 503 : 200 };
       }
       const result = data.map(row => Object.fromEntries(columns.map(k => [k, row[k] ?? null])));
       return { data: single ? result[0] ?? null : result, error: null, status: 200 };
@@ -300,6 +301,23 @@ describe("Muse discovery with a synthetic calendar", () => {
     await checkBoth(calendar, false, { checkIn: day(last), checkOut: day(last + 2) });
     await checkBoth(fixture({ booking_window_months: 0 }), true, { checkIn: day(400), checkOut: day(402) });
   });
+  for (const table of ["properties", "property_attested_claims", "host_policies"]) {
+    it("keeps database error details out of Muse logs and replies for " + table, async () => {
+      const logs: string[] = [];
+      for (const method of ["error", "warn", "info", "log", "debug"] as const) {
+        mock.method(console, method, (...args: unknown[]) => { logs.push(format(...args)); });
+      }
+      const secret = "synthetic-private-database-detail";
+      const { run, reads } = fixture({}, {}, { table, kind: "query error", message: secret });
+      const result = await run(search, { amenities: ["pet_friendly"] });
+      assert.ok(reads.includes(table));
+      assert.equal(result.error, true);
+      assert.deepEqual(result.body, { error: table === "properties"
+        ? "Property search is temporarily unavailable. Try again shortly."
+        : "Unable to verify this request. Check the search criteria and dates." });
+      assert.equal(logs.some(line => line.includes(secret)), false);
+    });
+  }
   for (const table of ["property_date_settings", "property_smart_pricing", "bookings", "property_blocked_dates",
     "booking_locks", "property_channex_sync_state"]) {
     for (const kind of ["query error", "empty body"] as const) {
