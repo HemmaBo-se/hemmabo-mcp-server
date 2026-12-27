@@ -13,15 +13,20 @@
  * Run: npx tsx --test src/rate-limit.test.ts
  */
 
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
+import { createDecipheriv, createHmac, hkdfSync } from "node:crypto";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import {
   anonIdentifier,
   bearerIdentifier,
   checkRateLimit,
 } from "../lib/rate-limit.js";
 
+const TEST_COUNTER_KEY = "3b".repeat(32);
 const ENV = {
+  RATE_LIMIT_COUNTER_KEY: TEST_COUNTER_KEY,
   UPSTASH_REDIS_REST_URL: "https://example.upstash.io",
   UPSTASH_REDIS_REST_TOKEN: "test-token",
 };
@@ -84,6 +89,7 @@ describe("checkRateLimit env-name compatibility", () => {
 
     const result = await checkRateLimit("anon", "1.2.3.4", {
       env: {
+        RATE_LIMIT_COUNTER_KEY: TEST_COUNTER_KEY,
         UPSTASH_REDIS_KV_REST_API_URL: "https://kv.example.upstash.io",
         UPSTASH_REDIS_KV_REST_API_TOKEN: "kv-token",
       },
@@ -105,6 +111,7 @@ describe("checkRateLimit env-name compatibility", () => {
 
     await checkRateLimit("anon", "1.2.3.4", {
       env: {
+        RATE_LIMIT_COUNTER_KEY: TEST_COUNTER_KEY,
         UPSTASH_REDIS_REST_URL: "https://classic.example.upstash.io",
         UPSTASH_REDIS_REST_TOKEN: "classic-token",
         UPSTASH_REDIS_KV_REST_API_URL: "https://kv.example.upstash.io",
@@ -174,6 +181,7 @@ describe("anonymous counter privacy", () => {
     const key: string = commands[0][1];
     assert.deepEqual(commands, [["INCR", key], ["PEXPIRE", key, "65000"]]);
     assert.ok(!bodies[0].includes(env.UPSTASH_REDIS_REST_TOKEN!));
+    assert.ok(!bodies[0].includes(TEST_COUNTER_KEY));
     if (env.RATE_LIMIT_PSEUDONYM_KEY) assert.ok(!bodies[0].includes(env.RATE_LIMIT_PSEUDONYM_KEY));
     return key;
   }
@@ -183,7 +191,7 @@ describe("anonymous counter privacy", () => {
       const key = await counter(ip, 120000);
       assert.equal(key.includes(ip), false);
       assert.equal(key.includes(ip.replace(/[^A-Za-z0-9._-]/g, "_")), false);
-      assert.match(key, /^mcp:rl:anon:[a-f0-9]{64}:120000$/);
+      assert.match(key, /^mcp:rl:anon:w1:[a-f0-9]{80}$/);
     }
   });
 
@@ -192,16 +200,53 @@ describe("anonymous counter privacy", () => {
     const first = await counter(ip, 120000);
     assert.equal(first, await counter(ip, 179999));
     assert.notEqual(first, await counter("192.0.2.8", 120000));
-    assert.notEqual(first.split(":")[3], (await counter(ip, 180000)).split(":")[3]);
+    assert.notEqual(first, await counter(ip, 180000));
   });
 
   it("supports an independent key across backend credential changes", async () => {
     const ip = "192.0.2.7";
     const rotated = { ...ENV, UPSTASH_REDIS_REST_TOKEN: "second-test-token" };
     const dedicated = { RATE_LIMIT_PSEUDONYM_KEY: "independent-test-secret" };
-    assert.notEqual(await counter(ip, 0), await counter(ip, 0, rotated));
+    assert.equal(await counter(ip, 0), await counter(ip, 0, rotated));
     assert.equal(await counter(ip, 0, { ...ENV, ...dedicated }), await counter(ip, 0, { ...rotated, ...dedicated }));
     assert.notEqual(await counter(ip, 0), await counter(ip, 0, { ...ENV, ...dedicated }));
+  });
+
+  it("wraps only the minute pseudonym, using a distinct server key", async () => {
+    const ip = "192.0.2.7";
+    const macKey = "fixture-only";
+    const env = { ...ENV, RATE_LIMIT_PSEUDONYM_KEY: macKey };
+    const key = await counter(ip, 120001, env);
+    const expected = createHmac("sha256", macKey)
+      .update("hemmabo:mcp:rl:anon:v1:120000:192.0.2.7").digest();
+    assert.ok(!key.includes(expected.toString("hex")));
+    const kek = Buffer.from(hkdfSync("sha256", Buffer.from(TEST_COUNTER_KEY, "hex"),
+      "", "hemmabo:mcp:rl:v2:wrap", 32));
+    const unwrap = createDecipheriv("id-aes256-wrap", kek, Buffer.alloc(8, 0xa6));
+    const ciphertext = Buffer.from(key.split(":").at(-1)!, "hex");
+    assert.deepEqual(Buffer.concat([unwrap.update(ciphertext), unwrap.final()]), expected);
+    assert.notEqual(key, await counter(ip, 120001, { ...env, RATE_LIMIT_COUNTER_KEY: "40".repeat(32) }));
+  });
+
+  it("sends no fallback identifier and warns once for invalid production configuration", async () => {
+    const seen: unknown[] = [];
+    let requests = 0;
+    const spy = mock.method(console, "error", (...args: unknown[]) => seen.push(...args));
+    try {
+      for (const secret of [undefined, "", "ab".repeat(31), "z".repeat(64), "ab".repeat(33)]) {
+        const result = await checkRateLimit("anon", "192.0.2.7", {
+          env: { ...ENV, VERCEL_ENV: "production", RATE_LIMIT_COUNTER_KEY: secret },
+          fetch: async () => { requests++; throw new Error("unexpected request"); },
+        });
+        assert.deepEqual(result, { ok: true });
+      }
+    } finally {
+      spy.mock.restore();
+    }
+    assert.equal(requests, 0);
+    assert.equal(seen.length, 1);
+    assert.equal(JSON.parse(String(seen[0])).event, "anonymous_counter_key_unavailable");
+    assert.doesNotMatch(String(seen[0]), /192\.0\.2|test-token|abab|zzzz/);
   });
 
   it("leaves authenticated and strict buckets unchanged", async () => {
@@ -264,5 +309,25 @@ describe("bearerIdentifier", () => {
   });
   it("differs between tokens", () => {
     assert.notEqual(bearerIdentifier("Bearer aaa"), bearerIdentifier("Bearer bbb"));
+  });
+});
+
+describe("anonymous counter deployment preflight", () => {
+  it("blocks unconfigured production builds and never prints key material", () => {
+    const { buildCommand } = JSON.parse(readFileSync("vercel.json", "utf8"));
+    assert.equal(buildCommand, "node scripts/check-counter-key.mjs");
+    const run = (stage: string, key: string, backend = "UPSTASH_REDIS_REST_URL") => spawnSync(process.execPath, ["scripts/check-counter-key.mjs"], {
+      env: { VERCEL_ENV: stage, RATE_LIMIT_COUNTER_KEY: key, [backend]: "https://redis.example" }, encoding: "utf8",
+    });
+    for (const secret of ["", "invalid-key", "f".repeat(63), "g".repeat(64)]) {
+      const probe = run("production", secret);
+      assert.notEqual(probe.status, 0);
+      assert.match(probe.stderr, /Set RATE_LIMIT_COUNTER_KEY/);
+      if (secret) assert.ok(!(probe.stdout + probe.stderr).includes(secret));
+    }
+    assert.equal(run("production", TEST_COUNTER_KEY).status, 0);
+    assert.notEqual(run("production", "", "UPSTASH_REDIS_KV_REST_API_URL").status, 0);
+    assert.equal(run("production", "", "UNRELATED_TEST_URL").status, 0);
+    assert.equal(run("preview", "").status, 0);
   });
 });
