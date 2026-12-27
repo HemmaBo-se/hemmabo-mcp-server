@@ -5,9 +5,8 @@
  *   - It runs cleanly on Vercel serverless without bundler tweaks.
  *   - Upstash's REST surface is small and stable.
  *
- * Algorithm: fixed window. INCR a counter keyed by `prefix:bucket:windowStart`
- * and set EXPIRE on first increment. Cheap, accurate within ±1 window, and
- * Upstash bills per command — INCR is a single command.
+ * Algorithm: fixed window. Each pipeline increments one counter and requests
+ * a 65-second expiry. Anonymous callers share a per-IP budget across routes.
  *
  * Fail-open policy: if UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is
  * unset (local dev, tests, preview deploys without secrets), the limiter
@@ -17,6 +16,7 @@
  * Configuration (all env, all optional):
  *   UPSTASH_REDIS_REST_URL    e.g. https://us1-foo-12345.upstash.io
  *   UPSTASH_REDIS_REST_TOKEN  bearer token
+ *   RATE_LIMIT_PSEUDONYM_KEY  optional independent server secret shared by all instances
  *   RATE_LIMIT_ANON_PER_MIN   default 60
  *   RATE_LIMIT_BEARER_PER_MIN default 200
  *   RATE_LIMIT_STRICT_PER_MIN default 5    (credential endpoints)
@@ -27,6 +27,7 @@
  * fallback so the limiter works without manual env-var aliasing.
  */
 
+import { createHmac } from "node:crypto";
 import { upstashBackend, warnIfUpstashMissingInProduction } from "./upstash-config.js";
 
 // Boot-check (policy A): keep fail-open, but if this is a production deployment
@@ -108,7 +109,15 @@ export async function checkRateLimit(
   const limit = readLimit(env, kind);
   const now = (deps.now ?? Date.now)();
   const windowStart = Math.floor(now / WINDOW_MS) * WINDOW_MS;
-  const id = safeIdentifier(identifier) || "unknown";
+  const bucket = safeIdentifier(identifier) || "unknown";
+  // Rotate the pseudonym itself each minute. Keep one anonymous quota across
+  // Muse and other public routes. Prefer an independent key: the Redis
+  // provider knows the fallback credential. Treat both forms as personal data.
+  const id = kind === "anon"
+    ? createHmac("sha256", env.RATE_LIMIT_PSEUDONYM_KEY?.trim() || token)
+        .update(`hemmabo:mcp:rl:anon:v1:${windowStart}:${bucket}`)
+        .digest("hex")
+    : bucket;
   const key = `mcp:rl:${kind}:${id}:${windowStart}`;
 
   // Pipeline INCR + EXPIRE in a single round-trip. EXPIRE is idempotent —
@@ -145,7 +154,7 @@ export async function checkRateLimit(
 }
 
 /**
- * Stable, low-PII identifier for an anonymous caller. Falls back to "unknown"
+ * Raw IP for local bucketing only. Falls back to "unknown"
  * when no IP-bearing header is present (e.g. local stdin tests).
  *
  * Vercel sets x-forwarded-for; the first comma-separated value is the client.

@@ -328,6 +328,49 @@ describe("Muse surface (/mcp/muse)", () => {
 });
 
 describe("Muse HTTP transport with the Supabase client and simulated responses", () => {
+  it("enforces 429 without forwarding the source IP to the Redis pipeline", async () => {
+    const { default: handler } = await import("../api/mcp-muse.js");
+    const settings = {
+      UPSTASH_REDIS_REST_URL: "https://redis.example",
+      UPSTASH_REDIS_REST_TOKEN: "synthetic-redis-token",
+      RATE_LIMIT_ANON_PER_MIN: "1",
+    };
+    const previous = new Map(Object.keys(settings).map(k => [k, process.env[k]]));
+    const ip = "192.0.2.45";
+    const calls: string[] = [];
+    mock.method(globalThis, "fetch", async (input: string | Request | URL, init?: RequestInit) => {
+      calls.push(JSON.stringify([String(input), init]));
+      return Response.json([{ result: 2 }, { result: 1 }]);
+    });
+    const headers = new Map<string, string>();
+    let status = 0;
+    const res = {
+      setHeader(k: string, v: string) { headers.set(k, v); },
+      status(code: number) { status = code; return this; },
+      json() {}, end() {},
+    };
+    try {
+      Object.assign(process.env, settings);
+      await handler({
+        method: "POST", headers: { host: "example.test", "x-forwarded-for": ip },
+        body: { jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "hemmabo_search_properties", arguments: {} } },
+      } as never, res as never);
+      assert.equal(status, 429);
+      assert.equal(headers.get("X-RateLimit-Remaining"), "0");
+      assert.ok(Number(headers.get("Retry-After")) >= 1);
+      assert.equal(calls.length, 1);
+      assert.ok(calls[0].includes("https://redis.example/pipeline"));
+      assert.equal(calls[0].includes(ip), false);
+      assert.match(calls[0], /mcp:rl:anon:[a-f0-9]{64}:/);
+    } finally {
+      for (const [k, v] of previous) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   it("serves the same two public reads in a mixed batch with or without a legacy header", async () => {
     const { default: handler } = await import("../api/mcp-muse.js");
     const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);

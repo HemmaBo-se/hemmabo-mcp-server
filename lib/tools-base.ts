@@ -424,6 +424,7 @@ async function fetchPropertyClaims(
 async function readPropertyClaims(
   client: SupabaseClient,
   propertyIds: string[],
+  discoveryOnly = false,
 ): Promise<{ byId: Map<string, PropertyClaims>; failed: boolean }> {
   const byId = new Map<string, PropertyClaims>();
   if (propertyIds.length === 0) return { byId, failed: false };
@@ -446,7 +447,7 @@ async function readPropertyClaims(
         .range(from, to),
     );
     if (read.failed) {
-      console.error("[search] property claims query error:", read.message);
+      console.error("[search] property claims query error:", discoveryOnly ? "Details omitted" : read.message);
       return { byId: new Map<string, PropertyClaims>(), failed: true };
     }
     data.push(...read.rows);
@@ -492,6 +493,7 @@ async function readPropertyClaims(
 async function readPolicyFacts(
   client: SupabaseClient,
   propertyIds: string[],
+  discoveryOnly = false,
 ): Promise<{ byId: Map<string, PolicyFacts>; failed: boolean }> {
   const byId = new Map<string, PolicyFacts>();
   const ids = Array.from(new Set(propertyIds)).sort();
@@ -526,7 +528,7 @@ async function readPolicyFacts(
     ]);
     for (const read of [p, h, g]) {
       if (read.failed) {
-        console.error("[search] policy facts query error:", read.message);
+        console.error("[search] policy facts query error:", discoveryOnly ? "Details omitted" : read.message);
         return { byId: new Map<string, PolicyFacts>(), failed: true };
       }
     }
@@ -1091,9 +1093,8 @@ export async function executeTool(
           .range(from, to);
       });
       if (propertiesRead.failed) {
-        // The database's own error text stays in the log; the caller gets a
-        // plain sentence (the message named table and column internals).
-        console.error("[search] properties query error:", propertiesRead.message);
+        // Database errors can echo request data. Muse logs only the failure category.
+        console.error("[search] properties query error:", discoveryOnly ? "Details omitted" : propertiesRead.message);
         return toolError("Property search is temporarily unavailable. Try again shortly.");
       }
       const properties = discoveryOnly
@@ -1139,7 +1140,7 @@ export async function executeTool(
       });
       if (conditionKeys.length > 0) {
         const ids = locationMatches.map((p) => p.id);
-        const read = await readPropertyClaims(supabase, ids);
+        const read = await readPropertyClaims(supabase, ids, discoveryOnly);
         if (read.failed) {
           return toolError("The host-declared amenities cannot be read right now, so the required amenities cannot be checked. Try again shortly.");
         }
@@ -1147,7 +1148,7 @@ export async function executeTool(
         // A policy, derived or topic name needs the host's policy answers too;
         // a failed read stops the search, as for the claims.
         if (termsNeedPolicy(conditionKeys)) {
-          const policyRead = await readPolicyFacts(supabase, ids);
+          const policyRead = await readPolicyFacts(supabase, ids, discoveryOnly);
           if (policyRead.failed) {
             return toolError("The hosts' policy answers cannot be read right now, so the required conditions cannot be checked. Try again shortly.");
           }
