@@ -337,9 +337,9 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
     };
     const previous = new Map(Object.keys(settings).map(k => [k, process.env[k]]));
     const ip = "192.0.2.45";
-    const calls: string[] = [];
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
     mock.method(globalThis, "fetch", async (input: string | Request | URL, init?: RequestInit) => {
-      calls.push(JSON.stringify([String(input), init]));
+      calls.push({ url: String(input), init });
       return Response.json([{ result: 2 }, { result: 1 }]);
     });
     const headers = new Map<string, string>();
@@ -360,9 +360,9 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
       assert.equal(headers.get("X-RateLimit-Remaining"), "0");
       assert.ok(Number(headers.get("Retry-After")) >= 1);
       assert.equal(calls.length, 1);
-      assert.ok(calls[0].includes("https://redis.example/pipeline"));
-      assert.equal(calls[0].includes(ip), false);
-      assert.match(calls[0], /mcp:rl:anon:[a-f0-9]{64}:/);
+      assert.equal(calls[0].url, "https://redis.example/pipeline");
+      assert.equal(JSON.stringify(calls[0]).includes(ip), false);
+      assert.match(String(calls[0].init?.body), /mcp:rl:anon:[a-f0-9]{64}:/);
     } finally {
       for (const [k, v] of previous) {
         if (v === undefined) delete process.env[k];
