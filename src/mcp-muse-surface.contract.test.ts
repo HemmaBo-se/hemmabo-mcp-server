@@ -333,6 +333,7 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
     const settings = {
       UPSTASH_REDIS_REST_URL: "https://redis.example",
       UPSTASH_REDIS_REST_TOKEN: "synthetic-redis-token",
+      RATE_LIMIT_COUNTER_KEY: "3b".repeat(32),
       RATE_LIMIT_ANON_PER_MIN: "1",
     };
     const previous = new Map(Object.keys(settings).map(k => [k, process.env[k]]));
@@ -362,7 +363,7 @@ describe("Muse HTTP transport with the Supabase client and simulated responses",
       assert.equal(calls.length, 1);
       assert.equal(calls[0].url, "https://redis.example/pipeline");
       assert.equal(JSON.stringify(calls[0]).includes(ip), false);
-      assert.match(String(calls[0].init?.body), /mcp:rl:anon:[a-f0-9]{64}:/);
+      assert.match(String(calls[0].init?.body), /mcp:rl:anon:w1:[a-f0-9]{80}/);
     } finally {
       for (const [k, v] of previous) {
         if (v === undefined) delete process.env[k];
