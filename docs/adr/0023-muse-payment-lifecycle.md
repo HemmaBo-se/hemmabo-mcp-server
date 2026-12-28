@@ -175,10 +175,28 @@ Impossible, and held by the database write itself:
 The submitted discovery surface is unchanged. The booking, live and review switches stay closed.
 Rule 13 determines eligibility. A guest with a verified full refund can rebook immediately with
 a fresh approval of the replacement stay. There is no 35-day waiting period. The 35-day clock
-only affects future checks. An unattended new token gets `approval_required`. Only the isolated
-pilot can consume an approval today. It binds the seller, account, profile, dates, party, price,
+only affects future checks. An unattended new token gets `approval_required`. The isolated pilot and private test form can consume approval. It binds the seller, account, profile, dates, party, price,
 currency, terms, guest and request. The server rechecks the offer and the earlier payments under
-the date lock. A retry of that same completed attempt returns the original result.
+the date lock. The private form rejects a duplicate decision. A booking retry in the existing
+pilot still returns the original result.
+
+### Guest approval in the isolated checkout
+
+Run `node --import tsx scripts/muse-checkout-demo.mjs` locally. The printed loopback address
+serves only synthetic data. It cannot initiate a connection. Opening the form only prepares a
+review. Check the total, host label, dates, party size and cancellation terms, then approve
+explicitly or decline. Both decisions spend the same single-use review. An indeterminate
+result must be reconciled before another attempt. A matched processing payment returns 202.
+
+`checkoutView` takes trusted server state. Keep the booking input, token, test account and
+database outside the browser. The guest session must be authenticated, have a fixed expiry
+and a random ID, and use an independent high-entropy server secret. Use same-origin HTTPS
+and a Secure, HttpOnly, SameSite=Strict cookie outside loopback. Use `redisApprovalStore`
+with an isolated primary and restricted credentials for multiple instances. It stores keyed
+digests with a deadline and compares and deletes atomically. The deadline is the earliest of
+the original offer expiry, the session expiry and ten minutes. The form only supports test
+keys, a synthetic seller and terms it can show in full. No registration on a public route or
+connector is part of this test. Never present the synthetic seller as a real merchant.
 
 A later reversal remains possible, including after a newly authorized stay. Follow the old
 payment separately. Never cancel the new stay to clear an old balance. Monitor the original
@@ -192,8 +210,34 @@ are retained in `reconciled_from`.
 
 `needs_attention: true` in `refund_outcome` marks it. Every run of the check logs
 `muse_payments_need_attention` with the count for as long as one is open, and answers it as
-`attention_open`. The cron also answers HTTP 500 on an open alert. Actual alert delivery and
-acknowledgement must be tested separately before launch. A flag never proves repayment.
+`attention_open`. The cron also answers HTTP 500 on an open alert. An unresolved count, unfinished work,
+a sweep failure and authenticated Connect failures each raise a separate operator signal.
+A flag never proves repayment.
+
+### Operator delivery
+
+Use a dedicated, private, persistent Redis REST inbox, separate from the booking database,
+guest approval store and request caches. Supply `MUSE_ALERT_REDIS_REST_URL` and
+`MUSE_ALERT_REDIS_REST_TOKEN` to the server and the trusted operator console only. Use
+an isolated inbox per deployment and permit only the required operations on `muse:ops:v1`.
+No fallback to a shared store. No new cron. A healthy sweep makes no alert request.
+
+- On an attended operator machine, run `node --import tsx scripts/muse-alerts.mjs watch`.
+  It checks every minute, rings and displays an opaque receipt while an alert is outstanding.
+  Use `list` for one read. Exit 0 means no unread signals, 1 means unread, 2 means unavailable.
+- Check the indicated environment. For `connect` review Stripe retries, destination and key
+  mode. For `sweep` check database health and the cron response. For `unfinished` inspect the
+  queue. For `attention` follow the ledger procedure below. A signal names the category only.
+- After taking responsibility, run `node --import tsx scripts/muse-alerts.mjs ack RECEIPT`.
+  This records the latest acknowledgement per category. A later signal replaces the receipt,
+  including one arriving mid-acknowledgement. Re-read if it changed. An unresolved payment
+  will raise the alarm again. No acknowledgement changes booking or payment data.
+
+An inbox write is only a queued signal. An unavailable inbox leaves the original failure
+visible with HTTP 500 and logs `muse_alert_delivery_failed`. The console rings if it loses
+access. Before relying on it, test a real isolated end-to-end handoff to an attended operator
+and verify the acknowledgement, a failed delivery and recovery. The offline contracts use
+simulated REST responses. No operator service or external messages are enabled by this PR.
 
 For expired or cancelled unconfirmed attempts, `refund_outcome.follow_up` is rebuilt on each
 version. Outstanding amounts are minor units, net of successful refunds only. A pending
@@ -236,8 +280,13 @@ repeated or disordered events alone cannot confirm a stay or start a refund. Una
 The check every ten minutes goes on beside this and settles the same payments if the event never comes again.
 
 **Not switched on.** Events on hosts' accounts need an endpoint of their own in Stripe ("Connected accounts"),
-and its signing secret in `STRIPE_CONNECT_WEBHOOK_SECRET`. Neither exists. Until then the check every ten
-minutes finds the same things, later.
+and its separate signing secret in `STRIPE_CONNECT_WEBHOOK_SECRET`. Use the existing
+`/api/stripe-webhook` in an isolated test deployment with a test key and a dedicated test
+database. Select only `payment_intent.succeeded`, `charge.refunded`, `charge.refund.updated`,
+`refund.created`, `refund.updated` and `refund.failed`. Never reuse the platform secret.
+Check a Stripe-signed delivery, retry and refund on that same test account before launch.
+The handler verifies the original bytes, destination, account scope, timestamp and mode.
+An opposite-mode event is ignored. The ten-minute check remains independent of delivery.
 
 ## Known limits
 
@@ -246,7 +295,7 @@ minutes finds the same things, later.
   a refund made after our last look, and written down by nobody before the booking is confirmed, is found by the look that follows
   at once, before the receipt. The booking is then `confirmed_refunded`, and a person decides.
 - Between our look at Stripe and the node sending the receipt a refund can still be made. The node looks
-  again right before it sends once `hemmabo-smart-stays` #4176 is live; a refund made after that last look,
+  again right before it sends as of `hemmabo-smart-stays` #4176; a refund made after that last look,
   while the e-mail is handed over, cannot be stopped.
 - A confirmed booking that carries the node's own cancellation record is left to the node. After the node has
   cancelled one, `hemmabo_cancel_booking` says how the refund stands; `hemmabo_get_booking` says `cancelled` and
@@ -268,15 +317,16 @@ minutes finds the same things, later.
 - A Shared Payment Token can carry a referral fee, which is not HemmaBo's commission. This code does not
   read it: ADR 0024, to be decided before real payments.
 
-## Needed outside this repository
+## Outside this repository
 
-Not done here. Nothing in this repository may be called finished on the strength of these.
+The node changes in `hemmabo-smart-stays` #4176 have merged. They recheck refunds before
+sending the receipt and host notice, exclude held rows and suppress a late host notice.
+The joint test exercises the paired implementations with simulated services.
 
-| What | Where | Why |
+| Remaining check | Where | Why |
 |---|---|---|
-| **Proposed in `hemmabo-smart-stays` #4176, not merged:** read the booking's refunds again right before the receipt and the host's notice are sent, in both the direct and the hourly path | `hemmabo-smart-stays`: `supabase/functions/_shared/agent-booking-confirmation.ts`, `sendAgentBookingConfirmation` | A refund after our look. On main (`34b4146`) the function reads neither `refund_outcome` nor Stripe |
-| **The same pull request:** treat a held row (`status = 'cancelled'`) as "do not send", not as an unknown state, and leave it out of the hourly selection | the same function, and the SQL function `agent_bookings_awaiting_confirmation` (a migration) | On main it answers 503 for one: no receipt goes out, but the row is tried every hour for seven days, and 20 such rows fill the hourly page |
-| **The same pull request:** send the host's notice only when the receipt may be sent: not while it is held, and nothing once the stay is over | the same function, `hostNotice` | The host is told of a new booking also when it was refunded in the same moment |
+| An attended inbox and acknowledgement drill | Isolated operations environment | Verify actual delivery and response |
+| Private test session and one-time store | Isolated test checkout | Verify cross-instance consent with the deployed store |
 | An endpoint for connected accounts, and `STRIPE_CONNECT_WEBHOOK_SECRET` | Stripe and Vercel, by the CEO | Refunds found at once instead of by the check |
 | Check that the key may list events on a host's account | Stripe | Rule 2 after the hold |
 
@@ -308,7 +358,7 @@ clock independently of how many queues are open. With a single queue the stride
 visits every position in one cycle for a stable population.
 
 Run `npx tsx scripts/muse-load.ts --ended 5000 --confirmed 1000` for the largest
-case. The following times in hours are measured in the simulator. The two
+case in the original regression set. The following times in hours are measured in the simulator. The two
 smaller runs took longer to return the last of the three payments even though
 the entire queue got an answer sooner.
 
@@ -338,6 +388,31 @@ with four later stories, counted in the simulated Stripe's own ledger), on
 against both pairs of versions. The retry check counts every balance above one stay at retry time
 and after recovery, including interrupted requests and failed writes. A refund that failed after a
 new payment began is reported separately. An alert recorded in the database does not repay the guest.
+
+## Signed deliveries with a backlog
+
+Run `node --import tsx scripts/muse-load.ts --ended 5000 --confirmed 5000 --signed-deliveries`.
+This creates 10,000 synthetic bookings. Three have late successful payments and 5,000 newer
+success events are on the same simulated account. Deliver just the three signed events,
+then repeat them twice. These are nine deliveries, not 10,000 simultaneous requests.
+
+The unbounded history lookup reached the time limit on the third delivery after
+160 provider requests in total. Two refunds had completed at that point. With a signed
+success timestamp the first query now asks Stripe for that second, on the host account,
+and checks the event ID, mode, intent and time. A mismatch falls back to the full lookup.
+The webhook body alone can never establish when a payment succeeded.
+
+All three late charges were refunded in 12 provider requests, 2.60 simulated seconds
+from delivery. With both redeliveries the total was 24 requests, three refunds and no
+receipts. The simulation includes provider latency only. It excludes Stripe delivery delay,
+real database latency and bank processing time.
+
+The independent scheduled sweep, run with the same counts and without the delivery option,
+took 45.3 simulated hours for the three refunds and 241.5 hours for all first answers under
+repeated interruptions. The 4,997 intents held in processing stayed open and 5,261 records
+were flagged for a person. The direct delivery result does not remove this fallback
+capacity limit. A real isolated load test and an attended alarm drill remain necessary
+before launch.
 
 ## Reproducing the CPU-bound simulation
 

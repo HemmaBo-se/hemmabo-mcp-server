@@ -9,6 +9,7 @@
  * with its own database and test key only. A sweep that could not run, could not store a result, missed
  * a payment that was due, or still needs a person, answers 500, so it shows as a failed cron run.
  */
+import { notifyPaymentOps } from "../lib/muse-alerts.js";
 import { timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "./_types.js";
 import { sweepLatePayments, type SweepCounts } from "../lib/muse-booking.js";
@@ -38,21 +39,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Each environment is swept with its own database and Stripe key; neither reads the other.
   const out: Record<string, unknown> = { ran: true };
   // Side by side, and one that fails never stops the other.
-  const sweep = (deps: () => Parameters<typeof sweepLatePayments>[0]) =>
-    (async () => {
+  const sweep = async (deps: () => Parameters<typeof sweepLatePayments>[0], scope: "review" | "test" | "live" | "unknown") => {
+    try {
       const counts = await sweepLatePayments(deps());
-      // A result that the database did not store is not a quiet run.
       if (counts.failed > 0) failed = true;
-      if (sweepFailed(counts)) failed = true;
-      return counts;
-    })().catch((e) => {
-      console.error(JSON.stringify({ event: "muse_sweep_failed", error: e instanceof Error ? e.message : String(e) }));
+      else if (sweepFailed(counts)) failed = true;
+      else return counts;
+      const deliveries = await Promise.all([
+        ...(counts.attention_open ? [notifyPaymentOps("attention", scope)] : []),
+        ...(counts.unfinished ? [notifyPaymentOps("unfinished", scope)] : []),
+        ...(counts.failed ? [notifyPaymentOps("sweep", scope)] : []),
+      ]);
+      return { ...counts, alerts_queued: deliveries.every(Boolean) };
+    } catch {
+      console.error(JSON.stringify({ event: "muse_sweep_failed" }));
       failed = true;
-      return { failed: true };
-    });
+      return { failed: true, alerts_queued: await notifyPaymentOps("sweep", scope) };
+    }
+  };
+  const key = process.env.STRIPE_SECRET_KEY ?? "";
+  const mode = /^(sk|rk)_test_/.test(key) ? "test" : /^(sk|rk)_live_/.test(key) ? "live" : "unknown";
   await Promise.all([
-    sweep(museBookingDeps).then((r) => { out.production = r; }),
-    review && sweep(museReviewBookingDeps).then((r) => { out.review = r; }),
+    sweep(museBookingDeps, mode).then((r) => { out.production = r; }),
+    review && sweep(museReviewBookingDeps, "review").then((r) => { out.review = r; }),
   ]);
   res.status(failed ? 500 : 200).json(out);
 }

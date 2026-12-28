@@ -32,17 +32,20 @@
  *   - Verifies Stripe-Signature using HMAC-SHA256 with timingSafeEqual.
  *   - Rejects timestamps older than 5 minutes (replay protection per
  *     Stripe's signature spec).
- *   - Returns 400 on any verification failure. Never 401 — Stripe retries
- *     on non-2xx, and we don't want it to retry on signature failures.
+ *   - Returns 400 on verification failures and 500 on configuration or
+ *     processing errors. A retry must pass the same checks as a first delivery.
  */
 
 import type { VercelRequest, VercelResponse } from "./_types.js";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHmac, timingSafeEqual } from "crypto";
-import { MUSE_EVENTS, settleFromEvent, type MuseBookingDeps } from "../lib/muse-booking.js";
+import { notifyPaymentOps } from "../lib/muse-alerts.js";
+import { MUSE_BOOKING_SOURCE, MUSE_EVENTS, settleFromEvent, type MuseBookingDeps } from "../lib/muse-booking.js";
 import { museBookingDeps } from "./mcp.js";
 
 const FIVE_MINUTES_S = 5 * 60;
+const MAX_BODY_BYTES = 4_500_000;
+const PLATFORM_EVENTS = new Set(["payment_intent.succeeded", "payment_intent.payment_failed", "charge.refunded", "charge.refund.updated"]);
 
 // ── Supabase ─────────────────────────────────────────────────────
 
@@ -63,14 +66,18 @@ function parseSignatureHeader(header: string): { timestamp: number; signatures: 
   let timestamp: number | null = null;
   const signatures: string[] = [];
   for (const part of parts) {
-    const [k, v] = part.split("=", 2);
+    const token = part.trim();
+    const separator = token.indexOf("=");
+    if (separator <= 0) return null;
+    const k = token.slice(0, separator), v = token.slice(separator + 1);
     if (k === "t") {
+      if (timestamp !== null || !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))) return null;
       timestamp = Number(v);
     } else if (k === "v1" && v) {
       signatures.push(v);
     }
   }
-  if (timestamp === null || Number.isNaN(timestamp) || signatures.length === 0) return null;
+  if (timestamp === null || signatures.length === 0) return null;
   return { timestamp, signatures };
 }
 
@@ -93,7 +100,7 @@ function safeCompareHex(a: string, b: string): boolean {
  * `nowSeconds` is injectable so tests can run with a fixed clock.
  */
 export function verifyStripeSignature(
-  rawBody: string,
+  rawBody: string | Buffer,
   signatureHeader: string | undefined,
   secret: string,
   nowSeconds: number = Math.floor(Date.now() / 1000),
@@ -108,7 +115,8 @@ export function verifyStripeSignature(
   }
 
   const expected = createHmac("sha256", secret)
-    .update(`${parsed.timestamp}.${rawBody}`)
+    .update(`${parsed.timestamp}.`)
+    .update(rawBody)
     .digest("hex");
 
   for (const sig of parsed.signatures) {
@@ -124,28 +132,33 @@ export function verifyStripeSignature(
  * breaks signature verification because Stripe signs the exact bytes
  * sent. We must read the raw stream ourselves.
  */
-async function readRawBody(req: VercelRequest): Promise<string> {
-  // If a previous middleware already parsed the body, fall back to JSON
-  // stringify. This is a degraded path used only in tests; in prod the
-  // route is configured with bodyParser disabled (see export config).
-  if (typeof req.body === "string") return req.body;
-  if (Buffer.isBuffer(req.body)) return req.body.toString("utf8");
-  if (req.body && typeof req.body === "object") return JSON.stringify(req.body);
-
-  return await new Promise<string>((resolve, reject) => {
+async function readRawBody(req: VercelRequest): Promise<Buffer> {
+  // Read the stream before touching a framework's lazy JSON getter. Never
+  // reconstruct signed bytes from a parsed object, even for an empty stream.
+  if (req.aborted) throw new Error("Aborted webhook");
+  if (typeof req[Symbol.asyncIterator] === "function" && !req.readableEnded) {
     const chunks: Buffer[] = [];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const r = req as any;
-    r.on("data", (c: Buffer) => chunks.push(c));
-    r.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    r.on("error", reject);
-  });
+    let bytes = 0;
+    for await (const chunk of req) {
+      if (!Buffer.isBuffer(chunk)) throw new Error("Expected raw webhook bytes");
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) throw new Error("Webhook body too large");
+      chunks.push(chunk);
+    }
+    if (req.aborted) throw new Error("Aborted webhook");
+    return Buffer.concat(chunks, bytes);
+  }
+  const body: unknown = req.body;
+  const raw = typeof body === "string" ? Buffer.from(body) : body;
+  if (!Buffer.isBuffer(raw) || raw.length > MAX_BODY_BYTES) throw new Error("Expected raw webhook bytes");
+  return raw;
 }
 
 // ── Event dispatch ───────────────────────────────────────────────
 
 interface StripeEvent {
   id: string;
+  created?: number;
   type: string;
   /** The connected account the event happened on. Absent on the platform's own events. */
   account?: string;
@@ -157,133 +170,72 @@ export async function handleEvent(
   event: StripeEvent,
   deps: { supabase?: SupabaseClient; muse?: MuseBookingDeps } = {},
 ): Promise<{ status: "ok" | "ignored"; detail?: string }> {
-  const supabase = deps.supabase ?? getSupabase();
   const obj = event.data.object;
 
-  // PaymentIntent metadata.booking_id is the canonical link from Stripe to
-  // our bookings table. createCheckout() in api/acp.ts sets it. If it's
-  // missing, we cannot route the event safely — log and ignore.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const metadata = (obj as any).metadata as Record<string, string> | undefined;
+  const metadata = obj.metadata as Record<string, unknown> | undefined;
   const bookingId = metadata?.booking_id;
 
-  // The bookings this handler settles are charged on the platform account. A direct charge on a host's
-  // account (Muse) is settled by reading Stripe itself (lib/muse-booking.ts, ADR 0023): amount, currency,
-  // account and refunds are checked there. The event only says which payment to look at.
-  if (event.account || metadata?.agent_checkout === "muse") {
-    const muse = deps.muse ?? (event.account && MUSE_EVENTS.has(event.type) && !deps.supabase ? museBookingDeps() : null);
-    const status = muse ? await settleFromEvent({ type: event.type, account: event.account, livemode: event.livemode, object: obj }, muse) : "ignored";
+  // Direct charges can only be settled after reading the payment on the
+  // host's account. A Connect event never falls through to the platform.
+  if (event.account) {
+    if (!MUSE_EVENTS.has(event.type)) return { status: "ignored" };
+    const muse = deps.muse ?? (!deps.supabase ? museBookingDeps() : null);
+    const status = muse ? await settleFromEvent({
+      id: event.id, created: event.created, type: event.type, account: event.account,
+      livemode: event.livemode, object: obj,
+    }, muse) : "ignored";
     return { status, detail: status === "ok" ? "Muse booking settled from Stripe" : "direct charge on a host account: no Muse booking to settle" };
   }
+  if (!PLATFORM_EVENTS.has(event.type) || metadata?.agent_checkout === "muse" || metadata?.payment_route === "direct_charge") {
+    return { status: "ignored" };
+  }
 
+  const supabase = deps.supabase ?? getSupabase();
   switch (event.type) {
-    case "payment_intent.succeeded": {
-      if (!bookingId) return { status: "ignored", detail: "no booking_id in metadata" };
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const paymentIntentId = (obj as any).id as string;
-
-      // Transition guard (ADR 0006): this event is authoritative, but Stripe can
-      // deliver it LATE or REDELIVER it. Without a guard a succeeded event could
-      // flip an already-CANCELLED booking back to confirmed — resurrecting a stay
-      // the guest/host already ended (the exact race api/acp.ts cancel warns
-      // about). Read the current status first; only a booking still awaiting
-      // payment may be confirmed by this event.
-      const { data: existing, error: readErr } = await supabase
-        .from("bookings")
-        .select("status")
-        .eq("id", bookingId)
-        .maybeSingle();
-      if (readErr) throw new Error(`Supabase read failed: ${readErr.message}`);
-      if (!existing) return { status: "ignored", detail: `no booking row for ${bookingId}` };
-      const currentStatus = (existing as { status?: string }).status ?? "unknown";
-
-      // Already confirmed → idempotent redelivery, nothing to do.
-      if (currentStatus === "confirmed") {
-        return { status: "ok", detail: "already confirmed (idempotent redelivery)" };
-      }
-
-      // Only "pending" is confirmable. A cancelled (or any other non-pending /
-      // terminal) booking is NOT resurrected. Fail-closed & LOUD: record the
-      // anomaly with the PaymentIntent id so ops can reconcile — a charge that
-      // actually settled against a cancelled stay may need a manual refund — but
-      // do NOT write status=confirmed and do NOT touch the terminal row.
-      if (currentStatus !== "pending") {
-        console.warn(
-          JSON.stringify({
-            event: "webhook_succeeded_on_non_confirmable_booking",
-            stripeEventId: event.id,
-            bookingId,
-            currentStatus,
-            paymentIntentId,
-            ts: new Date().toISOString(),
-          })
-        );
-        return { status: "ignored", detail: `booking status '${currentStatus}' is not confirmable from a succeeded event` };
-      }
-
-      // pending → confirmed, persisting the PaymentIntent id as the refund/cancel
-      // link (relevant + safe here). The `.eq("status","pending")` compare-and-set
-      // closes the tiny window where a cancel lands between the read above and
-      // this write: it can only ever move a still-pending row.
-      const { error } = await supabase
-        .from("bookings")
-        .update({ status: "confirmed", stripe_payment_intent_id: paymentIntentId })
-        .eq("id", bookingId)
-        .eq("status", "pending");
-      if (error) throw new Error(`Supabase update failed: ${error.message}`);
-      return { status: "ok" };
-    }
-
+    case "payment_intent.succeeded":
     case "payment_intent.payment_failed": {
-      if (!bookingId) return { status: "ignored", detail: "no booking_id in metadata" };
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const paymentIntentId = (obj as any).id as string;
+      if (typeof bookingId !== "string" || !bookingId) return { status: "ignored", detail: "no booking_id in metadata" };
+      const paymentIntentId = obj.id;
+      if (typeof paymentIntentId !== "string" || !paymentIntentId.startsWith("pi_")) return { status: "ignored", detail: "no payment_intent" };
 
-      // Transition guard (mirrors the payment_intent.succeeded guard, ADR 0006):
-      // Stripe delivers events at-least-once and can deliver them late. A failed
-      // payment must only cancel a booking that is still AWAITING payment — it
-      // must never overwrite a booking that already reached confirmed (money
-      // settled) or another terminal state. Read the current status first.
+      // Booking metadata can be absent, copied or stale. Check the source
+      // stored on the row even if the event carries no Muse marker.
       const { data: existing, error: readErr } = await supabase
         .from("bookings")
-        .select("status")
+        .select("status, source")
         .eq("id", bookingId)
         .maybeSingle();
       if (readErr) throw new Error(`Supabase read failed: ${readErr.message}`);
-      if (!existing) return { status: "ignored", detail: `no booking row for ${bookingId}` };
-      const currentStatus = (existing as { status?: string }).status ?? "unknown";
+      if (!existing) return { status: "ignored", detail: "no booking row" };
+      if (existing.source === MUSE_BOOKING_SOURCE) return { status: "ignored", detail: "connected booking" };
 
-      // Already cancelled → idempotent redelivery, nothing to do.
-      if (currentStatus === "cancelled") {
-        return { status: "ok", detail: "already cancelled (idempotent redelivery)" };
+      // ADR 0006: retries are harmless and a late success or failure never
+      // overwrites a terminal state. Keep the two distinct alarms for ops.
+      const succeeded = event.type === "payment_intent.succeeded";
+      const target = succeeded ? "confirmed" : "cancelled";
+      const currentStatus = existing.status ?? "unknown";
+      if (currentStatus === target) {
+        return { status: "ok", detail: `already ${target} (idempotent redelivery)` };
       }
-
-      // Only a still-pending booking may be cancelled by a failed payment. A
-      // confirmed / completed / other terminal booking is NOT overwritten.
-      // Fail-closed & LOUD: record the anomaly with the PaymentIntent id so ops
-      // can reconcile, but do NOT write and do NOT touch the terminal row.
       if (currentStatus !== "pending") {
-        console.warn(
-          JSON.stringify({
-            event: "webhook_payment_failed_on_non_cancellable_booking",
-            stripeEventId: event.id,
-            bookingId,
-            currentStatus,
-            paymentIntentId,
-            ts: new Date().toISOString(),
-          })
-        );
-        return { status: "ignored", detail: `booking status '${currentStatus}' is not cancellable from a payment_failed event` };
+        console.warn(JSON.stringify({
+          event: succeeded ? "webhook_succeeded_on_non_confirmable_booking" : "webhook_payment_failed_on_non_cancellable_booking",
+          stripeEventId: event.id,
+          bookingId,
+          currentStatus,
+          paymentIntentId,
+          ts: new Date().toISOString(),
+        }));
+        return { status: "ignored", detail: `booking status '${currentStatus}' is not ${succeeded ? "confirmable" : "cancellable"}` };
       }
 
-      // pending → cancelled. The `.eq("status","pending")` compare-and-set closes
-      // the window where a confirm lands between the read above and this write:
-      // it can only ever move a still-pending row, never a freshly-confirmed one.
-      const { error } = await supabase
-        .from("bookings")
-        .update({ status: "cancelled" })
-        .eq("id", bookingId)
-        .eq("status", "pending");
+      // Compare both status and source at write time. Older platform rows
+      // can have a NULL source, which requires IS NULL in PostgREST.
+      const transition = succeeded
+        ? supabase.from("bookings").update({ status: "confirmed", stripe_payment_intent_id: paymentIntentId })
+        : supabase.from("bookings").update({ status: "cancelled" });
+      const update = transition.eq("id", bookingId).eq("status", "pending");
+      const { error } = await (existing.source === null ? update.is("source", null) : update.eq("source", existing.source));
       if (error) throw new Error(`Supabase update failed: ${error.message}`);
       return { status: "ok" };
     }
@@ -293,11 +245,9 @@ export async function handleEvent(
       // PaymentIntent is on .payment_intent. We map back to booking via
       // stripe_payment_intent_id (set on the booking when the charge was
       // created).
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const paymentIntentId = (obj as any).payment_intent as string | undefined;
-      if (!paymentIntentId) return { status: "ignored", detail: "no payment_intent on charge" };
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const refunds = ((obj as any).refunds?.data ?? []) as Array<{ id: string; status: string }>;
+      const paymentIntentId = obj.payment_intent;
+      if (typeof paymentIntentId !== "string" || !paymentIntentId.startsWith("pi_")) return { status: "ignored", detail: "no payment_intent on charge" };
+      const refunds = (obj.refunds as { data?: { id: string }[] } | undefined)?.data ?? [];
       const latestRefund = refunds[refunds.length - 1];
       const { error } = await supabase
         .from("bookings")
@@ -307,25 +257,25 @@ export async function handleEvent(
           refund_id: latestRefund?.id ?? null,
           refund_error: null,
         })
-        .eq("stripe_payment_intent_id", paymentIntentId);
+        .eq("stripe_payment_intent_id", paymentIntentId)
+        .or(`source.is.null,source.neq.${MUSE_BOOKING_SOURCE}`);
       if (error) throw new Error(`Supabase update failed: ${error.message}`);
       return { status: "ok" };
     }
 
     case "charge.refund.updated": {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const refund = obj as any;
-      if (refund.status !== "failed") return { status: "ignored", detail: `refund status: ${refund.status}` };
-      const paymentIntentId = refund.payment_intent as string | undefined;
-      if (!paymentIntentId) return { status: "ignored", detail: "no payment_intent on refund" };
+      if (obj.status !== "failed") return { status: "ignored" };
+      const paymentIntentId = obj.payment_intent;
+      if (typeof paymentIntentId !== "string" || !paymentIntentId.startsWith("pi_")) return { status: "ignored", detail: "no payment_intent on refund" };
       const { error } = await supabase
         .from("bookings")
         .update({
           refund_status: "failed",
-          refund_id: refund.id ?? null,
-          refund_error: refund.failure_reason ?? refund.failure_message ?? "unknown",
+          refund_id: obj.id ?? null,
+          refund_error: obj.failure_reason ?? obj.failure_message ?? "unknown",
         })
-        .eq("stripe_payment_intent_id", paymentIntentId);
+        .eq("stripe_payment_intent_id", paymentIntentId)
+        .or(`source.is.null,source.neq.${MUSE_BOOKING_SOURCE}`);
       if (error) throw new Error(`Supabase update failed: ${error.message}`);
       return { status: "ok" };
     }
@@ -338,6 +288,7 @@ export async function handleEvent(
 // ── HTTP handler ─────────────────────────────────────────────────
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ error: "Method not allowed" });
@@ -345,39 +296,78 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
   const connect = process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
-  if ((!secret && !connect) || (secret && connect && secret === connect)) {
+  if ((!secret && !connect) || secret === connect || [secret, connect].some(value => value && /\s/.test(value))) {
     console.error("Stripe webhook signing contexts are missing or not distinct");
     return res.status(500).json({ error: "Webhook not configured" });
   }
 
-  let rawBody: string;
+  const sig = req.headers["stripe-signature"];
+  if (typeof sig !== "string" || (req.headersDistinct?.["stripe-signature"]?.length ?? 0) > 1) {
+    return res.status(400).json({ error: "Invalid signature" });
+  }
+
+  let rawBody: Buffer;
   try {
     rawBody = await readRawBody(req);
   } catch {
     return res.status(400).json({ error: "Could not read body" });
   }
 
-  const sig = req.headers["stripe-signature"];
-  const sigHeader = Array.isArray(sig) ? sig[0] : sig;
   // These are independent destinations. A valid signature for one never
-  // authorizes dispatch to the other. Neither requires provisioning both.
-  const platformOk = secret && verifyStripeSignature(rawBody, sigHeader, secret).valid;
-  const connectOk = connect && verifyStripeSignature(rawBody, sigHeader, connect).valid;
-  if (!platformOk && !connectOk) return res.status(400).json({ error: "Invalid signature" });
+  // authorizes dispatch to the other. Stripe can rotate a destination's
+  // key (multiple v1 values), but the request must match just one scope.
+  const now = Math.floor(Date.now() / 1000);
+  const platformOk = !!secret && verifyStripeSignature(rawBody, sig, secret, now).valid;
+  const connectOk = !!connect && verifyStripeSignature(rawBody, sig, connect, now).valid;
+  if (platformOk === connectOk) return res.status(400).json({ error: "Invalid signature" });
 
   let event: StripeEvent;
   try {
-    event = JSON.parse(rawBody) as StripeEvent;
+    event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBody)) as StripeEvent;
   } catch {
     return res.status(400).json({ error: "Invalid JSON" });
   }
 
-  if (!event || !event.data?.object || typeof event.id !== "string" || typeof event.type !== "string") {
+  if (!event?.data?.object || typeof event.data.object !== "object" || Array.isArray(event.data.object) ||
+      typeof event.id !== "string" || !event.id.trim() || typeof event.type !== "string" || !event.type.trim()) {
     return res.status(400).json({ error: "Invalid event" });
   }
   const hostEvent = "account" in event;
   if (hostEvent ? (!connectOk || typeof event.account !== "string" || !/^acct_[a-zA-Z0-9]+$/.test(event.account)) : !platformOk) {
     return res.status(400).json({ error: "Invalid event scope" });
+  }
+
+  if ((hostEvent ? MUSE_EVENTS : PLATFORM_EVENTS).has(event.type)) {
+    const obj = event.data.object;
+    if (typeof event.livemode !== "boolean" || ("livemode" in obj && obj.livemode !== event.livemode)) {
+      return res.status(400).json({ error: "Invalid event mode" });
+    }
+    // A Connect destination can receive test deliveries in production.
+    // Never use the other mode's data or route these to the review tenant.
+    const key = /^(?:sk|rk)_(live|test)_\S+$/.exec(process.env.STRIPE_SECRET_KEY ?? "");
+    if (!key) {
+      if (hostEvent) await notifyPaymentOps("connect", "unknown");
+      return res.status(500).json({ error: "Webhook mode not configured" });
+    }
+    if (event.livemode !== (key[1] === "live")) {
+      return res.status(200).json({ received: true, event_id: event.id, status: "ignored" });
+    }
+
+    const kind = event.type.startsWith("payment_intent.") ? "payment_intent" : event.type === "charge.refunded" ? "charge" : "refund";
+    if ("object" in obj && obj.object !== kind) return res.status(400).json({ error: "Invalid payment object" });
+    // Handle a Stripe expandable reference without trusting the embedded
+    // payment state. The Connect path still reads it on the host account.
+    if (kind !== "payment_intent" && obj.payment_intent && typeof obj.payment_intent === "object") {
+      const expanded = obj.payment_intent as Record<string, unknown>;
+      if (expanded.object !== "payment_intent" || expanded.livemode !== event.livemode || !expanded.id) {
+        return res.status(400).json({ error: "Invalid payment reference" });
+      }
+      obj.payment_intent = expanded.id;
+    }
+    const pi = kind === "payment_intent" ? obj.id : obj.payment_intent;
+    if ((kind === "payment_intent" || pi != null) && (typeof pi !== "string" || !/^pi_[a-zA-Z0-9_]+$/.test(pi))) {
+      return res.status(400).json({ error: "Invalid payment reference" });
+    }
   }
 
   try {
@@ -387,6 +377,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Re-throw to Stripe by returning 500 — Stripe will retry. We log so
     // the failure is observable.
     console.error(JSON.stringify({ event: "stripe_webhook_processing_failed", type: event.type }));
+    if (hostEvent) await notifyPaymentOps("connect", event.livemode ? "live" : "test");
     return res.status(500).json({ error: "Webhook processing failed" });
   }
 }
