@@ -65,6 +65,35 @@ describe("payment retry after a reversal", () => {
     assert.equal(w.row.refund_outcome.refunded_at, new Date(w.clock).toISOString());
     assert.equal(w.creates.length, 1);
   });
+  for (const status of ["succeeded", "pending", "canceled", "failed", "requires_action", "partial"]) {
+    it("host cancelled a confirmed booking, refund " + status + ": recheck before accepting new consent", async () => {
+      const w = world();
+      assert.equal(body(await bookStay(ARGS, w.deps)).status, "confirmed");
+      assert.equal(w.row.payment_route, "direct_charge");
+      w.row.status = "cancelled";
+      w.row.refund_outcome = { running: true };
+      w.refunds.push({
+        id: "re_host", object: "refund", payment_intent: w.intents[0].id,
+        amount: status === "partial" ? MINOR / 2 : MINOR,
+        status: status === "partial" ? "succeeded" : status,
+      });
+      const full = status === "succeeded";
+      const before = w.clock;
+      assert.equal(body(await bookStay(again, w.deps)).error, full ? "approval_required" : "earlier_payment_unsettled");
+      assert.equal(w.creates.length, 1);
+      await approveRebooking(w.deps, again);
+      const next = body(await bookStay(again, w.deps));
+      if (full) {
+        assert.equal(next.status, "confirmed");
+        assert.equal(body(await bookStay(again, w.deps)).booking_id, next.booking_id);
+      } else {
+        assert.equal(next.error, "earlier_payment_unsettled");
+      }
+      assert.equal(w.clock, before);
+      assert.deepEqual([w.creates.length, w.refunds.length, w.row.status], [full ? 2 : 1, 1, "cancelled"]);
+      assert.equal(w.sent.filter((s) => s.url.endsWith("/v1/refunds")).length, 0);
+    });
+  }
   it("another guest can book these nights", async () => {
     const w = await refunded();
     assert.equal(body(await bookStay({ ...again, guest_email: "another@example.test" }, w.deps)).status, "confirmed");

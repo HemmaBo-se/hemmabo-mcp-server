@@ -1970,7 +1970,7 @@ const EARLIER_BUDGET_MS = 8_000;
 /**
  * The one rule for a new charge, asked of an earlier attempt by the same guest that this call has just read at
  * Stripe. Yes in two cases, and no in every other, also those nobody has thought of:
- *   - the whole payment is still verified after its observation window, with a fresh read now;
+ *   - a fresh read verifies a full refund. Rebooking then requires separate guest consent.
  *   - it is shown that nothing was charged and nothing can be, and no look has ever shown money.
  */
 function mayChargeAgain(row: JsonRecord): boolean {
