@@ -57,7 +57,7 @@ if (parentPort && workerData?.job === "connect-receiver") {
         obj.status !== "succeeded" || obj.application_fee_amount !== null || obj.transfer_data !== null ||
         (payment ? obj.object !== "payment_intent" || obj.amount_received !== 1000 :
           obj.object !== "charge" || obj.paid !== true || obj.captured !== true || obj.amount_captured !== 1000 ||
-          obj.refunded !== true || obj.amount_refunded !== 1000)) return { code: 422 };
+          obj.refunded !== true || obj.amount_refunded !== 1000)) return { code: 422, payment };
 
     // The full handler verifies the same bytes a second time and must reach
     // the Connect booking lookup. An unrelated ignored event is insufficient.
@@ -66,7 +66,7 @@ if (parentPort && workerData?.job === "connect-receiver") {
     const res = { setHeader() {}, status(n) { code = n; return res; }, json(value) { answer = value; } };
     await handler({ method: "POST", body, headers: { "stripe-signature": sig } }, res);
     if (code !== 200 || answer?.received !== true || answer.event_id !== e.id || answer.status !== "ignored" ||
-        lookups === before || ledger.rows.length || ledger.sent.length || ledger.mails.length) return { code: 500 };
+        lookups === before || ledger.rows.length || ledger.sent.length || ledger.mails.length) return { code: 500, payment };
     return { code: 200, event: e.id, payment, pi, ch };
   }
   parentPort.on("message", async message => {
@@ -100,15 +100,25 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
 
   const path = "/" + randomBytes(24).toString("hex");
   const ready = deferred(), matched = deferred();
+  // Diagnostics contain bounded flags only. No raw CLI or provider strings
+  // are copied out, even when the target never arrives or the worker exits.
+  const flags = new Set();
+  const diagnostics = () => ({
+    snapshot: flags.has("snapshot"), http: flags.has("http"), signature: flags.has("signature"),
+    scope: flags.has("scope"), paymentShape: flags.has("paymentShape"), refundShape: flags.has("refundShape"),
+    handler: flags.has("handler"), payment: flags.has("payment"), refund: flags.has("refund"),
+    transportError: flags.has("transportError"), invalidSignature: flags.has("invalidSignature"),
+  });
   const pending = new Map(), seen = new Map(), pairs = new Map();
   let child, worker, home, closing, stopped = false, armed = false;
-  let seq = 0, target, deadline, lifetime, waitTimer;
+  let seq = 0, target, expectedCharge, deadline, lifetime, waitTimer;
   const respond = (res, code) => { res.writeHead(code, { "Cache-Control": "no-store" }); res.end(); };
 
   const server = http.createServer({ requestTimeout: 10_000, headersTimeout: 5000 }, async (req, res) => {
     try {
       if (stopped || !armed || req.url !== path || req.method !== "POST" ||
           req.socket.remoteAddress !== "127.0.0.1") return respond(res, 404);
+      flags.add("http");
       const sig = req.headers["stripe-signature"];
       if (typeof sig !== "string" || req.headersDistinct["stripe-signature"]?.length !== 1) return respond(res, 400);
       const chunks = [];
@@ -158,7 +168,12 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
     const res = pending.get(seq);
     if (!res || stopped) return;
     pending.delete(seq);
+    if (code === 400) flags.add("invalidSignature");
+    else flags.add("signature");
+    if (code !== 400 && code !== 403) flags.add("scope");
+    if (code === 200 || code === 500) flags.add(payment ? "paymentShape" : "refundShape");
     if (code !== 200) return respond(res, code);
+    flags.add("handler");
     const identity = [payment, pi, ch].join("/");
     const pair = pairs.get(pi) ?? { ch, payment: false, refund: false };
     if ((seen.has(event) && seen.get(event) !== identity) || pair.ch !== ch || seen.size >= 128) {
@@ -170,7 +185,14 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
     pair[payment ? "payment" : "refund"] = true;
     pairs.set(pi, pair);
     respond(res, 200);
-    if (pi === target && pair.payment && pair.refund) matched.resolve(true);
+    observe(pi, pair);
+  }
+
+  function observe(pi, pair) {
+    if (!pair || pi !== target || (expectedCharge && expectedCharge !== pair.ch)) return;
+    if (pair.payment) flags.add("payment");
+    if (pair.refund) flags.add("refund");
+    if (pair.payment && pair.refund) matched.resolve(true);
   }
 
   function launch() {
@@ -180,7 +202,7 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
     // Stripe CLI v1.57.0 defaults to all accounts. Filter locally before
     // forwarding Connect events and suppress both update checks.
     child = childProcess.spawn("stripe", ["listen", "--events", paid + "," + refunded,
-      "--forward-connect-to", url, "--events-from", "@accounts", "--color", "off", "--skip-update"], {
+      "--forward-connect-to", url, "--events-from", "@accounts", "--color", "off", "--skip-update", "--latest"], {
       cwd: home, stdio: ["ignore", "pipe", "pipe"], shell: false,
       env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, LANG: "C", NO_COLOR: "1",
         STRIPE_NO_AUTO_UPDATE: "1", STRIPE_CLI_TELEMETRY_OPTOUT: "1",
@@ -194,7 +216,12 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
       let tail = "";
       stream.on("error", close);
       stream.setEncoding("utf8").on("data", chunk => {
-        if (stopped || supplied) return;
+        if (stopped) return;
+        if (supplied) {
+          if (/-->.*(?:payment_intent\.succeeded|charge\.refunded)/.test(chunk)) flags.add("snapshot");
+          if (/failed to post|connection error/i.test(chunk)) flags.add("transportError");
+          return;
+        }
         tail = (tail + chunk).slice(-4096);
         const found = tail.match(/webhook signing secret is\s+(whsec_[A-Za-z0-9_]{12,})(?=[\s.)\x1b])/i);
         if (!found) return;
@@ -238,16 +265,16 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
     throw failed();
   }
 
-  async function waitForPaymentAndRefund(piId, timeoutMs = 90_000) {
-    if (stopped || target || !intent(piId) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw failed();
+  async function waitForPaymentAndRefund(piId, timeoutMs = 90_000, chId) {
+    if (stopped || target || !intent(piId) || (chId !== undefined && !charge(chId)) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw failed();
     target = piId;
-    const pair = pairs.get(target);
-    if (pair?.payment && pair.refund) matched.resolve(true);
+    expectedCharge = chId;
+    observe(target, pairs.get(target));
     waitTimer = setTimeout(close, timeoutMs);
     const ok = await matched.promise;
     clearTimeout(waitTimer);
     if (!ok || stopped) throw failed();
     return { payment: true, refund: true };
   }
-  return { waitForPaymentAndRefund, close };
+  return { waitForPaymentAndRefund, close, diagnostics };
 }

@@ -174,7 +174,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
     check(res.status === 200 && !res.redirected);
     return res.json();
   }
-  let listener, intent, booking;
+  let listener, intent, booking, charge;
   function created(pi, row) {
     owned(pi, row);
     check(!intent || intent === pi.id);
@@ -228,6 +228,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
         const pi = await read();
         paid(pi, booking);
         check(pi.id === intent && pi.latest_charge.refunded === false && pi.latest_charge.amount_refunded === 0);
+        charge = pi.latest_charge.id;
         const history = () => call("refunds?payment_intent=" + intent + "&limit=100", account);
         const before = await history();
         check(before.object === "list" && before.has_more === false && Array.isArray(before.data) && !before.data.length);
@@ -246,8 +247,19 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
       });
     }
     await step("signed Connect payment and refund for this intent", async () => {
-      const pair = await listener.waitForPaymentAndRefund(intent, 90_000);
-      check(pair?.payment === true && pair.refund === true);
+      try {
+        const pair = await listener.waitForPaymentAndRefund(intent, 90_000, charge);
+        check(pair?.payment === true && pair.refund === true);
+      } catch {
+        // Use fixed labels only. The workflow adds boolean fields to the
+        // annotation, so the exact boundary is visible without raw logs.
+        const flags = listener.diagnostics?.();
+        if (flags) for (const name of ["snapshot", "http", "signature", "scope", "paymentShape",
+          "refundShape", "handler", "payment", "refund", "transportError", "invalidSignature"]) {
+          report.steps.at(-1)[name] = flags[name] === true;
+        }
+        check(false);
+      }
     });
     report.ok = true;
   } catch {

@@ -42,7 +42,7 @@ function fakeCLI(fail = false) {
     assert.ok(!JSON.stringify(args).includes(key));
     target = new URL(args[4]);
     assert.deepEqual(args, ["listen", "--events", "payment_intent.succeeded,charge.refunded", "--forward-connect-to",
-      target.href, "--events-from", "@accounts", "--color", "off", "--skip-update"]);
+      target.href, "--events-from", "@accounts", "--color", "off", "--skip-update", "--latest"]);
     assert.equal(target.hostname, "127.0.0.1");
     assert.match(target.pathname, /^\/[a-f0-9]{48}$/);
     assert.equal(options.shell, false);
@@ -110,7 +110,7 @@ describe("isolated Connect delivery verifier", () => {
     assert.equal(await send(event(refund)), 200);
     assert.equal(await send(event(refund)), 200);
     assert.equal(await send(event(payment)), 200);
-    assert.deepEqual(await listener.waitForPaymentAndRefund(pi, 2000), { payment: true, refund: true });
+    assert.deepEqual(await listener.waitForPaymentAndRefund(pi, 2000, ch), { payment: true, refund: true });
     await assert.rejects(listener.waitForPaymentAndRefund(pi, 2000), /No verified/);
     await Promise.all([listener.close(), listener.close()]);
     assert.equal(globalThis.fetch, before);
@@ -142,6 +142,17 @@ describe("isolated Connect delivery verifier", () => {
     assert.equal(server.listening, false);
   });
 
+  it("requires the actual API charge and reveals only flags on timeout", async () => {
+    const listener = await start();
+    assert.equal(await send(event(payment), { wrong: true }), 400);
+    assert.equal(await send(event(payment)), 200);
+    assert.equal(await send(event(refund)), 200);
+    await assert.rejects(listener.waitForPaymentAndRefund(pi, 25, "ch_Another"), /No verified/);
+    assert.deepEqual(listener.diagnostics(), {
+      snapshot: false, http: true, signature: true, scope: true, paymentShape: true, refundShape: true,
+      handler: true, payment: false, refund: false, transportError: false, invalidSignature: true,
+    });
+  });
   it("closes on a conflicting event identity or charge", async () => {
     const listener = await start();
     assert.equal(await send(event(payment)), 200);

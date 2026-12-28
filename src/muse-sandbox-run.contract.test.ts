@@ -202,7 +202,7 @@ describe("Isolated Stripe sandbox runner", () => {
       assert.equal(list.url.searchParams.get("limit"), "100");
     }
     assert.deepEqual(f.observers, [{ key, account: accounts.host }]);
-    assert.deepEqual(f.waits, [[intent, 90000]]);
+    assert.deepEqual(f.waits, [[intent, 90000, charge]]);
     assert.equal(f.closes, 1);
   });
 
