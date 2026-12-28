@@ -5,6 +5,7 @@
  * The on-call console runs outside the MCP server and has no booking access.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { alertTestOperator } from "./test-operator.js";
 
 const causes = ["connect", "attention", "unfinished", "sweep"] as const;
 type Cause = typeof causes[number];
@@ -41,6 +42,9 @@ async function command(...args: (string | number)[]): Promise<unknown> {
 /** Delivery to the inbox is independent of the failing Stripe or cron response. */
 export async function notifyPaymentOps(cause: Cause, scope: Scope): Promise<boolean> {
   const name = scope + ":" + cause;
+  // An email handoff must never count as a Redis write or human acknowledgement.
+  const relay = scope === "test" && field.test(name) && process.env.TEST_OPS_URL
+    ? alertTestOperator(cause) : undefined;
   try {
     if (!field.test(name)) throw failed();
     const id = randomBytes(16).toString("hex");
@@ -50,6 +54,11 @@ export async function notifyPaymentOps(cause: Cause, scope: Scope): Promise<bool
   } catch {
     console.error(JSON.stringify({ event: "muse_alert_delivery_failed" }));
     return false;
+  } finally {
+    if (relay) {
+      const status = await relay;
+      if (status !== "delivered") console.error(JSON.stringify({ event: "test_operator_delivery", status }));
+    }
   }
 }
 
