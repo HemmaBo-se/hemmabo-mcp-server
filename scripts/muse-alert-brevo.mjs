@@ -3,38 +3,52 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { readPaymentAlerts } from "../lib/muse-alerts.ts";
+import { paymentAlertReference, readPaymentAlerts } from "../lib/muse-alerts.ts";
+import { address, preflight, sendTestAlert, wasDelivered } from "./muse-brevo-channel.mjs";
 
 const inbox = "muse:ops:v1";
 const journal = "{muse:ops:v1}:brevo:test:v1"; // same Redis hash slot as inbox
 const enabled = "send-test-alerts-free";
 const unavailable = () => new Error("Test alert transport unavailable");
 
-// Store at most one marker per test class. Only claim the exact current open
-// receipt. The marker has NO TTL. A crash even before POST requires a human
-// check, since a lost POST acknowledgement is indistinguishable on restart.
-// Only the storm limiter expires (4 classes x 48 attempts per 24 hours).
+// Store one attempt marker and one delivery receipt per test class.
+// Retain the accepted marker so older workers cannot resend on rollback.
+// Only claim the current open receipt. The markers have no TTL. Even a
+// crash before POST needs review since a lost reply looks the same.
+// The cooldown, private delivery lookup and poll lock are separate TTL keys.
 const DECIDE = `local op, field, receipt = ARGV[1], ARGV[2], ARGV[3]
 local mark = redis.call("HGET", KEYS[2], field)
 if op == "finish" then
   if mark ~= "attempted:" .. receipt then return "changed" end
+  redis.call("SET", KEYS[4], ARGV[4], "EX", 3600)
+  redis.call("SET", KEYS[5], "1", "EX", 50)
   redis.call("HSET", KEYS[2], field, "accepted:" .. receipt)
   return "accepted"
 end
 if redis.call("HGET", KEYS[1], field) ~= receipt then return "changed" end
-if mark == "accepted:" .. receipt then return "accepted" end
-if mark == "attempted:" .. receipt then return "uncertain" end
+if op == "delivered" then
+  if mark ~= "accepted:" .. receipt then return "changed" end
+  if redis.call("GET", KEYS[4]) ~= ARGV[4] then return "changed" end
+  redis.call("HSET", KEYS[2], "delivered:" .. field, receipt)
+  redis.call("DEL", KEYS[4])
+  return "delivered"
+end
+if mark == "accepted:" .. receipt and redis.call("HGET", KEYS[2], "delivered:" .. field) == receipt then
+  return "delivered"
+end
+if op == "inspect" and mark == "accepted:" .. receipt then
+  local lookup = redis.call("GET", KEYS[4])
+  if lookup and redis.call("SET", KEYS[5], "1", "EX", 50, "NX") then
+    return {"lookup", lookup}
+  end
+end
+if mark == "attempted:" .. receipt or mark == "accepted:" .. receipt then return "uncertain" end
 if redis.call("EXISTS", KEYS[3]) == 1 then return "deferred" end
 if op == "inspect" then return "ready" end
 if op ~= "claim" then return "invalid" end
 redis.call("SET", KEYS[3], "1", "EX", 1800)
 redis.call("HSET", KEYS[2], field, "attempted:" .. receipt)
 return "claimed"`;
-
-function address(value) {
-  return typeof value === "string" && value.length <= 254 && value.split("@")[0].length <= 64 &&
-    /^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(value);
-}
 
 function config() {
   const { MUSE_BREVO_ENABLE: gate, MUSE_BREVO_API_KEY: apiKey, MUSE_BREVO_FROM: from,
@@ -45,64 +59,48 @@ function config() {
   return { apiKey, from, to, url, token };
 }
 
-async function request(url, headers, body, expected) {
-  const result = await fetch(url, {
-    method: body ? "POST" : "GET", headers: { ...headers, "Content-Type": "application/json" },
-    body: body && JSON.stringify(body), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
-  });
-  if (result.status !== expected || result.redirected) throw unavailable();
-  const data = await result.json();
-  if (!data || typeof data !== "object" || Array.isArray(data) || "error" in data) throw unavailable();
-  return data;
-}
-
-async function decide(c, alert, op) {
+async function decide(c, alert, op, lookup = "") {
   const { name, id, at } = alert;
-  const command = ["EVAL", DECIDE, 3, inbox, journal, journal + ":" + name, op, name, id + ":" + at];
-  const reply = await request(c.url, { Authorization: "Bearer " + c.token }, command, 200);
-  if (Object.keys(reply).length !== 1 || !Object.hasOwn(reply, "result")) throw unavailable();
+  const command = ["EVAL", DECIDE, 5, inbox, journal, journal + ":" + name,
+    journal + ":lookup:" + name, journal + ":poll:" + name, op, name, id + ":" + at, lookup];
+  const response = await fetch(c.url, {
+    method: "POST", headers: { Authorization: "Bearer " + c.token, "Content-Type": "application/json" },
+    body: JSON.stringify(command), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
+  });
+  if (response.status !== 200 || response.redirected) throw unavailable();
+  const reply = await response.json();
+  if (!reply || Object.keys(reply).length !== 1 || !Object.hasOwn(reply, "result")) throw unavailable();
   return reply.result;
 }
 
-const brevo = (c, path, body) => request("https://api.brevo.com/v3/" + path,
-  { "api-key": c.apiKey }, body, body ? 201 : 200);
+// Keep the provider ID only in a private, expiring lookup. Bind the lookup
+// to this receipt and route without storing either mailbox in Redis.
+function bind(c, alert, messageId) {
+  const digest = createHash("sha256").update(JSON.stringify([
+    alert.name, alert.id, alert.at, c.from, c.to, messageId,
+  ])).digest("hex");
+  return digest + ":" + messageId;
+}
 
-async function preflight(c) {
-  // Free email plan only. The documented separate SMS entry is not email credit.
-  // Never rely on the numeric balance alone. Prepaid replaces daily free sends.
-  const account = await brevo(c, "account");
-  const plans = account.plan;
-  if (account.enterprise !== false || account.relay?.enabled !== true ||
-      !Array.isArray(plans) || plans.some(p => p?.type !== "free" && p?.type !== "sms")) throw unavailable();
-  const free = plans.filter(p => p.type === "free");
-  if (free.length !== 1 || free[0].creditsType !== "sendLimit" || !Number.isInteger(free[0].credits) ||
-      free[0].credits < 1 || free[0].credits > 300) throw unavailable();
-  const verticals = account.planVerticals;
-  if (verticals !== undefined && (!Array.isArray(verticals) || !verticals.length ||
-      verticals.some(p => p?.planType !== "free" || p.status !== "active"))) throw unavailable();
-
-  const { senders } = await brevo(c, "senders");
-  if (!Array.isArray(senders)) throw unavailable();
-  const matches = senders.filter(s => typeof s?.email === "string" && s.email.toLowerCase() === c.from.toLowerCase());
-  if (matches.length !== 1 || matches[0].active !== true) throw unavailable();
+async function confirm(c, alert, lookup, retry) {
+  if (typeof lookup !== "string" || lookup.length > 385) return "uncertain";
+  const messageId = lookup.slice(65);
+  if (bind(c, alert, messageId) !== lookup) return "uncertain";
+  try {
+    if (await wasDelivered(c, messageId, retry) !== true) return "uncertain";
+  } catch {
+    return "uncertain";
+  }
+  if (await decide(c, alert, "delivered", lookup) !== "delivered") throw unavailable();
+  return "delivered";
 }
 
 async function send(c, alert) {
-  const reference = createHash("sha256").update(alert.id).digest("hex").slice(0, 12);
-  const reply = await brevo(c, "smtp/email", {
-    sender: { email: c.from }, to: [{ email: c.to }],
-    subject: "HemmaBo test payment alert",
-    textContent: [
-      "Test only. Check the private operator inbox.",
-      "Signal " + alert.name.slice(5),
-      "Time " + new Date(alert.at).toISOString(),
-      "Reference " + reference,
-      "Acknowledge the current alert in the console after investigation.",
-    ].join("\n"),
-    headers: { idempotencyKey: randomUUID() },
-  });
-  if (typeof reply.messageId !== "string" || !reply.messageId.trim() || "messageIds" in reply) throw unavailable();
-  if (await decide(c, alert, "finish") !== "accepted") throw unavailable();
+  const reference = paymentAlertReference(alert.id);
+  const messageId = await sendTestAlert(c, { name: alert.name, reference }, randomUUID());
+  const lookup = bind(c, alert, messageId);
+  if (await decide(c, alert, "finish", lookup) !== "accepted") throw unavailable();
+  return confirm(c, alert, lookup, false);
 }
 
 // Explicit private command, also callable by offline contract tests. Provider
@@ -120,19 +118,21 @@ export async function runPass(action) {
     let status = "idle";
     for (const alert of open) {
       let state = await decide(c, alert, "inspect");
-      if (state === "ready") {
+      if (Array.isArray(state) && state.length === 2 && state[0] === "lookup") {
+        state = await confirm(c, alert, state[1], true);
+        if (state === "delivered" && status === "idle") status = "delivered";
+      } else if (state === "ready") {
         await preflight(c);
         state = await decide(c, alert, "claim");
         if (state === "claimed") {
-          await send(c, alert);
-          if (status === "idle") status = "accepted";
-          continue;
+          state = await send(c, alert);
+          if (state === "delivered" && status === "idle") status = "delivered";
         }
       }
       if (state === "uncertain") status = "uncertain";
       else if (state === "deferred") {
         if (status !== "uncertain") status = "deferred";
-      } else if (state !== "accepted" && state !== "changed") throw unavailable();
+      } else if (state !== "delivered" && state !== "changed") throw unavailable();
     }
     return status;
   } catch {

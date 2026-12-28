@@ -11,13 +11,13 @@ Give this isolated process only these settings through a private secret manager.
 | Setting | Meaning |
 | --- | --- |
 | `MUSE_BREVO_ENABLE` | Exact opt-in value `send-test-alerts-free`. Omit to disable. |
-| `MUSE_BREVO_API_KEY` | Dedicated operator key for the approved Brevo account. Needs account and sender reads plus transactional sending. |
+| `MUSE_BREVO_API_KEY` | Dedicated operator key for the approved Brevo account. Needs account, sender and transactional event reads plus transactional sending. |
 | `MUSE_BREVO_FROM` | Single plain mailbox matching one active Brevo sender. |
 | `MUSE_BREVO_TO` | Single approved test operator mailbox. No display names or lists. |
 | `MUSE_ALERT_REDIS_REST_URL` | Existing private inbox HTTPS REST endpoint at the approved Upstash host. |
 | `MUSE_ALERT_REDIS_REST_TOKEN` | Dedicated restricted operator credential for this store. |
 
-The process reads `muse:ops:v1` via HGETALL and HGET. It uses atomic EVAL with HGET, HSET, EXISTS and SET EX for `{muse:ops:v1}:brevo:test:v1` and its four class cooldown keys. Restrict key access and commands where supported. The code never writes to the original inbox and never uses HDEL. Use a persistent store without eviction. Keep the console and worker on the same authoritative store. Storage loss, rollback or copying the inbox to another store defeats deduplication.
+The process reads `muse:ops:v1` via HGETALL and HGET. It uses atomic EVAL with HGET, HSET, GET, EXISTS, SET (EX and NX) and DEL. Restrict writes to `{muse:ops:v1}:brevo:test:v1` and its per-class cooldown, lookup and poll keys. DEL removes only the private lookup after confirmed delivery. Restrict key access and commands where supported. The code never writes to the original inbox and never uses HDEL. Use a persistent store without eviction. Keep the console and worker on the same authoritative store. Storage loss, rollback or copying the inbox to another store defeats deduplication.
 
 ## Operator commands
 
@@ -35,11 +35,21 @@ Stop the supervised process and remove the opt-in setting to disable it. No conf
 
 ## Delivery and recovery
 
-Each plain-text test message contains the failure class, UTC time and a short SHA-256 reference. It contains no guest details, location, booking or payment identifiers, links or acknowledgement capability. Match the class and timestamp against the private terminal. The sender and recipient go only to the configured email service as routing addresses.
+Each plain-text test message contains only the failure class and a short SHA-256 reference under a TESTLARM subject. It contains no guest details, location, booking or payment identifiers, links or acknowledgement capability. Match the class and reference against the private terminal. Only the full private receipt works for acknowledgement. The sender and recipient go only to the configured email service as routing addresses.
 
-Before each request, the worker requires an enabled relay, one free email plan with an integer send limit from 1 through 300, no conflicting paid or inactive plans and one active matching sender. A separate SMS entry provides no email entitlement. The process never buys credits or changes plans. A cooldown of 30 minutes per class limits this worker to at most 192 attempts per 24 hours in one intact store. A replaced signal waits until that class is eligible. Keep the operator console active during this delay.
+Before each send, the worker requires an enabled relay, one free email plan with an integer send limit from 1 through 300, no conflicting paid or inactive plans and one active matching sender. A separate SMS entry provides no email entitlement. The process never buys credits or changes plans. A cooldown of 30 minutes per class limits this worker to at most 192 attempts per 24 hours in one intact store. A replaced signal waits until that class is eligible. Keep the operator console active during this delay.
 
-Redis rechecks the exact open receipt and records a durable attempt before the external POST. Provider acceptance requires HTTP 201 and a message identifier. Acceptance does not prove delivery, reading or human resolution. A lost acknowledgement, refusal or crash after claiming may leave the attempt uncertain. It is never automatically repeated for that receipt, even after restart or cooldown. Inspect the console and provider history. Do not clear the journal to force a resend. Only a human can acknowledge the current receipt. New occurrences replace the current receipt and invalidate a stale acknowledgement.
+Redis rechecks the exact open receipt and records a durable attempt before the external POST. A successful account and sender check allows a single attempt on that route for 15 seconds. The worker distinguishes three states.
+
+| State | Evidence and recovery |
+| --- | --- |
+| Attempted | Redis holds the claim. An ambiguous POST or a lost acceptance record requires operator investigation. The worker will never repeat that POST for this receipt. |
+| Accepted | Brevo returned HTTP 201 and a single valid message ID. The worker checks for a matching delivery event up to four times at first. Later passes can retry the status read once per 50 seconds per class, including after a restart. Missing evidence remains uncertain. |
+| Delivered | Brevo returned a delivered event for the exact ID and recipient, and Redis still holds the same open receipt and lookup. The accepted marker stays in place for older workers. The separate delivery record holds the receipt. |
+
+The private lookup holds the provider message ID and a digest binding it to the receipt and email route. It expires after one hour, or is removed after confirmed delivery. Restrict access to Redis and its backups. The permanent markers contain no provider ID or mailbox. A change of route, missing lookup or legacy accepted record requires manual inspection of provider history. Never clear a marker to force a resend.
+
+Delivery does not establish that a person has read the message. Investigate in the private console and acknowledge only the current receipt. New occurrences replace the current receipt and invalidate a stale acknowledgement. Keep the console attended even if the worker has no pending email.
 
 ## Provider references
 
@@ -49,3 +59,4 @@ Redis rechecks the exact open receipt and records a durable attempt before the e
 - [Sender activation](https://developers.brevo.com/reference/get-senders)
 - [Transactional email request and response](https://developers.brevo.com/reference/send-transac-email)
 - [Short-lived provider idempotency](https://developers.brevo.com/changelog/2021/11/10)
+- [Transactional delivery events](https://developers.brevo.com/reference/get-email-event-report)

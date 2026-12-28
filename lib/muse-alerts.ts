@@ -4,7 +4,7 @@
  * No TTL, payment authority, guest data, event body or exception text.
  * The on-call console runs outside the MCP server and has no booking access.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 const causes = ["connect", "attention", "unfinished", "sweep"] as const;
 type Cause = typeof causes[number];
@@ -79,12 +79,19 @@ export async function acknowledgePaymentAlert(id: string): Promise<boolean> {
   return (await command("EVAL", ACK, 1, inbox, signal.name, id + ":" + signal.at, id + ":" + Date.now())) === 1;
 }
 
+/** Short correlation reference. Never use as an acknowledgement receipt. */
+export function paymentAlertReference(id: string): string {
+  if (!receipt.test(id)) throw failed();
+  return createHash("sha256").update(id).digest("hex").slice(0, 12);
+}
+
 // Do not show anything from the store without validating it first.
 export async function reportPaymentAlerts(write: (line: string) => void): Promise<number> {
   const alerts = await readPaymentAlerts();
   const pending = alerts.filter(a => !a.acknowledged);
   for (const a of pending) {
-    write("\u0007OPEN " + a.name + " " + new Date(a.at).toISOString() + "  ack " + a.id);
+    write("\u0007OPEN " + a.name + " " + new Date(a.at).toISOString() +
+      "  ref " + paymentAlertReference(a.id) + "  ack " + a.id);
   }
   return pending.length;
 }

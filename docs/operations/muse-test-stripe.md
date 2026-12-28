@@ -1,13 +1,19 @@
 # Isolated Connect payment and webhook drill
 
-Use only with advance platform and seller approval for [Stripe's SPT terms](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens). A manual run requests a Stripe test token. No production key, Link login, Meta connection, guest inbox, real property, tax calculation, seller onboarding, profile registration or webhook endpoint is needed.
+Use only with advance platform and seller approval for [Stripe's SPT terms](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens). Only the SPT scenario requests a token. No production key, Link login, Meta connection, guest inbox, real property, tax calculation, seller onboarding, profile registration or webhook endpoint is needed.
 
 ## Running
 
-- In the existing **Muse test run (Stripe test mode)** workflow, use **Run workflow** on the exact reviewed branch. Leave the legacy profile input empty. Nonempty values and push triggers fail closed. Only a trusted reviewer should dispatch a version whose full diff and dependencies they have verified. Never share credentials with an untrusted branch.
-- The existing repository secret must be a Stripe test key for the pinned pilot platform or pinned sandbox. The script checks the exact connected Standard account and requires charges enabled. No alternative host is selected. It stops before creating a token if any check fails. Never enable a real account to make this test pass.
+- In the existing **Muse test run (Stripe test mode)** workflow, use **Run workflow** on the exact reviewed branch. Choose the scenario explicitly. The default is the Standard transport control. No push trigger is configured. Only a trusted reviewer should dispatch a version whose full diff and dependencies they have verified. Never share credentials with an untrusted branch.
+- The existing repository secret must be a Stripe test key for the pinned pilot platform or pinned sandbox. For SPT or the local card control, the primary platform requires its approved Express TEST fixture. The separate sandbox uses its own pinned Standard fixture. Both scenarios require active cards and charges enabled. No alternative host is selected. It stops before creating a token if any check fails. Never enable a real account to make this test pass.
 - The disposable Ubuntu runner checks the size and SHA-256 of [Stripe CLI v1.57.0](https://github.com/stripe/stripe-cli/releases/tag/v1.57.0) before extraction. It forwards only the two Connect event types to a random loopback address. No new public URL is registered. Remove the ephemeral CLI directory and listener on exit.
 - For a local test use a trusted installation of the same CLI on PATH, Node 22, locked dependencies and only STRIPE_TEST_SECRET_KEY in a private environment. Use `node scripts/muse-test-run.mjs --spt` for the full drill or `node scripts/muse-test-run.mjs --card` for a separate Visa control without a token. The control cannot substitute for a token proof.
+
+## Standard webhook transport
+
+Use `standard-transport` in the workflow or `node scripts/muse-test-run.mjs --standard-transport` locally. Only the pinned synthetic Standard account on the original test platform is eligible. Its list and account records must agree on the full dashboard, controller, charge route, synthetic email domain and inactive card capability. It cannot be substituted for an active seller.
+
+This test uses a Visa test method, no guest checkout, no token, no booking and no change to the account. Stripe may allow [test payments on inactive capabilities](https://docs.stripe.com/connect/testing?accounts-namespace=v1). Require the exact test direct payment, verified refund and signed pair below. Stop on a refusal. A transport pass says nothing about an actual seller's eligibility or the [routing of events for a different connection](https://support.stripe.com/questions/connect-account-webhook-configurations). Do not use any live endpoint or key to run this test.
 
 ## What must pass
 
