@@ -6,13 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: "Choose the test. Standard checks webhook transport only, SPT uses the approved active test fixture"
+        description: "spt-inspect reads and revokes a test token. The other scenarios create and refund a test payment."
         type: choice
         required: true
         default: standard-transport
         options:
           - standard-transport
           - spt
+          - spt-inspect
 permissions:
   contents: read
 jobs:
