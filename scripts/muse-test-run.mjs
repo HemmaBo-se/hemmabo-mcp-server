@@ -1,159 +1,291 @@
 #!/usr/bin/env node
-// Muse pilot, Stripe TEST mode, from price to refund (CEO 2026-12-07: «provkör den nya
-// Muse-bokningen i Stripes testläge, från pris till återbetalning. Använd villans egen Stripe-profil»).
-//
-// Runs the real lib/muse-booking.ts code (dist/) against Stripe's API in test mode, on the host's own
-// connected account (Stripe-Account), with the host domain's real signed offer read from
-// https://www.hemmabo.com/mcp. The database is an in-memory stand-in: no booking row, e-mail, push or
-// channel-manager call is made in production. No real charge can happen: the key must be sk_test_/rk_test_.
-//
-// Env: STRIPE_TEST_SECRET_KEY (required), MUSE_TEST_PROFILE (the host's Stripe profile id, if any).
-// Prints one JSON report built only from Stripe's and the booking code's answers; nothing read from
-// the environment is printed.
-import { bookStay, getPaymentOptions, settleLatePayment, MUSE_BOOKING_SOURCE } from "../dist/lib/muse-booking.js";
-import { sptApiVersion } from "../dist/src/stripe.js";
+// Isolated Stripe test. In Actions only the existing manual test workflow
+// may run it. Do not select SPT without prior platform and seller approval.
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { startConnectListener } from "./muse-connect-listener.mjs";
 
-const KEY = process.env.STRIPE_TEST_SECRET_KEY ?? "";
-// The pilot: Villa Åkerlyckan's own Stripe account and domain. Fixed here, never read from the
-// environment, so the report below carries nothing that came from it.
-const ACCOUNT = "acct_1UjkmIB1iPyQHmbF";
-const DOMAIN = "villaakerlyckan.se";
-const PROFILE = process.env.MUSE_TEST_PROFILE || null;
-const report = { started_at: new Date().toISOString(), mode: "test", account: "acct_1UjkmIB1iPyQHmbF", domain: "villaakerlyckan.se", steps: [] };
-const step = (name, ok, facts = {}) => { report.steps.push({ name, ok, ...facts }); if (!ok) finish(1); };
-function finish(code) {
-  report.finished_at = new Date().toISOString();
-  report.ok = report.steps.every((s) => s.ok);
-  console.log(JSON.stringify(report, null, 2));
-  process.exit(code);
-}
-if (!/^(sk|rk)_test_/.test(KEY)) { report.steps.push({ name: "test key", ok: false, error: "STRIPE_TEST_SECRET_KEY is not a test key" }); finish(1); }
+const api = "https://api.stripe.com/v1/";
+const hash = value => createHash("sha256").update(value).digest("hex");
+const pilot = "acct_1UjkmIB1iPyQHmbF"; // fixed Connect test target of the original pilot
+const platformHash = "4f6cffcfae63b231188c9d35751e760bcc9363b2c77afe0c76ad78d450dcc0ea";
+const sandboxHash = "80e194a68e1de21db65d916ed57cb0c124a48c4c777026c5802473957ef28146";
+const sandboxHostHash = "cb5a69f77dbd5c9679912d1000b5249e0396a5af6dbb92f746e4c9704768a3d9";
+const testKey = key => typeof key === "string" && /^(?:sk|rk)_test_[a-zA-Z0-9]{12,}$/.test(key);
+const accountId = id => typeof id === "string" && /^acct_[A-Za-z0-9]+$/.test(id);
+function check(ok) { if (!ok) throw new Error("Unverified test result"); }
 
-// Dates far ahead, so the real offer is for nights nobody books: 2027-11-10–12, 2 guests.
-const STAY = { domain: DOMAIN, checkIn: "2027-11-10", checkOut: "2027-11-12", guests: 2 };
-
-async function stripe(method, path, form, account = ACCOUNT, version) {
-  const headers = { Authorization: `Bearer ${KEY}`, "Stripe-Account": account };
-  if (form) headers["Content-Type"] = "application/x-www-form-urlencoded";
-  if (version) headers["Stripe-Version"] = version;
-  const res = await fetch(`https://api.stripe.com${path}`, { method, headers, body: form ? new URLSearchParams(form).toString() : undefined });
-  return { status: res.status, body: await res.json().catch(() => null) };
+// Fetch only the pinned Linux release on the disposable hosted runner.
+// No inherited credentials, profile, config, or unverified executable.
+function installCLI(dir) {
+  check(process.platform === "linux" && process.arch === "x64");
+  const opts = { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, timeout: 45_000,
+    stdio: ["pipe", "pipe", "pipe"], maxBuffer: 128 * 1024 * 1024 };
+  const tgz = execFileSync("/usr/bin/curl", ["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+    "--max-time", "40", "--max-filesize", "12000000",
+    "https://github.com/stripe/stripe-cli/releases/download/v1.57.0/stripe_1.57.0_linux_x86_64.tar.gz"], opts);
+  check(tgz.length === 11918303 && hash(tgz) === "6928521fa1cdffa49948c4aafc56283642b0d8b822ce75db1023686dc6a22458");
+  const exe = execFileSync("/usr/bin/tar", ["-xzOf", "-", "stripe"], { ...opts, input: tgz });
+  check(exe.length > 0);
+  writeFileSync(join(dir, "stripe"), exe, { mode: 0o700, flag: "wx" });
 }
 
-// The real signed offer, from the public MCP endpoint.
-async function getOffer(s) {
-  const res = await fetch("https://www.hemmabo.com/mcp", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "vrp_get_verified_stay_offer", arguments: { domain: s.domain, checkIn: s.check_in, checkOut: s.check_out, guests: s.guests } } }),
-  });
-  const j = await res.json();
-  return j.result;
+async function resolveAccount(call, fixture) {
+  const platform = await call("account");
+  check(platform.object === "account" && accountId(platform.id));
+  let host;
+  if (fixture) {
+    check(platform.id === fixture.platform);
+    host = fixture.host;
+  } else if (hash(platform.id) === platformHash) {
+    host = pilot;
+  } else {
+    check(hash(platform.id) === sandboxHash);
+    const list = await call("accounts?limit=100");
+    check(list.object === "list" && Array.isArray(list.data));
+    const hits = list.data.filter(x => accountId(x.id) && hash(x.id) === sandboxHostHash);
+    check(hits.length === 1);
+    host = hits[0].id;
+  }
+  check(accountId(host) && host !== platform.id);
+  const a = await call("accounts/" + host);
+  check(a.object === "account" && a.id === host && a.type === "standard" && a.charges_enabled === true);
+  return host;
 }
 
-// In-memory database: the host's test-mode account, the property, and the bookings this run writes.
-const bookings = new Map();
-let propertyId = null;
-function db() {
-  const from = (table) => {
-    const op = { table, kind: "select", payload: null, filters: [] };
-    const q = {
-      select() { return q; },
-      insert(p) { op.kind = "insert"; op.payload = p; return q; },
-      update(p) { op.kind = "update"; op.payload = p; return q; },
-      eq(k, v) { op.filters.push(["eq", k, v]); return q; },
-      is(k, v) { op.filters.push(["is", k, v]); return q; },
-      in() { return q; }, neq() { return q; }, lt() { return q; }, gt() { return q; }, lte(k, v) { op.filters.push(["lte", k, v]); return q; }, or() { return q; }, order() { return q; }, limit() { return q; },
-      maybeSingle() { return run(); }, single() { return run(); },
-      then(a, b) { return run(true).then(a, b); },
-    };
-    const match = (row) => op.filters.every(([k, key, v]) => k === "eq" ? row[key] === v : k === "lte" ? Date.parse(row[key]) <= (v === "now" ? Date.now() : Date.parse(v)) : (row[key] ?? null) === v);
-    async function run(list = false) {
-      if (table === "host_direct_charge_accounts") return { data: { stripe_account_id: ACCOUNT, livemode: false, charges_ready_at: "2026-12-06T19:50:27Z" }, error: null };
-      if (table === "properties") return { data: { id: propertyId, name: "Villa Åkerlyckan", domain: DOMAIN, host_id: "test-host" }, error: null };
-      if (table === "bookings" && op.kind === "insert") {
-        const id = crypto.randomUUID();
-        const row = { id, guest_token: crypto.randomUUID(), ...op.payload };
-        bookings.set(id, row);
-        return { data: row, error: null };
-      }
-      if (table === "bookings" && op.kind === "update") {
-        const hit = [...bookings.values()].find(match);
-        if (!hit) return { data: null, error: null };
-        Object.assign(hit, op.payload);
-        return { data: { id: hit.id }, error: null };
-      }
-      return { data: list ? [] : null, error: null };
-    }
-    return q;
+const secret = () => randomBytes(32).toString("base64url");
+async function checkout({ key, account, token, run, version, request, created }) {
+  const { world, ARGS, DOMAIN, PROPERTY, DAY } = await import("../src/muse-payment-world.ts");
+  const { checkoutView } = await import("../lib/muse-checkout-view.ts");
+  const w = world();
+  w.clock = Date.now();
+  w.validUntil = new Date(w.clock + 600_000).toISOString();
+  const day = n => new Date(w.clock + n * DAY).toISOString().slice(0, 10);
+  const offer = w.deps.getOffer;
+  w.deps.getOffer = async (...args) => {
+    const v = await offer(...args);
+    v.structuredContent.official_offer_summary.price.total = 10;
+    v.content[0].text = JSON.stringify(v.structuredContent);
+    return v;
   };
-  return { from };
+  w.db = (op, next) => op.table === "host_direct_charge_accounts"
+    ? { data: { stripe_account_id: account, livemode: false, charges_ready_at: new Date().toISOString() } } : next();
+  w.deps.stripeKey = key;
+  w.deps.now = () => new Date();
+  const requestId = "test-" + run;
+  let approved = false, firstRequest, id;
+  w.deps.fetch = async (url, init) => {
+    const h = new Headers(init.headers);
+    check(approved && h.get("stripe-account") === account && h.get("authorization") === "Bearer " + key);
+    if ((init.method ?? "GET") === "GET") {
+      check(id && [api + "payment_intents/" + id + "?expand[]=latest_charge",
+        api + "refunds?payment_intent=" + id + "&limit=100"].includes(url));
+      return request(url.slice(api.length), account);
+    }
+    check(url === api + "payment_intents" && init.method === "POST" && h.get("stripe-version") === version);
+    const idem = h.get("idempotency-key");
+    check(idem === "muse_book_" + requestId + "_1000_sek_" + hash(JSON.stringify(token)).slice(0, 24));
+    const body = new URLSearchParams(init.body);
+    const allowed = {
+      amount: "1000", currency: "sek", confirm: "true",
+      "payment_method_data[shared_payment_granted_token]": token, "metadata[booking_id]": w.row.id,
+      "metadata[property_id]": PROPERTY, "metadata[payment_route]": "direct_charge",
+      "metadata[agent_checkout]": "muse", "expand[]": "latest_charge",
+    };
+    check(body.size === Object.keys(allowed).length && Object.entries(allowed).every(([k,v]) => body.get(k) === v));
+    firstRequest ??= body.toString();
+    check(firstRequest === body.toString());
+    const res = await request("payment_intents", account, body, idem, version);
+    if (res.ok) {
+      const pi = await res.clone().json();
+      created(pi, w.row.id);
+      id = pi.id;
+    }
+    return res;
+  };
+  // Only this in-memory form can submit. The fixture never contacts a node,
+  // emails a guest, checks an actual profile or talks to an agent.
+  const origin = "https://guest.example.test", url = origin + "/checkout", store = new Map();
+  const session = { sessionId: secret(), secret: secret(), expiresAt: w.clock + 600_000,
+    seller: { label: "Host 1", domain: DOMAIN }, store: {
+      async save(k, v) { store.set(k, v); return true; },
+      async claim(k, v) { return store.get(k) === v && store.delete(k); },
+    } };
+  const args = { ...ARGS, checkIn: day(40), checkOut: day(42), quoted_total: 10, payment_token: token, request_id: requestId };
+  const ctx = { session, origin, args, deps: w.deps };
+  const page = await checkoutView(new Request(url), ctx);
+  const html = await page.text();
+  check(page.status === 200 && html.includes("10,00 SEK") && !html.includes(token));
+  const form = html.match(/<form method="post"[^>]*>(.*?)<\/form>/s)?.[1];
+  const fields = new URLSearchParams();
+  for (const [,name,value] of form.matchAll(/name="(\w+)" value="([^"]+)"/g)) fields.append(name,value);
+  const submit = () => checkoutView(new Request(url, { method: "POST", headers: { origin }, body: fields }), ctx);
+  fields.delete("consent");
+  check((await submit()).status === 400 && !w.rows.length);
+  fields.set("consent", "yes");
+  approved = true;
+  const result = await submit();
+  check(result.status === 200 && id && w.rows.length === 1 && w.row.status === "confirmed" &&
+    w.row.payment_route === "direct_charge" && w.row.payment_account_id === account && w.row.stripe_payment_intent_id === id);
 }
 
-const deps = {
-  db: db(),
-  stripeKey: KEY,
-  fetch: (i, init) => fetch(i, init),
-  getOffer,
-  acquireLock: async () => ({ lockId: "test-lock" }),
-  releaseLock: async () => {},
-  availability: async () => ({ available: true }),
-  networkProfile: async () => PROFILE ?? "profile_test_placeholder",
-  afterConfirmed: async () => {},
-};
+function owned(pi, booking) {
+  check(pi?.object === "payment_intent" && /^pi_[a-zA-Z0-9]+$/.test(pi.id) && pi.livemode === false &&
+    pi.amount === 1000 && pi.currency === "sek" && pi.metadata?.booking_id === booking &&
+    pi.customer === null && pi.application_fee_amount === null && pi.transfer_data === null && pi.on_behalf_of == null);
+}
+function paid(pi, booking) {
+  owned(pi, booking);
+  const ch = pi.latest_charge;
+  check(pi.status === "succeeded" && pi.amount_received === 1000 && ch?.object === "charge" &&
+    /^ch_[a-zA-Z0-9]+$/.test(ch.id) && ch.payment_intent === pi.id && ch.livemode === false &&
+    ch.amount === 1000 && ch.amount_captured === 1000 && ch.currency === "sek" && ch.paid === true &&
+    ch.captured === true && ch.application_fee === null && ch.application_fee_amount === null && ch.on_behalf_of === null && ch.transfer_data === null);
+}
 
-// 0. The host's account in test mode.
-const acct = await stripe("GET", `/v1/accounts/${ACCOUNT}`, null, undefined);
-step("host account readable in test mode", acct.status === 200, { charges_enabled: acct.body?.charges_enabled ?? null, type: acct.body?.type ?? null });
+export async function runDrill({ key, scenario, transport = fetch, listen = startConnectListener, accounts }) {
+  const report = { mode: "test", ok: false, steps: [] };
+  const run = randomUUID();
+  async function step(name, work) {
+    const s = { name, ok: false };
+    report.steps.push(s);
+    const result = await work();
+    s.ok = true;
+    return result;
+  }
+  async function request(path, account, form, idem, version) {
+    const headers = { Authorization: "Bearer " + key };
+    if (account) headers["Stripe-Account"] = account;
+    if (version) headers["Stripe-Version"] = version;
+    if (form) {
+      check(account && idem);
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      headers["Idempotency-Key"] = idem;
+    }
+    return transport(api + path, { method: form ? "POST" : "GET", headers, redirect: "error", cache: "no-store",
+      body: form ? new URLSearchParams(form).toString() : undefined, signal: AbortSignal.timeout(8_000) });
+  }
+  async function call(...args) {
+    const res = await request(...args);
+    check(res.status === 200 && !res.redirected);
+    return res.json();
+  }
+  let listener, intent, booking;
+  function created(pi, row) {
+    owned(pi, row);
+    check(!intent || intent === pi.id);
+    intent = pi.id;
+    booking = row;
+  }
+  try {
+    await step("test key and explicit scenario", () => {
+      check(testKey(key) && ["card", "spt"].includes(scenario) && !process.env.NODE_DEBUG);
+      if (accounts) check(transport !== fetch && listen !== startConnectListener);
+    });
+    const account = await step("approved test platform and connected Standard account", () =>
+      resolveAccount(call, accounts));
+    listener = await step("loopback Stripe Connect listener ready", () => listen({ key, account }));
+    const read = () => call("payment_intents/" + intent + "?expand[]=latest_charge", account);
+    try {
+      if (scenario === "spt") {
+        const { sptApiVersion, SPT_API_VERSION_DEFAULT } = await import("../src/stripe.ts");
+        const version = sptApiVersion();
+        const token = await step("single use shared payment token for SEK 10", async () => {
+          check(version === SPT_API_VERSION_DEFAULT);
+          const expiry = Math.floor(Date.now()/1000) + 600;
+          const grant = await call("test_helpers/shared_payment/granted_tokens", account, {
+            payment_method: "pm_card_visa", "usage_limits[currency]": "sek", "usage_limits[max_amount]": "1000",
+            "usage_limits[expires_at]": String(expiry),
+          }, "grant-" + run, version);
+          const limits = grant.usage_limits;
+          check(grant.object === "shared_payment.granted_token" && /^spt_[a-zA-Z0-9_]+$/.test(grant.id) &&
+            grant.livemode === false && grant.deactivated_at === null &&
+            limits?.currency === "sek" && limits.max_amount === 1000 && limits.expires_at === expiry &&
+            limits.recurring_interval == null);
+          return grant.id;
+        });
+        await step("guest form consent and SPT redemption", () =>
+          checkout({ key, account, token, run, version, request, created }));
+      } else {
+        await step("test card control without SPT", async () => {
+          const pi = await call("payment_intents", account, { amount: "1000", currency: "sek", confirm: "true",
+            payment_method: "pm_card_visa", "payment_method_types[]": "card", "metadata[booking_id]": run,
+            "expand[]": "latest_charge" }, "payment-" + run);
+          created(pi, run);
+        });
+      }
+      await step("test direct charge without transfer or platform fee", async () => {
+        const pi = await read();
+        paid(pi, booking);
+        check(pi.id === intent && pi.latest_charge.refunded === false && pi.latest_charge.amount_refunded === 0);
+      });
+    } finally {
+      if (intent) await step("fully refunded on the same connected account", async () => {
+        const pi = await read();
+        paid(pi, booking);
+        check(pi.id === intent && pi.latest_charge.refunded === false && pi.latest_charge.amount_refunded === 0);
+        const history = () => call("refunds?payment_intent=" + intent + "&limit=100", account);
+        const before = await history();
+        check(before.object === "list" && before.has_more === false && Array.isArray(before.data) && !before.data.length);
+        const refund = await call("refunds", account, { payment_intent: intent, amount: "1000" }, "refund-" + run);
+        const refunded = r => r?.object === "refund" && /^re_[a-zA-Z0-9]+$/.test(r.id) &&
+          r.payment_intent === intent && r.charge === pi.latest_charge.id &&
+          r.status === "succeeded" && r.amount === 1000 && r.currency === "sek";
+        check(refunded(refund));
+        const list = await history();
+        check(list.object === "list" && list.has_more === false && Array.isArray(list.data) && list.data.length === 1 &&
+          refunded(list.data[0]) && list.data[0].id === refund.id);
+        const after = await read();
+        paid(after, booking);
+        check(after.id === intent && after.latest_charge.id === pi.latest_charge.id && after.latest_charge.refunded === true &&
+          after.latest_charge.amount_refunded === 1000);
+      });
+    }
+    await step("signed Connect payment and refund for this intent", async () => {
+      const pair = await listener.waitForPaymentAndRefund(intent, 90_000);
+      check(pair?.payment === true && pair.refund === true);
+    });
+    report.ok = true;
+  } catch {
+    // Only the fixed labels and booleans may reach Actions.
+  } finally {
+    try { await listener?.close(); } catch { report.ok = false; }
+  }
+  return report;
+}
 
-// 1. Price: the real signed total and the payment option.
-const opts = await getPaymentOptions(STAY, deps);
-const o = opts.structuredContent ?? {};
-propertyId = null;
-step("price from the signed offer", !opts.isError, { total: o.total ?? null, currency: o.currency ?? null, platform_fee: o.platform_fee ?? null, error: opts.isError ? o.error : undefined });
-
-// 2. A test SPT granted to the host's account (what Muse mints from Link), for exactly that total.
-const amountMinor = Math.round(o.total * 100);
-const sptForm = {
-  payment_method: "pm_card_visa",
-  "usage_limits[currency]": String(o.currency).toLowerCase(),
-  "usage_limits[max_amount]": String(amountMinor),
-  "usage_limits[expires_at]": String(Math.floor(Date.now() / 1000) + 3600),
-};
-if (PROFILE) sptForm["seller_details[network_business_profile]"] = PROFILE;
-const spt = await stripe("POST", "/v1/test_helpers/shared_payment/granted_tokens", sptForm, ACCOUNT, sptApiVersion());
-step("test SPT granted to the host's account", spt.status === 200 && typeof spt.body?.id === "string", { spt_status: spt.status, spt_error: spt.body?.error?.code ?? spt.body?.error?.message ?? undefined });
-
-// The property id comes from the signed offer.
-propertyId = (await getOffer({ domain: STAY.domain, check_in: STAY.checkIn, check_out: STAY.checkOut, guests: 2 }))?.structuredContent?.official_offer_summary?.property?.id ?? null;
-
-// 3. Book and pay (direct charge on the host's account).
-const booked = await bookStay({ ...STAY, quoted_total: o.total, currency: o.currency, guest_name: "Muse Test Guest", guest_email: "muse-test@example.invalid", payment_token: spt.body.id, request_id: `muse-test-${Date.now()}` }, deps);
-const b = booked.structuredContent ?? {};
-step("booked and paid", !booked.isError && b.status === "confirmed", { status: b.status ?? null, error: booked.isError ? b.error : undefined, stripe_error: b.stripe_error ?? undefined });
-const row = bookings.get(b.booking_id);
-step("booking marked as Muse, paid by direct charge", row?.source === MUSE_BOOKING_SOURCE && row?.payment_route === "direct_charge" && row?.payment_account_id === ACCOUNT, {});
-
-// 4. The money sits on the host's own account: the intent is read there, no fee, no transfer.
-const piId = b.payment?.payment_intent_id;
-const pi = await stripe("GET", `/v1/payment_intents/${piId}?expand[]=latest_charge`);
-step("payment on the host's own account", pi.status === 200 && pi.body?.status === "succeeded" && pi.body?.livemode === false && !pi.body?.application_fee_amount && !pi.body?.transfer_data, {
-  payment_intent: piId, amount: pi.body?.amount ?? null, currency: pi.body?.currency ?? null, application_fee_amount: pi.body?.application_fee_amount ?? null, transfer_data: pi.body?.transfer_data ?? null,
-});
-
-// 5. Cancel and refund on the host's account (the same Stripe call cancel-booking makes for a direct charge).
-const refund = await stripe("POST", "/v1/refunds", { payment_intent: piId });
-const charge = await stripe("GET", `/v1/payment_intents/${piId}?expand[]=latest_charge`);
-step("refunded in full on the host's account", refund.body?.status === "succeeded" && charge.body?.latest_charge?.amount_refunded === pi.body?.amount, { refund_id: refund.body?.id ?? null, refund_status: refund.body?.status ?? null, amount_refunded: charge.body?.latest_charge?.amount_refunded ?? null });
-
-// 6. Late payment: a card that needs authentication leaves the booking pending; after the hold it is
-//    expired and the late-payment guard cancels the intent so it can never charge.
-const spt3ds = await stripe("POST", "/v1/test_helpers/shared_payment/granted_tokens", { ...sptForm, payment_method: "pm_card_authenticationRequired" }, ACCOUNT, sptApiVersion());
-const pending = await bookStay({ ...STAY, quoted_total: o.total, currency: o.currency, guest_name: "Muse Test Guest", guest_email: "muse-test@example.invalid", payment_token: spt3ds.body?.id, request_id: `muse-test-3ds-${Date.now()}` }, deps);
-const p = pending.structuredContent ?? {};
-const prow = bookings.get(p.booking_id);
-if (prow) prow.status = "expired"; // what expire-stale-pending-bookings does after 15 minutes
-const late = prow ? await settleLatePayment(prow, deps) : "left";
-step("late payment cannot charge after the hold", p.status === "pending" && late === "intent_cancelled", { pending_status: p.status ?? null, late_action: late, error: pending.isError ? p.error : undefined });
-
-finish(0);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const key = process.env.STRIPE_TEST_SECRET_KEY;
+  delete process.env.STRIPE_TEST_SECRET_KEY;
+  let dir, failure = "manual sandbox invocation";
+  let report;
+  const output = process.stdout.write.bind(process.stdout);
+  console.log = console.info = console.warn = console.error = console.debug = () => {};
+  try {
+    const hosted = process.env.GITHUB_ACTIONS === "true";
+    const scenario = hosted ? "spt" : process.argv[2]?.replace(/^--/, "");
+    check(testKey(key) && !process.env.NODE_DEBUG && !process.env.MUSE_TEST_PROFILE && !process.env.STRIPE_SPT_API_VERSION);
+    if (hosted) {
+      check(process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+        process.env.GITHUB_REPOSITORY === "HemmaBo-se/hemmabo-mcp-server" && process.argv.length === 2);
+      failure = "pinned CLI release";
+      dir = mkdtempSync(join(tmpdir(), "stripe-cli-"));
+      installCLI(dir);
+      process.env.PATH = dir + ":/usr/bin:/bin";
+    } else check(process.argv.length === 3 && ["--spt", "--card"].includes(process.argv[2]));
+    failure = "test dependencies";
+    const { register } = await import("tsx/esm/api");
+    register({ tsconfig: false });
+    report = await runDrill({ key, scenario });
+  } catch {
+    report = { mode: "test", ok: false, steps: [{ name: failure, ok: false }] };
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+  output(JSON.stringify(report) + "\n");
+  if (!report.ok) process.exitCode = 1;
+}
