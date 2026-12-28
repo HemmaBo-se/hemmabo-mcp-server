@@ -2277,8 +2277,10 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
   };
   await Promise.all(lanes.map(async (l) => {
     const { count, error } = await l.of(deps.db.from("bookings").select("id", { count: "exact", head: true }));
-    if (error) throw new Error("the open Muse payments could not be counted");
-    l.total = count ?? 0;
+    // A successful HTTP response may still lack an exact count. Treat it
+    // as unreadable so the cron cannot report an empty queue by mistake.
+    if (error || typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) throw new Error("the open Muse payments could not be counted");
+    l.total = count;
   }));
   const open = lanes.filter((l) => l.total > 0);
   counts.due = open.reduce((n, l) => n + l.total, 0);
@@ -2336,8 +2338,10 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
 
   const { count: attention, error: attentionError } = await deps.db.from("bookings").select("id", { count: "exact", head: true })
     .eq("source", MUSE_BOOKING_SOURCE).eq("refund_outcome->>needs_attention", "true");
-  if (attentionError) throw new Error("the Muse payments marked for a person could not be counted");
-  counts.attention_open = attention ?? 0;
+  if (attentionError || typeof attention !== "number" || !Number.isSafeInteger(attention) || attention < 0) {
+    throw new Error("the Muse payments marked for a person could not be counted");
+  }
+  counts.attention_open = attention;
   // Said every run for as long as it is so: a mark is never lost by being logged once.
   if (counts.attention_open > 0) console.error(JSON.stringify({ event: "muse_payments_need_attention", count: counts.attention_open }));
   return counts;

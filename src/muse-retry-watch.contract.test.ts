@@ -171,3 +171,39 @@ describe("Host review and alarms", () => {
     }
   });
 });
+
+describe("Scheduled payment check over the database HTTP adapter", () => {
+  const saved = { ...process.env }, previousFetch = globalThis.fetch;
+  afterEach(() => { process.env = { ...saved }; globalThis.fetch = previousFetch; });
+  for (const [mode, expected] of [
+    ["no authentication", 401], ["empty queues", 200], ["open alert", 500],
+    ["missing queue count", 500], ["missing alert count", 500],
+    ["invalid count", 500], ["negative count", 500], ["unsafe count", 500],
+  ] as const) {
+    it(mode + " returns HTTP " + expected, async () => {
+      const { default: handler } = await import("../api/muse-late-payments.js");
+      Object.assign(process.env, ENV, { CRON_SECRET: "local-fixture" });
+      let requests = 0, unexpected = 0, status = 0;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.origin !== ENV.SUPABASE_URL || url.pathname !== "/rest/v1/bookings" || init?.method !== "HEAD") {
+          unexpected++;
+          throw new Error("Only simulated booking counts are available");
+        }
+        requests++;
+        const alert = url.searchParams.has("refund_outcome->>needs_attention");
+        const missing = mode === (alert ? "missing alert count" : "missing queue count");
+        const count = mode === "invalid count" ? "unknown" : mode === "negative count" ? "-1" :
+          mode === "unsafe count" ? "9007199254740992" : mode === "open alert" && alert ? "1" : "0";
+        return new Response(null, { headers: missing ? {} : { "Content-Range": "*/" + count } });
+      };
+      const headers = mode === "no authentication" ? {} : { authorization: "Bearer local-fixture" };
+      const res = { setHeader() {}, status(code: number) { status = code; return res; }, json() {} };
+      await quiet(() => handler({ headers } as never, res as never));
+      assert.equal(unexpected, 0);
+      assert.equal(status, expected);
+      if (expected === 401) assert.equal(requests, 0);
+      else assert.ok(requests > 0);
+    });
+  }
+});
