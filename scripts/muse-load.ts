@@ -108,7 +108,7 @@ async function runSweep() {
     w.clock = T0 + run * 10 * MIN;
     let left = run % 4 === 3 ? 12 : Infinity;
     w.net = (url: string, _m: string, go: () => Response) => { w.clock += 50 + random() * 300; if (left-- <= 0) throw new Error("the function was stopped"); const id = bookingOf(url); if (id && !shown.has(id)) shown.set(id, w.clock); return go(); };
-    await B.sweepLatePayments(w.deps);
+    await B.sweepLatePayments(w.deps, undefined, "test");
     for (const s of w.sent.splice(0)) { calls++; const id = /pi_([a-z]+-\d+)/.exec(decodeURIComponent(s.url))?.[1]; if (id && !asked.has(id)) asked.set(id, w.clock); }
     for (const r of w.rows) if (!finished.has(r.id) && Date.parse(r.refund_outcome?.at) >= T0 && ["refunded", "confirmed_checked"].includes(r.refund_outcome.action)) finished.set(r.id, w.clock);
     if (!paidBackAt && w.refunds.length === owed.size) paidBackAt = w.clock;

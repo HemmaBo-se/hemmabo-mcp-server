@@ -41,7 +41,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Side by side, and one that fails never stops the other.
   const sweep = async (deps: () => Parameters<typeof sweepLatePayments>[0], scope: "review" | "test" | "live" | "unknown") => {
     try {
-      const counts = await sweepLatePayments(deps());
+      const counts = await sweepLatePayments(deps(), undefined, scope);
       if (counts.failed > 0) failed = true;
       else if (sweepFailed(counts)) failed = true;
       else return counts;

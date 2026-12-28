@@ -2275,7 +2275,9 @@ interface Lane {
  * write cannot stand in front of the others for ever. Nothing is kept between runs but what the database
  * holds. Throws when the bookings cannot be read.
  */
-export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000): Promise<SweepCounts> {
+export async function sweepLatePayments(
+  deps: MuseBookingDeps, budgetMs = 10_000, scope?: "test" | "live" | "review" | "unknown",
+): Promise<SweepCounts> {
   const now = deps.now ?? (() => new Date());
   const counts: SweepCounts = {
     confirmed: 0, refunded: 0, refund_pending: 0, needs_attention: 0, intent_cancelled: 0, none: 0, left: 0, failed: 0,
@@ -2355,6 +2357,33 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
     const start = open.length === 1 ? (slot * step) % l.total : Math.floor(fraction * l.total);
     l.turn = await read(l, start);
   }
+  // The scheduler identifies the ordinary queues explicitly. A review account
+  // can also use a test key, so the key alone cannot determine this scope.
+  const [pending, firstEnded, , , dueConfirmed] = lanes;
+  const prioritize = (scope === "test" || scope === "live") && !deps.pilot && !deps.paymentReview && !pending.total;
+  // Reserve one of the three confirmed positions for a booking awaiting
+  // its first complete check. Keep both the moving and oldest-due positions.
+  // confirmedAgain re-reads the row and its version before doing any work.
+  let firstChecks: JsonRecord[] = [];
+  const remaining = until - Date.now();
+  if (prioritize && dueConfirmed.total > SWEEP_PAGE && remaining > 0) {
+    try {
+      const query = dueConfirmed.of(deps.db.from("bookings").select("id,status,property_id"))
+        .eq("refund_outcome->>action", "confirmed")
+        .order(dueConfirmed.order, { ascending: true }).order("id", { ascending: true }).range(0, SWEEP_PAGE - 1);
+      // Give this optional read at most a tenth of the remaining budget.
+      query.abortSignal?.(AbortSignal.timeout(Math.ceil(remaining / 10)));
+      const { data, error } = await query;
+      if (error || !Array.isArray(data) || data.some((row) =>
+        row?.status !== "confirmed" || typeof row.id !== "string" || typeof row.property_id !== "string")) {
+        throw new Error("the first confirmed payment checks could not be read");
+      }
+      firstChecks = data;
+    } catch {
+      // Report a failed read to the scheduler. The regular queues remain usable.
+      counts.failed++;
+    }
+  }
   /** The next few of a queue: one from the place that moves, the others from the front. */
   const next = async (l: Lane): Promise<JsonRecord[]> => {
     const some: JsonRecord[] = [];
@@ -2365,6 +2394,7 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
       }
     };
     take(l.turn, 1);
+    if (l === dueConfirmed) take(firstChecks, some.length + 1);
     take(l.head, l.each);
     while (some.length < l.each && l.more) {
       // Read from the front again: what has been handled is no longer there, so nothing is stepped over.
@@ -2378,8 +2408,13 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
     }
     return some;
   };
-  for (let n = slot, empty = 0; empty < open.length && Date.now() < until; n++) {
-    const l = open[n % open.length];
+  // Additional sequential turns share the existing deadline, read cursor and
+  // seen set. Charge no extra turns against a pending booking's short hold.
+  // Keep the original open list for all counts and missed-work reporting.
+  const cycle = prioritize && open.length > 1 && firstEnded.total > SWEEP_PAGE
+    ? [...open, firstEnded, firstEnded, firstEnded] : open;
+  for (let n = slot, empty = 0; empty < cycle.length && Date.now() < until; n++) {
+    const l = cycle[n % cycle.length];
     const some = await next(l);
     empty = some.length ? 0 : empty + 1;
     const done = await Promise.all(some.map((row) => settle(row).catch((e) => {

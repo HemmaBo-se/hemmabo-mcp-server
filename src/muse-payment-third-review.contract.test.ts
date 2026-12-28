@@ -1,6 +1,6 @@
 /**
  * The six findings of the third independent review of Muse's payments (CEO's order 2026-12-25 18:25 UTC,
- * docs/adr/0023-muse-payment-lifecycle.md). Each test was run on c677a1ec before the code was changed.
+ * docs/adr/0023-muse-payment-lifecycle.md). The original tests ran on c677a1ec before the code was changed.
  *
  * SIMULATED: Stripe, the database and the node's receipt function are in-memory stand-ins
  * (muse-payment-world.ts), and the clock is the test's own. The faulty answers from Stripe are made up on
@@ -27,7 +27,7 @@ async function quiet<T>(fn: () => Promise<T>): Promise<T> {
   console.error = console.warn = () => {};
   try { return await fn(); } finally { console.error = error; console.warn = warn; }
 }
-const sweep = (w: World, ms?: number) => quiet(() => sweepLatePayments(w.deps, ms));
+const sweep = (w: World, ms?: number) => quiet(() => sweepLatePayments(w.deps, ms, "test"));
 /** What must hold whatever happened. */
 function sound(w: World) {
   const back = (pi: string) => w.refunds.filter((r) => r.payment_intent === pi && r.status === "succeeded" && r.id !== "re_hand").length;
@@ -288,6 +288,114 @@ describe("R2 every payment gets its turn", () => {
     assert.equal(sweepFailed(counts), true);
     const calm = world();
     assert.equal(sweepFailed(await sweep(calm)), false);
+  });
+});
+
+describe("Scheduled payment priorities under load", () => {
+  // Only the last confirmation is still waiting for its first complete check.
+  function backlog(n: number, ended = 0, pending = false) {
+    const w = world();
+    crowd(w, "conf", n, (i) => ({
+      status: "confirmed", pi: "succeeded", at: T0 - HOUR + i,
+      outcome: { ...confirmedDue(T0 - HOUR + i), action: i === n - 1 ? "confirmed" : "confirmed_checked" },
+    }));
+    crowd(w, "ended", ended, (i) => ({ status: "expired", pi: "processing", at: T0 - DAY + i }));
+    if (pending) crowd(w, "hold", 1, () => ({ status: "pending", pi: "processing", at: T0 - 4 * MIN }));
+    w.indexBookings();
+    return w;
+  }
+
+  type Scope = Parameters<typeof sweepLatePayments>[2];
+  async function run(w: World, scope: Scope, budgetMs: number, fault?: "throw" | "error" | "absent" | "malformed") {
+    let extra = 0;
+    w.db = (op, read) => {
+      if (!op.filters?.some(([test, k, v]) => test === "eq" && k === "refund_outcome->>action" && v === "confirmed")) return read();
+      extra++;
+      if (fault === "throw") throw new Error("read interrupted");
+      if (fault === "error") return { error: { message: "unavailable" } };
+      if (fault === "absent") return { data: null };
+      if (fault === "malformed") return { data: [{ id: "incomplete" }] };
+      // Match the narrow projection. Settlement must read the current row before acting.
+      return { data: (read().data as Row[]).map(({ id, status, property_id }) => ({ id, status, property_id })) };
+    };
+    const counts = await timed(w, () => 200, () => quiet(() => sweepLatePayments(w.deps, budgetMs, scope)));
+    const ids = w.sent.flatMap(s => /payment_intents\/pi_([a-z]+-\d+)/.exec(s.url)?.[1] ?? []);
+    assert.equal(new Set(ids).size, ids.length, "each payment is inspected once per run");
+    assert.equal(counts.due, w.rows.length);
+    assert.equal(counts.unfinished, counts.due - ids.length);
+    assert.equal(w.refunds.length, 0);
+    return { extra, counts, ids };
+  }
+
+  for (const n of [200, 201, 800]) it(`keeps the oldest and moving positions among ${n} due confirmations`, async () => {
+    const w = backlog(n);
+    const { extra, counts, ids } = await run(w, "test", 100);
+    assert.equal(extra, n > 200 ? 1 : 0);
+    assert.equal(counts.failed, 0);
+    assert.equal(ids.length, 3);
+    assert.equal(w.sent.length, 6);
+    assert.ok(ids.includes(w.rows[0].id));
+    const step = [7, 11, 13, 17].find(s => n % s) ?? 1;
+    assert.ok(ids.includes(w.rows[(Math.floor(T0 / (10 * MIN)) * step) % n].id));
+    if (n > 200) assert.ok(ids.includes(w.rows[n - 1].id));
+  });
+
+  for (const fault of ["throw", "error", "absent", "malformed"] as const) {
+    it(`reports a failed priority read (${fault}) and checks the regular batch`, async () => {
+      const expected = await run(backlog(800), "review", 100);
+      const { extra, counts, ids } = await run(backlog(800), "test", 100, fault);
+      assert.equal(extra, 1);
+      assert.equal(counts.failed, 1);
+      assert.deepEqual(ids, expected.ids);
+      assert.equal(ids.length, 3);
+    });
+  }
+
+  it("can abort a slow optional read without interrupting the regular queue", async () => {
+    const w = backlog(800);
+    const from = w.deps.db.from.bind(w.deps.db);
+    let signal: AbortSignal | undefined;
+    w.deps.db.from = ((name: string) => Object.assign(from(name), {
+      abortSignal(value: AbortSignal) {
+        signal = value;
+        throw new Error("read timed out");
+      },
+    })) as typeof w.deps.db.from;
+    const { counts, ids } = await run(w, "test", 100);
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(counts.failed, 1);
+    assert.equal(ids.length, 3);
+  });
+
+  it("only weights first attempts on the ordinary sweep and shares the same deadline", async () => {
+    const original = await run(backlog(400, 400), undefined, 10_000);
+    const ordinary = await run(backlog(400, 400), "test", 10_000);
+    const ended = (ids: string[]) => ids.filter(id => id.startsWith("ended-")).length;
+    assert.equal(original.extra, 0);
+    assert.equal(ordinary.extra, 1);
+    assert.ok(ended(ordinary.ids) > ended(original.ids));
+    assert.ok(ordinary.ids.includes("conf-00000"));
+    assert.ok(ordinary.ids.includes("conf-00399"));
+    const calls = ordinary.ids.length * 2 - ended(ordinary.ids);
+    assert.ok(calls >= 50 && calls <= 55, "at most the last batch crosses the deadline");
+    for (const scope of ["unknown", "review"] as const) {
+      assert.deepEqual(await run(backlog(400, 400), scope, 10_000), original);
+    }
+    const { MusePilot } = await import("../lib/muse-pilot.js");
+    for (const kind of ["pilot", "paymentReview"] as const) {
+      const w = backlog(400, 400);
+      w.deps[kind] = new MusePilot({ domain: "example.test", label: "Test" });
+      assert.deepEqual(await run(w, "test", 10_000), original);
+    }
+  });
+
+  it("preserves pending holds and skips the optional read after the deadline", async () => {
+    const original = await run(backlog(400, 400, true), undefined, 10_000);
+    assert.ok(original.ids.includes("hold-00000"));
+    assert.deepEqual(await run(backlog(400, 400, true), "test", 10_000), original);
+    const expired = await run(backlog(400, 400), "test", 0);
+    assert.equal(expired.extra, 0);
+    assert.equal(expired.ids.length, 0);
   });
 });
 
