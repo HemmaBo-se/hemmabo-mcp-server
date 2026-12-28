@@ -2180,6 +2180,8 @@ const SWEEP_PAGE = 200;
 const SWEEP_PARALLEL = 5;
 /** A confirmed booking takes two reads at Stripe: fewer in a turn, so its queue takes no more of the time than the others. */
 const SWEEP_PARALLEL_CONFIRMED = 3;
+/** Give known processing intents both a moving position and the oldest due row every turn. */
+const SWEEP_PARALLEL_PROCESSING = 2;
 const SWEEP_EVERY_MS = 10 * MINUTE;
 
 export type SweepCounts = Record<LatePaymentAction, number> & {
@@ -2214,12 +2216,13 @@ interface Lane {
  * The floor (api/muse-late-payments.ts, every 10 minutes, also while Muse's locks are closed): every
  * Muse booking whose payment is not settled, however old.
  *
- * Six queues: still pending two minutes after the call (confirmed when paid, ended when the hold has run
- * out); ended and never looked at; ended and due again; confirmed and due again; confirmed without a time for
- * the next look, and paid back without one, as earlier versions left them. They take turns, five
+ * Seven queues: still pending two minutes after the call (confirmed when paid, ended when the hold has run
+ * out); ended and never looked at; ended and due again (separately for a known processing intent);
+ * confirmed and due again; confirmed without a time for
+ * the next look, and paid back without one, as earlier versions left them. They take turns, at most five
  * bookings at a time, and the first turn moves between them, so none uses the time of another. In each queue
  * the one that has waited longest goes first, and a booking that could not be brought further goes to the
- * back. One of the five is taken from a place that moves with every run, so bookings the database refuses to
+ * back. One in each turn is taken from a place that moves with every run, so bookings the database refuses to
  * write cannot stand in front of the others for ever. Nothing is kept between runs but what the database
  * holds. Throws when the bookings cannot be read.
  */
@@ -2242,7 +2245,13 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
     lane((q) => q.eq("status", "pending").is("payment_route", null).lte("created_at", new Date(nowMs - 2 * MINUTE).toISOString()), "created_at", created),
     // No record of ours: never looked at, written before records had a version, or the node's own.
     lane((q) => ended(q).or("refund_outcome->>kind.is.null,refund_outcome->>rev.is.null"), "created_at", created),
-    lane((q) => ended(q).lte("refund_outcome->>next_check_at", at), "refund_outcome->>next_check_at", dueAt),
+    // A provider outage must not put unanswered reads behind thousands of
+    // known processing intents. Include legacy NULL reasons in the first
+    // group explicitly. SQL inequality alone would miss them.
+    lane((q) => ended(q).or("refund_outcome->>reason.is.null,refund_outcome->>reason.neq.intent_in_progress")
+      .lte("refund_outcome->>next_check_at", at), "refund_outcome->>next_check_at", dueAt),
+    lane((q) => ended(q).eq("refund_outcome->>reason", "intent_in_progress")
+      .lte("refund_outcome->>next_check_at", at), "refund_outcome->>next_check_at", dueAt, SWEEP_PARALLEL_PROCESSING),
     lane((q) => q.eq("status", "confirmed").lte("refund_outcome->>next_check_at", at), "refund_outcome->>next_check_at", dueAt, SWEEP_PARALLEL_CONFIRMED),
     // The node's own record of a cancellation is the node's.
     lane((q) => q.eq("status", "confirmed").is("refund_outcome->>next_check_at", null).or("refund_outcome.is.null,refund_outcome->>kind.eq.muse_late_payment"), "created_at", created, SWEEP_PARALLEL_CONFIRMED),
@@ -2287,11 +2296,15 @@ export async function sweepLatePayments(deps: MuseBookingDeps, budgetMs = 10_000
   if (counts.due > 0 && !keyMode(deps.stripeKey)) throw new Error("no Stripe key, and Muse payments are open");
 
   const seen = new Set<unknown>();
-  const round = Math.floor(slot / (open.length || 1));
+  // With one stable queue, a coprime stride visits each position exactly
+  // once per cycle. When several queues take turns, the number of open
+  // queues can change on each run. Spread the cursor across the full list
+  // by absolute time so a blocked prefix cannot keep resetting its place.
+  const fraction = (Math.imul(slot, 0x9e3779b1) >>> 0) / 0x100000000;
   for (const l of open) {
-    // A step that shares no factor with the count reaches every place in turn.
     const step = [7, 11, 13, 17].find((n) => l.total % n !== 0) ?? 1;
-    l.turn = await read(l, (round * step) % l.total);
+    const start = open.length === 1 ? (slot * step) % l.total : Math.floor(fraction * l.total);
+    l.turn = await read(l, start);
   }
   /** The next few of a queue: one from the place that moves, the others from the front. */
   const next = async (l: Lane): Promise<JsonRecord[]> => {

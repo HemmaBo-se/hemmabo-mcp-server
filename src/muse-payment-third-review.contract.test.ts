@@ -192,6 +192,28 @@ function looks(w: World) {
 }
 
 describe("R2 every payment gets its turn", () => {
+  // December regression: a lost answer needs a fresh read even when many
+  // other intents have already reported that they are still processing.
+  for (const indexed of [false, true]) it(`disjoint retry queues keep a turn for both kinds of payment, indexed: ${indexed}`, async () => {
+    const w = world();
+    crowd(w, "ended", 102, (i) => ({
+      status: "expired", pi: i >= 100 ? "succeeded" : "processing", at: T0 - 2 * DAY + i,
+      outcome: {
+        kind: "muse_late_payment", rev: "old", settled: false, action: "unknown",
+        next_check_at: new Date(T0 - HOUR + i).toISOString(),
+        ...(i < 100 ? { reason: "intent_in_progress" } : i === 100 ? { reason: "intent_unreadable" } : {}),
+      },
+    }));
+    if (indexed) w.indexBookings();
+    const counts = await timed(w, () => 500, () => sweep(w));
+    assert.equal(counts.due, 102, "include the legacy row without a reason exactly once");
+    assert.equal(counts.failed, 0);
+    assert.ok(counts.unfinished > 0, "the time cannot cover this whole backlog");
+    assert.ok(w.sent.some(s => s.url.includes("/payment_intents/pi_ended-00000")), "oldest processing intent was read again");
+    assert.deepEqual(w.refunds.map(r => r.payment_intent).sort(), ["pi_ended-00100", "pi_ended-00101"]);
+    for (const row of w.rows.slice(100)) assert.equal(row.refund_outcome.action, "refunded");
+  });
+
   it("the reviewer's load: 501 ended, 950 confirmed, a second for five calls, ten seconds a run", async () => {
     const w = world();
     crowd(w, "ended", 501, (i) => ({ status: "expired", pi: i === 500 ? "succeeded" : "processing", at: T0 - 2 * HOUR + i * 1000 }));
@@ -224,6 +246,7 @@ describe("R2 every payment gets its turn", () => {
       assert.equal(seen.at.size, total, `${seen.at.size} of ${total} were read in ${run} runs`);
       assert.deepEqual(new Set(w.refunds.map((r) => r.payment_intent)), new Set([...paid].map((i) => `pi_ended-${String(i).padStart(5, "0")}`)));
       assert.equal(w.refunds.length, 3);
+      if (n === 5000) assert.ok(run <= 288, `the 6,000-booking fixture took ${run} ten-minute runs, over two simulated days`);
       const longest = Math.max(...seen.at.values()) - T0;
       measured(`R2 ${n} ended + ${Math.min(n, 1000)} confirmed: ${run} runs, longest wait for a first look ${(longest / HOUR).toFixed(1)} h (simulated)`);
     });

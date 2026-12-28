@@ -294,24 +294,37 @@ Not done here. Nothing in this repository may be called finished on the strength
 
 ## How long the check takes
 
-Simulated, one second for every five calls to Stripe, ten seconds a run, a run every ten minutes, as many
-confirmed bookings waiting too (for 5 000: 1 000 of them, and every fourth run cut off). Longest time until the last row was
-looked at: 499 rows 7.5 h, 500 7.7 h, 501 7.8 h, 999 16.2 h, 1 000 15.7 h, 1 001 15.7 h, 5 000 46.5 h.
-That is longer than before the sixth review (5.0 h to 42.7 h), because a confirmed booking's payment is now read as well as its refunds.
-The seventh to the eleventh review changed no figure. For 499 ended and 499 confirmed (`npx tsx scripts/muse-load.ts`):
+The offline sweep runs every ten simulated minutes with a ten-second budget. Each
+simulated provider request takes 50 to 350 ms. Every fourth run loses all answers
+after the first twelve calls. Three of the ended bookings have a successful payment
+that must be returned. The other ended payments remain in processing throughout.
 
-| | `d956bf0` | `f45ac1c` | After the seventh to the eleventh review |
-|---|---|---|---|
-| Every payment asked for once | 5.0 h | 7.5 h | 7.5 h |
-| Every payment answered once by Stripe | 9.0 h | 12.7 h | 12.7 h |
-| Every confirmation checked, and the three owed payments paid back | 7.5 h | 12.7 h | 12.7 h |
-| The three owed payments paid back | 2.7 h | 2.8 h | 2.8 h |
-| Never looked at | 0 | 0 | 0 |
+An outage left a payment behind thousands of provider responses that still said
+processing. In the 6,000-booking run the last refund took 120.2 simulated hours.
+The sweep now gives known processing intents a separate turn, with both a rotating
+position and the oldest due row. Missing or different reasons stay in the other
+retry queue. With multiple queues the rotating position follows the ten-minute
+clock independently of how many queues are open. With a single queue the stride
+visits every position in one cycle for a stable population.
 
-The other 496 ended bookings have a payment that Stripe still processes: they stay in the queue and are marked for a
-person, in all three versions. That they need a look is right; that nobody is told is package 7. Every queue
-gets its turn, one row in each group comes from a place that moves, and the rest from the front. A queue that
-is not emptied is an error in every run.
+Run `npx tsx scripts/muse-load.ts --ended 5000 --confirmed 1000` for the largest
+case. The following times in hours are measured in the simulator. The two
+smaller runs took longer to return the last of the three payments even though
+the entire queue got an answer sooner.
+
+| Ended + confirmed | Last first attempt | Last first answer | Last of three refunds before | Last of three refunds now |
+|---|---:|---:|---:|---:|
+| 499 + 499 | 6.5 | 10.2 | 2.8 | 4.2 |
+| 1,000 + 1,000 | 13.3 | 20.7 | 8.7 | 9.0 |
+| 5,000 + 1,000 | 44.2 | 44.2 | 120.2 | 44.2 |
+
+The largest case used 14,044 simulated provider calls, down from 41,575.
+Every booking got an answer. The 4,997 processing intents remain open. At the end
+of the measurement, 2,506 had been marked for a person. Recording a flag does
+not prove delivery. The R2 test checks all three refunds and coverage in at most
+288 runs of this fixture. A separate case with 600 failed database writes in
+front of a later payment reached that payment in 73 runs. These are regression
+measurements. Production throughput and alert delivery still require verification.
 
 Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
 `-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, and `src/muse-payment-one-gate.contract.test.ts` (rule 13:

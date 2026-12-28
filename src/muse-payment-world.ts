@@ -59,7 +59,8 @@ function bookingIndex(rows: Row[]) {
   function snapshot(row: Row): Row {
     let saved = snapshots.get(row);
     if (!saved) {
-      // Only ordered page reads share immutable, detached snapshots. Point reads stay mutable.
+      // Each page gets a separate row object so the caller can replace its
+      // local outcome after a successful write. Nested snapshots stay read-only.
       const freeze = (x: any) => {
         if (x === null || typeof x !== "object") return;
         for (const child of Object.values(x)) freeze(child);
@@ -69,7 +70,7 @@ function bookingIndex(rows: Row[]) {
       freeze(saved);
       snapshots.set(row, saved);
     }
-    return saved;
+    return { ...saved };
   }
   function page(op: Op, order: Order) {
     const fixed: Op["tests"] = [], bounds: Op["tests"] = [];

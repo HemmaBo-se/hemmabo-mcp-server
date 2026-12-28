@@ -679,7 +679,8 @@ describe("Muse booking: a payment without a confirmed booking is paid back", () 
     const queues = [
       [["eq", "status", "pending"], ["is", "payment_route", null], ["lte", "created_at", "2026-12-07T09:58:00.000Z"]],
       [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["or", "", "refund_outcome->>kind.is.null,refund_outcome->>rev.is.null"]],
-      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["lte", "refund_outcome->>next_check_at", at]],
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["or", "", "refund_outcome->>reason.is.null,refund_outcome->>reason.neq.intent_in_progress"], ["lte", "refund_outcome->>next_check_at", at]],
+      [["in", "status", ["expired", "cancelled"]], ["is", "payment_route", null], ["eq", "refund_outcome->>reason", "intent_in_progress"], ["lte", "refund_outcome->>next_check_at", at]],
       [["eq", "status", "confirmed"], ["lte", "refund_outcome->>next_check_at", at]],
       [["eq", "status", "confirmed"], ["is", "refund_outcome->>next_check_at", null], ["or", "", "refund_outcome.is.null,refund_outcome->>kind.eq.muse_late_payment"]],
       // Paid back and closed by an earlier version: a refund can fail later (muse-payment-sixth-review, F1).
@@ -720,6 +721,7 @@ describe("Muse booking: Stripe's answer is lost", () => {
       const hit = row && op.filters.every(([kind, k, v]) =>
         kind === "eq" ? col(k) === v : kind === "neq" ? col(k) !== v : kind === "is" ? col(k) === v : kind === "in" ? (v as unknown[]).includes(row![k])
           : kind === "lt" || kind === "gt" || kind === "lte" ? before(col(k), kind, v === "now" ? new Date(clock).toISOString() : v)
+          : kind === "or" && String(v).includes("reason.is.null") ? col("refund_outcome->>reason") !== "intent_in_progress"
           : kind === "or" ? row!.refund_outcome == null || col("refund_outcome->>rev") === null || col("refund_outcome->>next_check_at") <= new Date(clock).toISOString() && col("refund_outcome->>next_check_at") !== null : true);
       if (op.kind === "update") {
         if (hit) Object.assign(row!, op.payload);
