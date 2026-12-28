@@ -56,7 +56,7 @@ async function resolveAccount(call, fixture) {
       a.capabilities?.card_payments === "active");
     if (fixture || primary) {
       check(a.type === "express" && a.controller?.is_controller === true &&
-        a.controller.stripe_dashboard?.type === "express" && /\bTEST$/.test(a.business_profile?.name ?? ""));
+        a.controller.stripe_dashboard?.type === "express" && /\(TEST\)$/.test(a.business_profile?.name ?? ""));
     } else check(a.type === "standard");
   }
   return host;

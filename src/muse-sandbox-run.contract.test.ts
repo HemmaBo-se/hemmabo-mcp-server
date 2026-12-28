@@ -76,7 +76,7 @@ function fixture() {
     let response: Row;
     const seller = { object: "account", type: "express", charges_enabled: true, id: accounts.host,
       controller: { is_controller: true, stripe_dashboard: { type: "express" } },
-      capabilities: { card_payments: "active" }, business_profile: { name: "Synthetic TEST" } };
+      capabilities: { card_payments: "active" }, business_profile: { name: "Synthetic (TEST)" } };
     if (req.path === connected) {
       response = { object: "list", data: [seller], has_more: false };
     } else if (req.path === "/v1/account" || req.path === host) {
@@ -228,7 +228,7 @@ describe("Isolated Stripe sandbox runner", () => {
     for (const [path, patch] of [
       ["/v1/account", { id: "acct_WrongPlatform" }], [host, { id: "acct_WrongHost" }],
       [host, { type: "standard" }], [host, { charges_enabled: false }], [host, { controller: null }],
-      [host, { business_profile: { name: "Other" } }], [host, { capabilities: { card_payments: "inactive" } }],
+      [host, { business_profile: { name: "Other" } }], [host, { business_profile: { name: "Synthetic TEST" } }], [host, { capabilities: { card_payments: "inactive" } }],
       [connected, { data: [] }], [connected, { data: [{ id: accounts.host }, { id: accounts.host }] }],
     ] as const) {
       const f = fixture();
