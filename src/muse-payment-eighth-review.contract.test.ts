@@ -1,3 +1,4 @@
+import { approveRebooking } from "./muse-rebook-fixture.js";
 /**
  * The eighth independent review (CEO order 2026-12-26 09:37 UTC; docs/adr/0023-muse-payment-lifecycle.md):
  *
@@ -266,6 +267,7 @@ describe("F3 what is known of a refund is kept, whatever the next look finds", (
     w.clock += 25 * HOUR;
     await sweepLatePayments(w.deps);
     assert.deepEqual([(await read(w)).payment.refunded_in_full, asked.length, w.refunds.length], [true, 1, 1]);
+    await approveRebooking(w.deps, NEW);
     assert.equal(body(await bookStay(NEW, w.deps)).status, "confirmed");
   });
 
@@ -473,6 +475,7 @@ describe("Independent retry checks", () => {
       refund(w, status === "partial" ? { amount: MINOR - 1 } : { status });
       const old = structuredClone(w.row);
       const asks = refundRequests(w);
+      await approveRebooking(w.deps, NEW);
       const a = body(await bookStay(NEW, w.deps));
       assert.deepEqual(w.row, old);
       assert.equal(asks.length, 0);

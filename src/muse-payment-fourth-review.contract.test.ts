@@ -1,3 +1,4 @@
+import { approveRebooking } from "./muse-rebook-fixture.js";
 /**
  * The findings of the fourth independent review of Muse's payments (CEO's order 2026-12-25 19:08 UTC,
  * docs/adr/0023-muse-payment-lifecycle.md). Each test was run on b660a0f before the code was changed.
@@ -151,6 +152,7 @@ describe("S2 a refund counts once, and only on its own payment", () => {
     w.refunds.push(re("re_a"), re("re_b"));
     await sweep(w);
     assert.equal(w.row.refund_outcome.action, "refunded");
+    await approveRebooking(w.deps, AGAIN);
     assert.equal((await again(w)).status, "confirmed");
   });
 
@@ -231,7 +233,49 @@ describe("S4 bookings confirmed before the check kept its record", () => {
     });
   }
 
-  it("1 000 of them: every one gets its look, also beside a full queue of others", async () => {
+  it("the indexed simulator matches a full scan across pages, edits and moving deadlines", async () => {
+    const scan = world(), indexed = world();
+    const at = (n: number) => new Date(T0 + n * MIN).toISOString();
+    for (let i = 0; i < 513; i++) {
+      const row = { id: String(1000 + i), source: i % 23 ? "muse" : "other", status: i % 17 ? "confirmed" : "expired",
+        created_at: at(i), refund_outcome: i % 7 ? { kind: "muse_late_payment", rev: "old", next_check_at: at(i % 11) } : null };
+      scan.rows.push(row);
+      indexed.rows.push(structuredClone(row));
+    }
+    indexed.indexBookings();
+    const due = "refund_outcome->>next_check_at";
+    const both = async (query: (q: any) => PromiseLike<unknown>) => {
+      const read = (w: World) => query(w.deps.db.from("bookings"));
+      const actual = await read(indexed);
+      assert.deepEqual(actual, await read(scan));
+      return actual as { data: Row[] | null };
+    };
+    const check = async () => {
+      for (const n of [-1, 0, 5, 11, 3]) {
+        const filter = (q: any) => q.eq("source", "muse").eq("status", "confirmed").lte(due, at(n));
+        await both(q => filter(q.select("id", { head: true, count: "exact" })));
+        for (const offset of [0, 200, 400]) {
+          await both(q => filter(q.select("*")).order(due).order("id").range(offset, offset + 199));
+        }
+      }
+      await both(q => q.select("*").eq("source", "muse").is(due, null)
+        .or("refund_outcome.is.null,refund_outcome->>kind.eq.muse_late_payment").order("created_at").order("id"));
+      await both(q => q.select("*").in("status", ["expired", "cancelled"]).order("id"));
+    };
+    await check();
+    const before = await both(q => q.select("*").eq("id", "1001").order("id"));
+    const edit = (rev: string) => both(q => q.update({ refund_outcome: { rev: "new", next_check_at: at(9) } })
+      .eq("id", "1001").eq("refund_outcome->>rev", rev));
+    assert.equal((await edit("stale")).data, null);
+    await edit("old");
+    await both(q => q.update({ refund_outcome: null }).eq("id", "1002"));
+    await both(q => q.update({ status: "cancelled" }).eq("id", "1003"));
+    assert.equal(before.data?.[0].refund_outcome.rev, "old", "an earlier page remains detached");
+    assert.equal(indexed.rows[1].refund_outcome.rev, "new");
+    await check();
+  });
+
+  it("1 000 of them: every one gets its look, also beside a full queue of others", async (t) => {
     const w = world();
     await bookStay(ARGS, w.deps);
     const base = structuredClone(w.row);
@@ -247,13 +291,27 @@ describe("S4 bookings confirmed before the check kept its record", () => {
       w.intents.push(intent);
     }
     w.refunds.push({ id: "re_last", payment_intent: "pi_o1998", amount: MINOR, status: "succeeded" });
+    w.indexBookings();
     const last = w.rows[1998];
-    let runs = 0;
-    for (; last.refund_outcome === null && runs < 400; runs++) {
+    // The moving cursor can reach the refund while other bookings still wait.
+    // Count only results written during this sweep series, including the second queue.
+    const checked = (row: Row) => Date.parse(row.refund_outcome?.at) >= T0 + DAY
+      && ["confirmed_checked", "confirmed_refunded"].includes(row.refund_outcome?.action);
+    let runs = 0, idle = 0;
+    for (; runs < 400 && !w.rows.every(checked); runs++) {
       w.later(DAY + runs * 10 * MIN);
-      await sweep(w, 40);
+      const counts = await sweep(w, 40);
+      if (counts.due && counts.due === counts.unfinished) idle++;
+      if (last.refund_outcome !== null) assert.equal(last.refund_outcome.refund_state, "refunded", `in run ${runs + 1}`);
     }
-    assert.equal(last.refund_outcome?.refund_state, "refunded", `after ${runs} runs`);
+    const covered = w.rows.filter(checked).length;
+    const diagnostic = `after ${runs} runs, ${idle} idle, ${covered}/2000 checked`;
+    t.diagnostic(diagnostic);
+    assert.equal(last.refund_outcome?.refund_state, "refunded", diagnostic);
+    assert.equal(covered, 2000, diagnostic);
+    assert.equal(w.rows.filter((row) => row.refund_outcome.action === "confirmed_checked").length, 1999, diagnostic);
+    assert.equal(last.refund_outcome.action, "confirmed_refunded");
+    assert.equal(w.refunds.length, 1, "the only refund is the one the host made");
   });
 
   it("a cancellation the node has under way on a confirmed booking is left alone", async () => {

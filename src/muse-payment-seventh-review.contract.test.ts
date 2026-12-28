@@ -1,3 +1,4 @@
+import { approveRebooking } from "./muse-rebook-fixture.js";
 /**
  * The seventh independent review (CEO order 2026-12-26 06:30 UTC; docs/adr/0023-muse-payment-lifecycle.md):
  *
@@ -195,6 +196,7 @@ describe("F2 a refund is whole only when everything Stripe says of it agrees", (
       await paidBack(w);
       w.later(days * DAY);
       assert.deepEqual((await read(w)).payment, { refunded_in_full: true, refund_status: "refunded" });
+      await approveRebooking(w.deps, { ...NEW, payment_token: "spt_n0", request_id: "req-n0" });
       await Promise.all(Array.from({ length: n }, (_, i) => bookStay({ ...NEW, payment_token: `spt_n${i}`, request_id: `req-n${i}` }, w.deps)));
       assert.deepEqual([w.creates.length, charged(w), confirmed(w), refundsAsked(w)], [2, 2, 1, 1], `${n} at once`);
     }
@@ -236,6 +238,7 @@ describe("F2 a refund is whole only when everything Stripe says of it agrees", (
       w.show = (pi) => pi;
       w.clock += 10 * MIN;
       assert.equal((await read(w)).payment.refunded_in_full, true, what);
+      await approveRebooking(w.deps, NEW);
       assert.equal(body(await bookStay(NEW, w.deps)).status, "confirmed", what);
       assert.deepEqual([w.creates.length, refundsAsked(w)], [2, 1], what);
     }
@@ -252,6 +255,7 @@ describe("F2 a refund is whole only when everything Stripe says of it agrees", (
       for (const [i, amount] of [200_000, 200_000, MINOR - 400_000 - short].entries()) w.refunds.push({ id: `re_p${i}`, status: "succeeded", amount, payment_intent: "pi_1" });
       await sweepLatePayments(w.deps);
       assert.equal((await read(w)).payment.refunded_in_full, short === 0);
+      await approveRebooking(w.deps, NEW);
       const a = body(await bookStay(NEW, w.deps));
       assert.deepEqual([a.status ?? a.error, w.creates.length, refundsAsked(w)], short ? ["earlier_payment_unsettled", 1, 3] : ["confirmed", 2, 3]);
     }

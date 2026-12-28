@@ -170,16 +170,53 @@ Impossible, and held by the database write itself:
   earlier attempt is read, however many there are. More than 20 open or refunded ones by one guest, or more
   than eight seconds to read them, is a refusal and not a guess.
 
+## Rebooking and reconciliation (2026-12-28)
+
+The submitted discovery surface is unchanged. The booking, live and review switches stay closed.
+Rule 13 determines eligibility. A guest with a verified full refund can rebook immediately with
+a fresh approval of the replacement stay. There is no 35-day waiting period. The 35-day clock
+only affects future checks. An unattended new token gets `approval_required`. Only the isolated
+pilot can consume an approval today. It binds the seller, account, profile, dates, party, price,
+currency, terms, guest and request. The server rechecks the offer and the earlier payments under
+the date lock. A retry of that same completed attempt returns the original result.
+
+A later reversal remains possible, including after a newly authorized stay. Follow the old
+payment separately. Never cancel the new stay to clear an old balance. Monitor the original
+intent and its connected account, including when the intent ID survives only in the saved
+outcome. Check all refunds on that intent again. A contradictory historical amount or currency
+keeps the case open for review. Only a full independently completed refund that agrees with the
+original booking, current charge and entire known refund list may reconcile it. The old facts
+are retained in `reconciled_from`.
+
 ## What a person has to look at
 
 `needs_attention: true` in `refund_outcome` marks it. Every run of the check logs
 `muse_payments_need_attention` with the count for as long as one is open, and answers it as
-`attention_open`. A check that could not run answers HTTP 500. Nobody is notified by this: an alarm is
-package 7.
+`attention_open`. The cron also answers HTTP 500 on an open alert. Actual alert delivery and
+acknowledgement must be tested separately before launch. A flag never proves repayment.
+
+For expired or cancelled unconfirmed attempts, `refund_outcome.follow_up` is rebuilt on each
+version. Outstanding amounts are minor units, net of successful refunds only. A pending
+amount still belongs in the balance. Read these records only as a trusted operator.
+
+| Step | Next action |
+| --- | --- |
+| track_existing | Follow the same refund ID. Never submit another one while it is pending. |
+| customer_action | The guest completes the provider's requested step. Never collect bank details in chat. |
+| verify_payment | No actionable amount. Reconcile ownership, intent, charge, currency and history with the host. |
+| host_review | Host checks the latest ledger for any pending or external return, then handles only the remaining balance. |
+
+On every change re-read the host account and full ledger. Keep a partial refund open.
+No automatic replacement for a failed or cancelled refund. An external repayment outside
+Stripe cannot be inferred. It requires separate evidence and must stay open in this tracker.
 
 ```sql
-select id, status, refund_outcome from bookings
-where source = 'muse' and refund_outcome->>'needs_attention' = 'true';
+select id, status, refund_outcome->'follow_up' as follow_up,
+       refund_outcome->>'action' as action, refund_outcome->>'next_check_at' as next_check
+from bookings
+where source = 'muse'
+  and (refund_outcome->>'needs_attention' = 'true' or refund_outcome->'follow_up' is not null)
+order by next_check, id;
 ```
 
 ## Webhooks
@@ -288,3 +325,13 @@ with four later stories, counted in the simulated Stripe's own ledger), on
 against both pairs of versions. The retry check counts every balance above one stay at retry time
 and after recovery, including interrupted requests and failed writes. A refund that failed after a
 new payment began is reported separately. An alert recorded in the database does not repay the guest.
+
+## Reproducing the CPU-bound simulation
+
+Run the S4 contract on Linux via `bash scripts/muse-queue-stress.sh 8 4`, replacing 8 with
+one permitted logical CPU. Each worker exercises the real sweep against two simulated queues
+of 1,000 bookings. The check covers every row, with the original 400 rounds and 40 ms per
+round. The simulator indexes ordered reads and invalidates snapshots on updates.
+A separate contract compares the index to a full scan across writes, page boundaries and
+clock changes. This measures the test harness and sweep together. Production database and
+provider latency need separate measurement.

@@ -1,3 +1,4 @@
+import { approveRebooking } from "./muse-rebook-fixture.js";
 /**
  * The ninth independent review (CEO message 2026-12-26 10:53 UTC; docs/adr/0023-muse-payment-lifecycle.md, rule 13).
  *
@@ -152,6 +153,7 @@ describe("the reviewer's case, step by step", () => {
     w.refunds.push({ id: "re_rest", payment_intent: "pi_1", amount: MINOR - 1_000, status: "succeeded" });
     w.later(DAY + 60 * MIN);
     await sweepLatePayments(w.deps);
+    await approveRebooking(w.deps, NEW);
     await bookStay(NEW, w.deps);
     assert.deepEqual([seen.second, w.creates.length, w.rows.filter((r) => r.status === "confirmed").length], [0, 2, 1]);
   });

@@ -8,7 +8,7 @@ import { bookStay, getBooking, type MuseBookingDeps } from "../lib/muse-booking.
 import type { ToolResult } from "../lib/tools-base.js";
 
 export type Row = Record<string, any>;
-export type Op = { table: string; kind: "select" | "insert" | "update"; payload?: Row; tests: Array<(r: Row) => boolean>; head: boolean; count: boolean; list: boolean; from: number; to: number; sort: Array<[string, boolean]> };
+export type Op = { byId?: string; filters?: unknown[][]; table: string; kind: "select" | "insert" | "update"; payload?: Row; tests: Array<(r: Row) => boolean>; head: boolean; count: boolean; list: boolean; from: number; to: number; sort: Array<[string, boolean]> };
 export type Answer = { data?: unknown; error?: unknown; count?: number };
 
 export const DOMAIN = "stay-example.com";
@@ -29,8 +29,8 @@ export const body = (r: ToolResult): Row => JSON.parse(r.content[0].text);
 
 /** A column as PostgREST reads it: "a->>b" is the text of a JSON field, or null. */
 function column(row: Row, name: string): unknown {
+  if (!name.includes("->>")) return row[name] ?? null;
   const [col, key] = name.split("->>");
-  if (key === undefined) return row[col] ?? null;
   const v = row[col]?.[key] ?? null;
   return v === null ? null : String(v);
 }
@@ -46,10 +46,88 @@ const compare = (a: unknown, op: string, b: unknown): boolean => {
   throw new Error(`filter ${op}`);
 };
 
+/** Optional indexes for bulk simulations. Seed the fixture first. Once indexed, all writes
+ * go through the database so index entries and versions move together. The original scan
+ * remains available for races that edit rows directly, and as the reference for tests. */
+function bookingIndex(rows: Row[]) {
+  const ids = new Map(rows.map(row => [row.id, row]));
+  assert.equal(ids.size, rows.length, "duplicate booking id");
+  type Order = (a: Row, b: Row) => number;
+  type Plan = { hits: Row[]; matches: (r: Row) => boolean; order: Order };
+  const plans = new Map<string, Plan>();
+  const snapshots = new WeakMap<Row, Row>();
+  function snapshot(row: Row): Row {
+    let saved = snapshots.get(row);
+    if (!saved) {
+      // Only ordered page reads share immutable, detached snapshots. Point reads stay mutable.
+      const freeze = (x: any) => {
+        if (x === null || typeof x !== "object") return;
+        for (const child of Object.values(x)) freeze(child);
+        Object.freeze(x);
+      };
+      saved = structuredClone(row);
+      freeze(saved);
+      snapshots.set(row, saved);
+    }
+    return saved;
+  }
+  function page(op: Op, order: Order) {
+    const fixed: Op["tests"] = [], bounds: Op["tests"] = [];
+    // Only the upper bound changes with the simulated clock. Apply it on every read.
+    const signature = op.filters!.map(([test, ...args], i) => {
+      if (test === "lte") { bounds.push(op.tests[i]); return [test, args[0]]; }
+      fixed.push(op.tests[i]);
+      return [test, ...args];
+    });
+    const key = JSON.stringify([op.sort, signature]);
+    let plan = plans.get(key);
+    if (!plan) {
+      const matches = (r: Row) => fixed.every(test => test(r));
+      plan = { hits: rows.filter(matches).sort(order), matches, order };
+      plans.set(key, plan);
+    }
+    let hit = plan.hits;
+    let count = hit.length;
+    const range = op.filters!.find(([test]) => test === "lte");
+    if (bounds.length === 1 && op.sort[0]?.[0] === range?.[1] && op.sort[0]?.[1]) {
+      // Ascending order puts nulls last. The non-null values <= the bound are a prefix.
+      let lo = 0, hi = count;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (bounds[0](hit[mid])) lo = mid + 1;
+        else hi = mid;
+      }
+      count = lo;
+    } else if (bounds.length) {
+      hit = hit.filter(r => bounds.every(test => test(r)));
+      count = hit.length;
+    }
+    return { data: op.head ? null : hit.slice(op.from, Math.min(op.to + 1, count)).map(snapshot), count };
+  }
+  function changed(row: Row) {
+    snapshots.delete(row);
+    for (const {hits, matches, order} of plans.values()) {
+      const old = hits.indexOf(row);
+      if (old >= 0) hits.splice(old, 1);
+      if (!matches(row)) continue;
+      let lo = 0, hi = hits.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (order(hits[mid], row) <= 0) lo = mid + 1;
+        else hi = mid;
+      }
+      hits.splice(lo, 0, row);
+    }
+  }
+  return { ids, page, changed };
+}
+
 /** One host, one calendar, one Stripe account. */
 export function world() {
   const rows: Row[] = [];
+  let index: ReturnType<typeof bookingIndex> | undefined;
   const intents: Row[] = [];
+  let byIntent: Map<string, Row> | undefined;
   const refunds: Row[] = [];
   const keys = new Map<string, { status: number; body: unknown }>();
   const creates: URLSearchParams[] = [];
@@ -62,6 +140,11 @@ export function world() {
   const locks = new Map<string, { released: boolean }>();
   const w = {
     rows, intents, refunds, creates, sent, pinged, messages, mails,
+    indexBookings() {
+      index = bookingIndex(rows);
+      byIntent = new Map(intents.map(pi => [pi.id, pi]));
+      assert.equal(byIntent.size, intents.length, "duplicate payment id");
+    },
     /** The channel manager was told. */
     pushed: [] as string[],
     clock: T0,
@@ -124,9 +207,28 @@ export function world() {
       if (rows.some((r) => r.id === op.payload!.id)) return { data: null, error: { code: "23505" } };
       const row = { payment_route: null, refund_outcome: null, stripe_payment_intent_id: null, ...op.payload, guest_token: `gt-${rows.length + 1}`, created_at: new Date(w.clock).toISOString(), properties: { domain: DOMAIN } };
       rows.push(row);
+      if (index) index = bookingIndex(rows);
       return { data: { id: (row as Row).id, guest_token: row.guest_token } };
     }
-    let hit = rows.filter((r) => op.tests.every((t) => t(r)));
+    const order = (a: Row, b: Row) => {
+      for (const [s, up] of op.sort) {
+        const x = column(a, s) as any, y = column(b, s) as any;
+        if (x !== y) return (x === null ? false : y === null ? true : x < y) === up ? -1 : 1;
+      }
+      return 0;
+    };
+    if (index && op.kind === "select" && (op.head || (op.list && op.sort.at(-1)?.[0] === "id"))
+        && op.filters?.length === op.tests.length) {
+      const field = op.filters!.find(([test]) => test === "lte")?.[1];
+      if (op.head && !op.sort.length && typeof field === "string") op.sort.push([field, true], ["id", true]);
+      return index.page(op, order);
+    }
+    let candidates = rows;
+    if (index && op.byId !== undefined) {
+      const row = index.ids.get(op.byId);
+      candidates = row ? [row] : [];
+    }
+    let hit = candidates.filter((r) => op.tests.every((t) => t(r)));
     if (op.kind === "update") {
       // guard_paid_booking_availability: every transition to confirmed is checked against the calendar.
       if (op.payload?.status === "confirmed" && hit.length && (w.datesTaken || rows.some((r) => r !== hit[0] && r.check_in_date < hit[0].check_out_date && r.check_out_date > hit[0].check_in_date
@@ -135,12 +237,16 @@ export function world() {
         const held = locks.get(op.payload.confirmation_lock_id ?? hit[0].confirmation_lock_id);
         if ((!held || held.released) && locks.get(hit[0].confirmation_lock_id)?.released) return { data: null, error: { code: "27000", message: "tuple to be updated was already modified by an operation triggered by the current command" } };
       }
-      for (const r of hit) Object.assign(r, structuredClone(op.payload));
+      for (const r of hit) {
+        Object.assign(r, structuredClone(op.payload));
+        if (index && "id" in op.payload!) index = bookingIndex(rows);
+        else index?.changed(r);
+      }
       return { data: hit.length ? { id: hit[0].id } : null };
     }
     const count = hit.length;
     if (op.head) return { data: null, count };
-    hit = [...hit].sort((a, b) => { for (const [s, up] of op.sort) { const x = column(a, s) as any, y = column(b, s) as any; if (x !== y) return (x === null ? false : y === null ? true : x < y) === up ? -1 : 1; } return 0; }).slice(op.from, op.to + 1);
+    hit = hit.sort(order).slice(op.from, op.to + 1);
     return { data: op.list ? structuredClone(hit) : hit[0] ? structuredClone(hit[0]) : null, count };
   }
   class Q {
@@ -152,6 +258,10 @@ export function world() {
     private f(k: string, op: string, value: unknown) {
       // Postgres reads "now" on its own clock.
       const v = value === "now" ? new Date(w.clock).toISOString() : value;
+      if (index) {
+        (this.op.filters ??= []).push([op, k, v]);
+        if (op === "eq" && k === "id" && typeof v === "string") this.op.byId = v;
+      }
       this.op.tests.push((r) => compare(column(r, k), op, v));
       return this;
     }
@@ -162,8 +272,13 @@ export function world() {
     lte(k: string, v: unknown) { return this.f(k, "lte", v); }
     gt(k: string, v: unknown) { return this.f(k, "gt", v); }
     gte(k: string, v: unknown) { return this.f(k, "gte", v); }
-    in(k: string, v: unknown[]) { this.op.tests.push((r) => v.includes(column(r, k))); return this; }
+    in(k: string, v: unknown[]) {
+      if (index) (this.op.filters ??= []).push(["in", k, v]);
+      this.op.tests.push((r) => v.includes(column(r, k)));
+      return this;
+    }
     or(expr: string) {
+      if (index) (this.op.filters ??= []).push(["or", expr]);
       const parts = expr.split(",").map((p) => { const [c, op, ...v] = p.split("."); const val = v.join(".").replace(/^"|"$/g, ""); return (r: Row) => compare(column(r, c), op, val === "null" ? null : val); });
       this.op.tests.push((r) => parts.some((p) => p(r)));
       return this;
@@ -211,6 +326,7 @@ export function world() {
       if (status === "succeeded") take(pi, w.clock);
       w.shape(pi);
       intents.push(pi);
+      byIntent?.set(pi.id, pi);
       if (does === "declined") {
         const b = { error: { type: "card_error", code: "card_declined", message: "Your card was declined.", payment_intent: { id: pi.id, status } } };
         keys.set(key, { status: 402, body: b });
@@ -262,7 +378,7 @@ export function world() {
       const of = u.searchParams.get("payment_intent");
       return paged("refunds", refunds.filter((r) => r.payment_intent === of).map((r) => (made.has(r) ? r : { ...refundFields(of!), ...r })));
     }
-    const pi = intents.find((p) => p.id === id);
+    const pi = byIntent?.get(id) ?? intents.find((p) => p.id === id);
     return pi ? shown(pi) : json({ error: { code: "resource_missing" } }, 404);
   }
 

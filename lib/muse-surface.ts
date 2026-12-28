@@ -1,45 +1,22 @@
 /**
- * The /mcp/muse surface: facts only, for Meta's Muse Connector Platform.
- *
- * Muse's connector guidelines (platform.muse.ai/docs §3.2) say tool
- * descriptions must be factual and must not be used to instruct Muse; the
- * Connector Policies forbid concealed instructions and using descriptions or
- * responses to override Muse's rules. This surface therefore serves the four
- * tools with factual descriptions, and removes every key from the
- * tool results that tells the agent what to say or do (agentGuidance,
- * guest_welcome, agent_guardrails and the like). The data itself, the signed
- * price, dates, terms and the host's own booking URL, is unchanged.
- *
- * /mcp and /mcp/chatgpt are not touched by this module.
+ * Muse discovery and calendar reads. No account-specific tools, prices,
+ * holds or checkout. Other MCP clients retain their own tools and widgets.
  */
-import { CATEGORY_LAW } from "./server-metadata.js";
+import { hostDomain } from "./muse-calendar.js";
 import type { ToolResult } from "./tools-base.js";
 
 type JsonRecord = Record<string, unknown>;
 
-/**
- * The tools served on /mcp/muse. Three are Read in Muse's classification (§3.2).
- * vrp_get_verified_stay_offer is not read-only since hemmabo-smart-stays #4039:
- * the host node may store the quoted price until the offer expires, and §3.2
- * classes a tool that creates data as a Write. Its annotations say so.
- */
 export const MUSE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "hemmabo_search_properties",
   "hemmabo_check_availability",
-  "vrp_verify_node",
-  "vrp_get_verified_stay_offer",
 ]);
 
-/** Factual tool descriptions: what the tool does and returns, no orders to the agent. */
 export const MUSE_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   hemmabo_search_properties:
-    "Searches published vacation rentals whose hosts run their booking site on their own domain. Input: a place (region or country), check-in and check-out dates, guest count, and optional required or excluded amenities. Returns every matching property with its host domain and the host's own booking URL, in no ranked order and without prices. Read-only.",
+    "Searches published vacation rentals by dates, guest count, optional location and host-declared amenities. Lists matches alphabetically with each home's website and the minimum age for the person booking, when known. No prices or ranking.",
   hemmabo_check_availability:
-    "Checks whether one property is available for the given dates and guest count, using the same rules as the host's own booking site (capacity, minimum nights, booked and blocked dates). Returns available true or false, the reason when it is false, and open windows near those dates when there are any. Read-only.",
-  vrp_verify_node:
-    "Checks that a host domain is a valid Vacation Rental Protocol (VRP) node: reads the domain's /.well-known/vacation-rental.json and its JWKS and returns whether they are valid, with the discovery, JWKS and offer URLs and the signing key id. Returns no prices or availability. Read-only.",
-  vrp_get_verified_stay_offer:
-    "Fetches the stay offer for exact dates and guest count from the host's own domain and verifies its Ed25519 signature against the keys that domain publishes. Returns the verification result, the all-inclusive total and currency, the nightly breakdown, availability, cancellation and refund schedule, included services, minimum guest age, the host as seller and payment recipient, the offer's expiry time and the signed booking URL on the host's domain. The host's system may store the quoted price and keep it for a booking on the host's own site until the offer expires. It does not hold the dates, book or charge.",
+    "Checks a published home's calendar for specific dates and an optional guest count. Reports the minimum age for the person booking when known. Returns availability, reasons for a mismatch, or an error when the calendar cannot be verified. No dates are held.",
 };
 
 /**
@@ -50,13 +27,11 @@ export const MUSE_PARAM_DESCRIPTIONS: Readonly<Record<string, string>> = {
   region: "Region, city or destination, matched case-insensitively against the property's region, city and country (e.g. 'Skåne', 'Toscana'). Optional.",
   country: "Country, matched case-insensitively against the property's country (e.g. 'Sweden', 'Italy'). Optional.",
   guests: "Total number of guests, a positive integer.",
-  checkIn: "Arrival date, YYYY-MM-DD. Before checkOut.",
+  checkIn: "Arrival date, YYYY-MM-DD. Today (UTC) or later, before checkOut.",
   checkOut: "Departure date, YYYY-MM-DD. After checkIn. The departure night is not part of the stay.",
   amenities: "Optional. Required amenities, as canonical names (e.g. 'hot_tub', 'sauna', 'wifi'). A property matches when its host has declared each one present.",
   excludedAmenities: "Optional. Excluded amenities, as canonical names. A property matches when its host has declared each one absent.",
   propertyId: "Property UUID as returned by hemmabo_search_properties.",
-  domain: "Host-owned domain as a bare hostname, without scheme, path or port (e.g. 'villaakerlyckan.se').",
-  language: "Optional. The guest's language as a BCP-47 tag (e.g. 'en', 'sv'). Affects only how dates and amounts are formatted; the signed price and availability are the same in every language.",
 };
 
 /**
@@ -75,81 +50,81 @@ export const MUSE_DIRECTIVE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export const MUSE_SERVER_DESCRIPTION =
-  `${CATEGORY_LAW} HemmaBo is vacation rental software that runs each host's booking site on the host's own domain. Each stay offer is signed by that domain with Ed25519 under the Vacation Rental Protocol (VRP), an open standard. This connector searches published host domains, checks availability, verifies a host domain and returns the host-signed offer for exact dates. The host is the seller; the guest pays the host. HemmaBo takes no booking commission and does not rank or compare hosts.`;
+  "HemmaBo is vacation rental software. This connector finds published homes, checks availability and returns links to hosts' websites. Each home may have a minimum age for the person booking.";
 
 export const MUSE_SERVER_INSTRUCTIONS =
-  `${CATEGORY_LAW}
-Four tools, three of them read-only: hemmabo_search_properties (matching host domains, no prices, no ranking), hemmabo_check_availability (one property, exact dates), vrp_verify_node (is a domain a valid VRP node) and vrp_get_verified_stay_offer (the host-signed total and terms for exact dates, verified against the host domain's published keys; the host's system may store the quoted price until the offer expires, and no dates are held).
-Dates are ISO 8601 (YYYY-MM-DD). Monetary values are whole units of the property's own currency (for example SEK or EUR).`;
+  "Two read-only tools. hemmabo_search_properties matches homes by dates, location, guest count and amenities. hemmabo_check_availability checks dates for one property. Dates use YYYY-MM-DD. Availability is a point-in-time check. The minimum_guest_age field gives the minimum age in years for the person booking. Null means unknown. Neither tool verifies age or identity.";
 
-/** The text an off-surface tool call gets: a fact, not an order. */
 export const MUSE_OFF_SURFACE_ERROR = {
   error: "Tool not available on this connector.",
-  detail: "This connector serves four tools: hemmabo_search_properties, hemmabo_check_availability, vrp_verify_node and vrp_get_verified_stay_offer.",
+  detail: "Only property search and calendar checks are available.",
 };
 
 function record(value: unknown): JsonRecord | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonRecord) : null;
 }
 
-/** A copy of value with every directive key removed, at any depth. */
-export function stripDirectives(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripDirectives);
-  const obj = record(value);
-  if (!obj) return value;
+// Allow only the facts used by discovery. A new field on the shared server
+// (including a nested alternative or a widget) cannot appear here by default.
+function facts(row: JsonRecord): JsonRecord {
   const out: JsonRecord = {};
-  for (const [key, v] of Object.entries(obj)) {
-    if (MUSE_DIRECTIVE_KEYS.has(key)) continue;
-    out[key] = stripDirectives(v);
+  for (const key of ["propertyId", "name", "city", "region", "country", "propertyType",
+    "checkIn", "checkOut", "reasonCode", "reason"]) {
+    if (typeof row[key] === "string") out[key] = row[key];
+  }
+  for (const key of ["nights", "guests", "maxGuests", "minNights", "minimumNights",
+    "maximumNights", "approximateDistanceKm"]) {
+    if (Number.isFinite(row[key])) out[key] = row[key];
+  }
+  if (typeof row.available === "boolean") out.available = row.available;
+  const domain = hostDomain(row.domain);
+  if (domain) {
+    out.domain = domain;
+    out.host_url = "https://" + domain;
+  }
+  // Match the host onboarding range. A missing limit is unknown, even when
+  // the calendar is open. The subject is fixed, never copied from guest data.
+  if ("minimum_guest_age" in row && (domain || out.propertyId)) {
+    const age = row.minimum_guest_age;
+    out.minimum_guest_age = typeof age === "number" && Number.isInteger(age) && age >= 16 && age <= 99 ? age : null;
+    if (out.minimum_guest_age !== null) out.minimum_guest_age_applies_to = "person_booking";
   }
   return out;
 }
 
-/**
- * The offer's status as facts: agent_citation carries quote_status and
- * blocked_reason next to its agent_message; only the two facts are kept.
- */
-function offerStatus(original: JsonRecord): JsonRecord | null {
-  const citation = record(original.agent_citation);
-  if (!citation) return null;
-  const status: JsonRecord = {};
-  if (typeof citation.quote_status === "string") status.quote_status = citation.quote_status;
-  if ("blocked_reason" in citation) status.blocked_reason = citation.blocked_reason ?? null;
-  return Object.keys(status).length > 0 ? status : null;
-}
-
-function shapeBody(toolName: string, body: unknown): unknown {
-  const original = record(body);
-  const shaped = stripDirectives(body);
-  if (toolName === "vrp_get_verified_stay_offer" && original && record(shaped)) {
-    const status = offerStatus(original);
-    if (status) return { ...(shaped as JsonRecord), offer_status: status };
+function publicResult(body: JsonRecord): JsonRecord {
+  if ("error" in body) {
+    // Errors can include raw invalid input. Only fixed messages cross the boundary.
+    const safe = ["Property not found", "Expected real calendar dates in YYYY-MM-DD format.",
+      "Arrival date is in the past (UTC).", "Property search is temporarily unavailable. Try again shortly."];
+    return { error: safe.includes(String(body.error)) ? body.error : "Unable to verify this request. Check the search criteria and dates." };
   }
-  return shaped;
-}
-
-/**
- * The tool result as Muse reads it. The JSON text and structuredContent lose
- * their directive keys. _meta keeps only the signed offer itself (the JWS a
- * verifier can check again); the widget keys of other clients are dropped.
- */
-export function shapeMuseToolResult(toolName: string, result: ToolResult): ToolResult {
-  const content = result.content.map((item) => {
-    if (item.type !== "text") return item;
-    try {
-      return { type: "text" as const, text: JSON.stringify(shapeBody(toolName, JSON.parse(item.text)), null, 2) };
-    } catch {
-      return item;
+  const out = facts(body);
+  for (const key of ["properties", "unavailableMatches"]) {
+    if (Array.isArray(body[key])) {
+      out[key] = body[key].map(record).filter((row): row is JsonRecord => !!row && !!hostDomain(row.domain)).map(facts);
     }
-  });
-  const shaped: ToolResult = { content };
-  if (result.isError) shaped.isError = true;
-  if (result.structuredContent) {
-    shaped.structuredContent = shapeBody(toolName, result.structuredContent) as Record<string, unknown>;
   }
-  const signed = result._meta?.signed_verified_stay_offer;
-  if (signed !== undefined) shaped._meta = { signed_verified_stay_offer: signed };
-  return shaped;
+  return out;
+}
+
+/** One source for text and structuredContent. No other content or metadata. */
+export function shapeMuseToolResult(toolName: string, result: ToolResult): ToolResult {
+  if (!MUSE_TOOL_NAMES.has(toolName)) return {
+    content: [{ type: "text", text: JSON.stringify(MUSE_OFF_SURFACE_ERROR) }], isError: true,
+  };
+  let body: JsonRecord | null;
+  try {
+    body = record(JSON.parse(result.content[0]?.text ?? ""));
+  } catch {
+    body = null;
+  }
+  const payload = body ? publicResult(body) : { error: "Invalid discovery result." };
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+    ...(result.isError || "error" in payload ? { isError: true } : {}),
+  };
 }
 
 function museInputSchema(schema: unknown): unknown {

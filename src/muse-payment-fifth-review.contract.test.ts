@@ -321,4 +321,3 @@ describe("F4 over HTTP, with a signature", () => {
     assert.equal(w.row.status, "pending");
   });
 });
-

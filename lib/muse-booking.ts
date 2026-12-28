@@ -34,8 +34,13 @@ import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readNodeNetworkProfile, classifySptRedemptionError } from "./stripe-network-profile.js";
 import { acquireBookingLock, releaseBookingLock } from "./booking-locks.js";
+import { parseDate, parseDateTime } from "./vrp-offer-rules.js";
+import { checkMuseCalendar } from "./muse-calendar.js";
+import { previewMusePaymentOptions } from "./muse-payment-preview.js";
+import type { MusePilot } from "./muse-pilot.js";
 import { checkAvailability } from "./availability.js";
 import { fingerprint } from "./idempotency.js";
+import { CANCEL_UNKNOWN, cancellationAnswer, validRefundAmount } from "./muse-cancellation.js";
 import {
   classifyPaymentIntentOutcome,
   readStripeBody,
@@ -169,6 +174,8 @@ export const MUSE_BOOKING_TOOLS = [
 export type AfterConfirmed = { receipt: boolean };
 
 export interface MuseBookingDeps {
+  /** Offline only, scoped to one simulated checkout. Never set on /mcp/muse. */
+  pilot?: MusePilot;
   /** Service-role client: bookings and host_direct_charge_accounts are server-only. */
   db: SupabaseClient;
   stripeKey: string;
@@ -251,7 +258,7 @@ function readStayArgs(args: JsonRecord): StayArgs | ToolResult {
   const check_out = args.checkOut;
   const guests = args.guests;
   if (!domain) return refuse("invalid_arguments", "domain is required.");
-  if (typeof check_in !== "string" || typeof check_out !== "string" || !ISO_DATE.test(check_in) || !ISO_DATE.test(check_out) || check_in >= check_out) {
+  if (typeof check_in !== "string" || typeof check_out !== "string" || !(parseDate(check_in) < parseDate(check_out))) {
     return refuse("invalid_arguments", "checkIn and checkOut are YYYY-MM-DD, checkIn before checkOut.");
   }
   if (typeof guests !== "number" || !Number.isInteger(guests) || guests < 1 || guests > 50) {
@@ -268,7 +275,9 @@ interface SignedStay {
   total: number;
   currency: string;
   refundSchedule: unknown;
-  validUntil: string | null;
+  validUntil: string;
+  terms: unknown;
+  minimumGuestAge: unknown;
   directBookingUrl: string | null;
 }
 
@@ -305,6 +314,10 @@ async function signedStay(stay: StayArgs, deps: MuseBookingDeps): Promise<Signed
   if (price?.exact !== true || typeof total !== "number" || !(total > 0) || typeof currency !== "string" || typeof propertyId !== "string" || !propertyId) {
     return refuse("offer_not_verified", "The signed offer has no exact total, currency or property.");
   }
+  if (!validRefundAmount(total) || !/^[a-z]{3}$/i.test(currency) ||
+      typeof summary.valid_until !== "string" || !Number.isFinite(parseDateTime(summary.valid_until))) {
+    return refuse("offer_not_verified", "The signed amount, currency or expiry is invalid.");
+  }
   if (NOT_TWO_DECIMALS.has(currency.toUpperCase())) {
     return refuse("currency_not_supported", "Payment through this connector takes currencies with two decimals only. This call charged nothing.");
   }
@@ -317,7 +330,9 @@ async function signedStay(stay: StayArgs, deps: MuseBookingDeps): Promise<Signed
     total,
     currency: currency.toUpperCase(),
     refundSchedule: summary.refund_schedule ?? null,
-    validUntil: typeof summary.valid_until === "string" ? summary.valid_until : null,
+    validUntil: summary.valid_until,
+    terms: summary.terms ?? null,
+    minimumGuestAge: summary.minimum_guest_age ?? null,
     directBookingUrl: typeof summary.direct_booking_url === "string" ? summary.direct_booking_url : null,
   };
 }
@@ -552,6 +567,20 @@ async function endUnconfirmed(deps: MuseBookingDeps, bookingId: string, piId: st
 
 // ── hemmabo_get_payment_options ──────────────────────────────────────────────
 
+// Only the scoped simulator sees these bindings. The payment account and
+// profile never leave it. A refreshed expiry cannot extend an approval.
+function quoteFacts(stay: StayArgs, offer: SignedStay, accountId: string, profile: string): string {
+  return JSON.stringify([stay.domain, stay.check_in, stay.check_out, stay.guests,
+    offer.propertyId, offer.domain, offer.propertyName, accountId, profile, offer.currency,
+    toStripeMinorUnits(offer.total), offer.refundSchedule, offer.terms, offer.minimumGuestAge]);
+}
+
+/** A trusted caller binds the simulated approval to the exact guest and attempt. */
+export function pilotAttempt(args: JsonRecord): string {
+  return fingerprint([args.request_id, args.payment_token, args.guest_name, args.guest_email,
+    args.guest_language ?? "en", args.guest_phone ?? null]);
+}
+
 export async function getPaymentOptions(args: JsonRecord, deps: MuseBookingDeps): Promise<ToolResult> {
   const stay = readStayArgs(args);
   if ("content" in stay) return stay;
@@ -565,7 +594,9 @@ export async function getPaymentOptions(args: JsonRecord, deps: MuseBookingDeps)
   if (!profile) {
     return refuse("network_profile_missing", "The host has no Stripe network profile id, so a Shared Payment Token cannot be minted for this host.");
   }
-  return result({
+  const now = (deps.now?.() ?? new Date()).getTime();
+  if (!(parseDateTime(offer.validUntil) > now)) return refuse("offer_not_verified", "This offer has expired.");
+  const quote = result({
     seller: { name: offer.propertyName, domain: offer.domain, role: "seller_and_merchant_of_record" },
     stay: { check_in: stay.check_in, check_out: stay.check_out, guests: stay.guests },
     total: offer.total,
@@ -584,6 +615,15 @@ export async function getPaymentOptions(args: JsonRecord, deps: MuseBookingDeps)
     ],
     stripe_mode: mode,
   });
+  const pilot = deps.pilot;
+  if (!pilot) return quote;
+  const preview = previewMusePaymentOptions(quote, pilot.seller, now);
+  // A test view cannot silently hide additional host terms from the guest.
+  if (preview.isError || offer.terms != null || offer.minimumGuestAge != null) {
+    return refuse("payment_preview_unavailable", "The full terms cannot be displayed in this preview.");
+  }
+  const id = pilot.present("book", quoteFacts(stay, offer, account.accountId, profile), parseDateTime(offer.validUntil));
+  return result({ ...preview.structuredContent, preview_id: id });
 }
 
 // ── One attempt, one booking, one payment ────────────────────────────────────
@@ -876,7 +916,7 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
   const guestPhone = typeof args.guest_phone === "string" && args.guest_phone.trim() ? args.guest_phone.trim() : null;
   const token = typeof args.payment_token === "string" ? args.payment_token.trim() : "";
   const requestId = typeof args.request_id === "string" ? args.request_id : "";
-  if (typeof quoted !== "number" || !/^[A-Z]{3}$/.test(currencyIn)) {
+  if (!validRefundAmount(quoted) || quoted === 0 || !/^[A-Z]{3}$/.test(currencyIn)) {
     return refuse("invalid_arguments", "quoted_total is a number and currency an ISO code.");
   }
   if (!guestName || guestName.length > 200 || !EMAIL.test(guestEmail) || guestEmail.length > 320) {
@@ -891,7 +931,7 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
   const attemptId = attemptBookingId(requestId, token);
   const earlier = await earlierAttempt(attemptId, stay, quoted, currencyIn, deps);
   if (earlier) return earlier;
-  const made = await bookNewStay({ stay, quoted, currencyIn, guestName, guestEmail, guestLanguage, guestPhone, token, requestId, mode, attemptId }, deps);
+  const made = await bookNewStay({ approval: deps.pilot ? pilotAttempt(args) : undefined, stay, quoted, currencyIn, guestName, guestEmail, guestLanguage, guestPhone, token, requestId, mode, attemptId }, deps);
   // The first call may have made its booking while this one was reading the offer or the dates.
   if (made.isError && RACED.has(String(JSON.parse(made.content[0].text).error))) {
     return (await earlierAttempt(attemptId, stay, quoted, currencyIn, deps)) ?? made;
@@ -904,6 +944,7 @@ const RACED = new Set(["not_available", "offer_not_verified", "price_changed", "
   "property_unreadable", "host_payment_account_unreadable", "network_profile_missing", "booking_unreadable", "earlier_payment_unsettled"]);
 
 type NewStay = {
+  approval?: string;
   stay: StayArgs; quoted: number; currencyIn: string; guestName: string; guestEmail: string; guestLanguage: string;
   guestPhone: string | null; token: string; requestId: string; mode: "test" | "live"; attemptId: string;
 };
@@ -936,7 +977,6 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
 
   const acquire = deps.acquireLock ?? acquireBookingLock;
   const release = deps.releaseLock ?? releaseBookingLock;
-  const available = deps.availability ?? checkAvailability;
   const now = deps.now ?? (() => new Date());
 
   const lock = await acquire(deps.db, offer.propertyId, stay.check_in, stay.check_out);
@@ -950,14 +990,42 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
   /** Set when the charge is sent: from then on an unforeseen fault is an unknown outcome too. */
   let onFault: (() => Promise<ToolResult>) | null = null;
   try {
-    const avail = await available(deps.db, offer.propertyId, stay.check_in, stay.check_out, undefined, lock.lockId);
+    let avail: { available: boolean };
+    if (deps.availability) {
+      avail = await deps.availability(deps.db, offer.propertyId, stay.check_in, stay.check_out, undefined, lock.lockId, undefined, "muse");
+    } else {
+      // A general free/busy check alone misses host limits, buffers and stale feeds.
+      const current = await deps.db.from("properties")
+        .select("id, domain, host_id, max_guests, min_nights, max_nights, booking_window_months, timezone, buffer_nights_before, buffer_nights_after")
+        .eq("id", offer.propertyId).eq("published", true).single();
+      const p = current.data;
+      if (current.error || !p || p.id !== offer.propertyId || !p.host_id || p.host_id !== property.host_id ||
+          normDomain(p.domain) !== stay.domain) return refuse("property_unreadable", "Cannot verify the published property.");
+      avail = await checkMuseCalendar(deps.db, p, stay.check_in, stay.check_out, stay.guests, { lockId: lock.lockId, now: now() });
+    }
     if (!avail.available) return refuse("not_available", "The stay is no longer available. This call charged nothing.");
 
     // Another token is another attempt: the same guest is not charged again for these nights while an
     // earlier payment of theirs could still go through or is not yet paid back.
     const open = await earlierPaymentOpen(deps, offer.propertyId, stay, guestEmail, attemptId, lock.lockId);
     if (open) return open;
-    if (offer.validUntil && Date.parse(offer.validUntil) <= now().getTime()) {
+    let deadline = parseDateTime(offer.validUntil);
+    if (deps.pilot) {
+      // Re-read the host and payment recipient under the lock. A retry of an
+      // existing attempt already returned above and never consumes a second approval.
+      const current = await signedStay(stay, deps);
+      if ("content" in current) return current;
+      const payee = await hostAccount(deps, offer.propertyId, mode);
+      if ("content" in payee) return payee;
+      const recipient = await (deps.networkProfile ?? readNodeNetworkProfile)(deps.db, offer.propertyId);
+      const facts = quoteFacts(stay, offer, account.accountId, profile);
+      const approved = deps.pilot.consume("book", input.approval ?? "", facts, now().getTime());
+      if (approved === undefined || !recipient || quoteFacts(stay, current, payee.accountId, recipient) !== facts) {
+        return refuse("approval_required", "The stay, seller and terms require a current guest approval.");
+      }
+      deadline = Math.min(deadline, approved, parseDateTime(current.validUntil));
+    }
+    if (!(deadline > now().getTime())) {
       return refuse("offer_not_verified", "The signed offer expired before the payment. This call charged nothing.", { blocked_reason: "expired" });
     }
 
@@ -1073,6 +1141,17 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     let answer: { resp: Response; read: Awaited<ReturnType<typeof readStripeBody>> } | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) await sleep(700);
+      if (!(deadline > now().getTime())) {
+        // After a lost response the payment may already exist. Never retry
+        // after expiry and never mark an ambiguous payment as uncharged.
+        if (attempt > 0) return unknownOutcome();
+        const ended = await sameVersion(deps.db.from("bookings")
+          .update({ status: "cancelled", refund_outcome: neverCharged(now(), "stripe_not_called") })
+          .eq("id", attemptId).eq("status", "pending").is("stripe_payment_intent_id", null), null)
+          .select("id").maybeSingle();
+        if (ended.error || !ended.data) return unknownOutcome();
+        return refuse("offer_expired", "The offer expired before payment. Nothing was charged.", { blocked_reason: "expired" });
+      }
       answer = null;
       try {
         const resp = await deps.fetch("https://api.stripe.com/v1/payment_intents", { ...request, signal: AbortSignal.timeout(8_000) });
@@ -1280,7 +1359,8 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
       stay: { check_in: stay.check_in, check_out: stay.check_out, guests: stay.guests },
       total: offer.total,
       currency: offer.currency,
-      seller: { name: property.name ?? offer.propertyName, domain: offer.domain, role: "seller_and_merchant_of_record" },
+      seller: deps.pilot ? { name: deps.pilot.seller.label, role: "seller_and_merchant_of_record" }
+        : { name: property.name ?? offer.propertyName, domain: offer.domain, role: "seller_and_merchant_of_record" },
       payment: { paid_to: "host_stripe_account", payment_intent_id: piId, platform_fee: 0, ...refunded },
       cancellation: { refund_schedule: offer.refundSchedule },
     });
@@ -1348,7 +1428,7 @@ const neverCharged = (at: Date, reason: string) => outcomeRecord("none", at.getT
  * the one before, so each carries these on: a look that names a newer value says so, and one that does not, because
  * the answer was missing or was about something else, forgets nothing.
  */
-const KEPT = ["payment_intent_id", "payment_account_id", "received_minor", "currency", "attempt", "refused_attempt", "asked_at", "refunded_minor", "pending_minor", "refunds", "refund_id", "refunded_at", "confirmed_at", "money_seen_at", "cancel_verified_id"];
+const KEPT = ["payment_intent_id", "payment_account_id", "received_minor", "currency", "attempt", "refused_attempt", "asked_at", "refunded_minor", "pending_minor", "refunds", "refund_id", "refunded_at", "confirmed_at", "money_seen_at", "cancel_verified_id", "reconciled_from"];
 const knownOf = (o: JsonRecord | null): JsonRecord =>
   o?.kind === "muse_late_payment" ? Object.fromEntries(KEPT.filter((k) => o[k] !== undefined).map((k) => [k, o[k]])) : {};
 
@@ -1385,10 +1465,47 @@ async function saveOutcome(row: JsonRecord, found: JsonRecord, states: string[],
   if (seen && NEVER_PAID.has(String(next.action))) {
     Object.assign(next, { action: "unknown", reason: "money_seen_before", settled: false, needs_attention: true, next_check_at: new Date(Date.parse(String(found.at)) + HOUR).toISOString() });
   }
+  if ((row.status === "expired" || row.status === "cancelled") && row.payment_route == null) {
+    // Recompute on every version. A stale plan cannot survive an unreadable interval.
+    const followUp = refundFollowUp(next);
+    if (followUp) next.follow_up = followUp;
+    else delete next.follow_up;
+  }
   const saved = await writeOutcome(row, next, states, deps, also);
   if (saved === "saved") Object.assign(row, also, { refund_outcome: next });
   row[LOOK] = { record: next, saved } satisfies Look;
   return saved;
+}
+
+/**
+ * A host's work item, on the booking itself. It is not a payment instruction.
+ * Only verified successes reduce what is owed. Partial pending refunds and
+ * requests for customer details take priority over any replacement.
+ */
+export function refundFollowUp(o: JsonRecord) {
+  const verify = { step: "verify_payment", outstanding_minor: null };
+  if (o.kind !== "muse_late_payment" || o.unread_since != null || o.action === "unknown") return verify;
+  if (!["refund_incomplete", "refund_pending", "refund_requires_action", "refunded"].includes(String(o.action))) return null;
+  if (typeof o.received_minor !== "number" || !Number.isSafeInteger(o.received_minor) || o.received_minor <= 0 ||
+      typeof o.currency !== "string" || !/^[a-z]{3}$/i.test(o.currency) || !Array.isArray(o.refunds) || !o.refunds.length) return verify;
+  let returned = 0, pending = 0, action = 0;
+  const seen = new Set<string>();
+  for (const raw of o.refunds) {
+    const r = asRecord(raw);
+    if (!r || typeof r.id !== "string" || !r.id || seen.has(r.id) || typeof r.amount !== "number" ||
+        !Number.isSafeInteger(r.amount) || r.amount <= 0 || r.amount > o.received_minor) return verify;
+    seen.add(r.id);
+    if (r.status === "succeeded") returned += r.amount;
+    else if (r.status === "pending") pending += r.amount;
+    else if (r.status === "requires_action") action += r.amount;
+    else if (r.status !== "failed" && r.status !== "canceled") return verify;
+  }
+  if (returned !== o.refunded_minor || action + pending !== o.pending_minor || returned + pending + action > o.received_minor) return verify;
+  const outstanding = o.received_minor - returned;
+  if (!outstanding) return o.action === "refunded" && !o.needs_attention ? null : verify;
+  if (o.action === "refunded") return verify;
+  return { step: action ? "customer_action" : pending ? "track_existing" : "host_review",
+    outstanding_minor: outstanding, pending_minor: pending, requires_action_minor: action, currency: o.currency };
 }
 
 /** What the last look found, kept beside the row in memory: a look that could not be stored is still the last one. */
@@ -1558,7 +1675,7 @@ async function confirmLate(
   const id = String(row.id), propertyId = String(row.property_id);
   const calendar = async (lockId: string): Promise<"free" | "taken" | "unknown"> => {
     try {
-      const r = await (deps.availability ?? checkAvailability)(deps.db, propertyId, from, to, id, lockId);
+      const r = await (deps.availability ?? checkAvailability)(deps.db, propertyId, from, to, id, lockId, undefined, "muse");
       // A checkout in progress or a failed read decides nothing (lib/availability.ts).
       return r.available ? "free" : /temporarily locked|check failed/i.test(r.reason ?? "") ? "unknown" : "taken";
     } catch {
@@ -1740,13 +1857,20 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
   const received = Number(pi.amount_received);
   // What was received never changes: another figure, or another currency, is not an answer about this payment.
   const was = knownOf(noted);
-  if ((Number(was.received_minor) > 0 && was.received_minor !== received) || (typeof was.currency === "string" && typeof pi.currency === "string" && was.currency !== pi.currency)) {
+  const changed = (Number(was.received_minor) > 0 && was.received_minor !== received) ||
+    (typeof was.currency === "string" && typeof pi.currency === "string" && was.currency !== pi.currency);
+  // A contradictory first observation must never authorize a payment or a refund.
+  // It can be reconciled read-only once an independently completed refund agrees
+  // with the original booking, the connected account, charge and full refund list.
+  if (changed && (paymentProblem(pi, expected) !== "refunded" || received !== expected.amountMinor ||
+      pi.amount !== received || typeof pi.currency !== "string" || pi.currency.toLowerCase() !== expected.currency.toLowerCase())) {
     return unknown("payment_changed", named);
   }
   const paid = { ...named, received_minor: received, currency: typeof pi.currency === "string" ? pi.currency : null };
   const listed = await readRefunds(deps, account.accountId, piId);
   if (!listed) return unknown("refunds_unreadable", named);
   let facts: RefundFacts = refundsNow(pi, listed, noted);
+  if (changed && facts.state !== "refunded") return unknown("payment_changed", named);
   // A new attempt only after Stripe refused the last one, however many looks there have been since.
   const attempts = Number(before?.attempt ?? 0);
   const attempt = attempts > 0 && (before?.action === "refund_refused" || before?.refused_attempt === attempts) ? attempts + 1 : Math.max(1, attempts);
@@ -1793,14 +1917,25 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
       return failed ? "failed" : "refund_pending";
     }
   }
-  const seen = { ...paid, attempt, asked_at: askedAt, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds, refunded_at: undefined };
+  const seen = { ...paid, ...(changed ? { reconciled_from: { received_minor: was.received_minor, currency: was.currency } } : {}),
+    attempt, asked_at: askedAt, refunded_minor: facts.refunded_minor, pending_minor: facts.pending_minor, refunds: facts.refunds, refunded_at: undefined };
   switch (facts.state) {
     case "refunded": {
-      const since = typeof before?.refunded_at === "string" ? before.refunded_at : new Date(nowMs).toISOString();
+      // Reuse the observation date only for the same set of successful refunds.
+      // An unreadable interval, changed settlement or replacement starts a fresh watch.
+      const prior = Array.isArray(before?.refunds) ? before.refunds.map(asRecord).filter(r => r?.status === "succeeded") : [];
+      const current = facts.refunds.filter(r => r.status === "succeeded");
+      const at = typeof before?.refunded_at === "string" ? Date.parse(before.refunded_at) : NaN;
+      const stable = before?.action === "refunded" && before.unread_since === undefined && before.needs_attention === false &&
+        before.payment_intent_id === piId && before.payment_account_id === account.accountId &&
+        before.refunded_minor === received && current.length > 0 && current.length === prior.length &&
+        current.every(r => prior.some(old => old?.id === r.id && old?.amount === r.amount)) &&
+        Number.isFinite(at) && at >= Date.parse(String(row.created_at)) && at <= nowMs;
+      const since = new Date(stable ? at : nowMs).toISOString();
       // Settled after the time in which Stripe says a refund can fail, and read daily all the same.
       const settled = nowMs - Date.parse(since) >= REFUND_WATCH_MS;
       const saved = await save("refunded", settled ? confirmedWait(0, row.check_out_date, nowMs) : DAY, { ...seen, refund_id: facts.refunds.find((r) => r.status === "succeeded")?.id ?? null, refunded_at: since }, false, settled);
-      if (!saved || typeof before?.refunded_at === "string") return failed ? "failed" : "left";
+      if (!saved || stable) return failed ? "failed" : "left";
       console.warn(JSON.stringify({ event: "muse_late_payment_refunded", bookingId, piId }));
       return "refunded";
     }
@@ -1835,7 +1970,7 @@ const EARLIER_BUDGET_MS = 8_000;
 /**
  * The one rule for a new charge, asked of an earlier attempt by the same guest that this call has just read at
  * Stripe. Yes in two cases, and no in every other, also those nobody has thought of:
- *   - the whole payment is shown to be paid back, now;
+ *   - the whole payment is still verified after its observation window, with a fresh read now;
  *   - it is shown that nothing was charged and nothing can be, and no look has ever shown money.
  */
 function mayChargeAgain(row: JsonRecord): boolean {
@@ -1883,6 +2018,7 @@ async function earlierPaymentOpen(deps: MuseBookingDeps, propertyId: string, sta
     "An earlier payment by this guest for these nights is not settled yet: it could still go through, or is not yet refunded. This call charged nothing.");
   if (rows.length > EARLIER_MAX) return refusal();
   /** Closed by what Stripe says now, not by what was recorded before. */
+  let previouslyRefunded = false;
   const closed = async (row: JsonRecord): Promise<boolean | "confirmed"> => {
     // A confirmed stay cancelled by the host belongs to the host's own refund flow.
     // Read only. Do not start another charge while the prior payment is still held.
@@ -1896,7 +2032,9 @@ async function earlierPaymentOpen(deps: MuseBookingDeps, propertyId: string, sta
       if (!pi || paymentProblem(pi, expected) !== "refunded" || pi.amount_received !== expected.amountMinor ||
           typeof pi.currency !== "string" || pi.currency.toLowerCase() !== expected.currency.toLowerCase()) return false;
       const list = await readRefunds(deps, account, id);
-      return !!list && refundsNow(pi, list, asRecord(row.refund_outcome)).state === "refunded";
+      if (!list || refundsNow(pi, list, asRecord(row.refund_outcome)).state !== "refunded") return false;
+      previouslyRefunded = true;
+      return true;
     }
     // The lock of this call is on these dates: a booking for exactly them may be confirmed under it.
     const held = row.check_in_date === stay.check_in && row.check_out_date === stay.check_out ? lockId : undefined;
@@ -1908,12 +2046,20 @@ async function earlierPaymentOpen(deps: MuseBookingDeps, propertyId: string, sta
     const rev = asRecord(row.refund_outcome)?.rev;
     if ((await settleLatePayment(row, deps, "charge", held)) === "confirmed") return "confirmed";
     // Not written now: this call has not seen it.
-    return asRecord(row.refund_outcome)?.rev !== rev && mayChargeAgain(row);
+    if (asRecord(row.refund_outcome)?.rev === rev || !mayChargeAgain(row)) return false;
+    if (asRecord(row.refund_outcome)?.action === "refunded") previouslyRefunded = true;
+    return true;
   };
   for (let n = 0; n < rows.length; n += SWEEP_PARALLEL) {
     const read = await Promise.all(rows.slice(n, n + SWEEP_PARALLEL).map(closed));
     if (read.includes("confirmed")) return refuse("not_available", "An earlier booking by this guest for these nights has just been confirmed. This call charged nothing.");
     if (read.includes(false) || Date.now() - started > EARLIER_BUDGET_MS) return refusal();
+  }
+  // Another token is not consent to buy again. The caller consumes a fresh
+  // one-use guest approval under this same lock, before inserting anything.
+  // Today only the isolated pilot supplies it. No waiting period for the guest.
+  if (previouslyRefunded && !deps.pilot) {
+    return refuse("approval_required", "Please review and confirm the new stay before paying again. This call charged nothing.");
   }
   return null;
 }
@@ -2227,7 +2373,18 @@ export async function settleFromEvent(
   // The id can have been lost before it was saved. The payment itself is read before it counts.
   const named = asRecord(event.object.metadata)?.booking_id;
   if (!row && typeof named === "string" && UUID.test(named)) row = await find("id", named);
+  // Refunds need not carry the booking metadata. A lost column must not
+  // hide a replacement refund whose original intent is in the saved outcome.
+  if (!row && event.type !== "payment_intent.succeeded") {
+    row = await find("refund_outcome->>payment_intent_id", piId);
+    const previous = asRecord(row?.refund_outcome);
+    if (!row || row.stripe_payment_intent_id != null || row.payment_route != null ||
+        previous?.kind !== "muse_late_payment" || previous.payment_account_id !== event.account ||
+        previous.payment_intent_id !== piId) return "ignored";
+  }
   if (!row) return "ignored";
+  if ([row.stripe_payment_intent_id, asRecord(row.refund_outcome)?.payment_intent_id]
+      .some((id) => id != null && id !== piId)) return "ignored";
   const account = row.payment_account_id ? { accountId: row.payment_account_id } : await hostAccount(deps, String(row.property_id), mode, false);
   if ("content" in account) throw new Error("the host account of a Muse booking could not be read");
   if (account.accountId !== event.account) return "ignored";
@@ -2496,7 +2653,7 @@ async function bookingView(row: JsonRecord, deps: MuseBookingDeps, lockId?: stri
       const hold = isConfirmed(row) ? "confirmed" : await holdNow(row, deps);
       if (hold === "failed") break;
       // Read from the database just now.
-      if (hold === "live") return { view: viewOf(row, back ? pendingRefundView(back) : null, intent) };
+      if (hold === "live") return { view: viewOf(deps, row, back ? pendingRefundView(back) : null, intent) };
     }
     if (row.status === "expired" || row.status === "cancelled") {
       const told = await endedRefund(row, deps, lockId);
@@ -2506,7 +2663,7 @@ async function bookingView(row: JsonRecord, deps: MuseBookingDeps, lockId?: stri
     } else if (refund === undefined) refund = await confirmedAgain(deps, row, "read");
     const { status } = row;
     if (!(await readAgain(row, deps))) break;
-    if (row.status === status) return { view: viewOf(row, refund ?? null) };
+    if (row.status === status) return { view: viewOf(deps, row, refund ?? null) };
   }
   return { refused: refuse("booking_state_unknown",
     "The booking's status could not be read or stored just now, so it is not known whether it still holds the dates. Do not continue the payment. Call hemmabo_get_booking again.",
@@ -2529,7 +2686,7 @@ function pendingRefundMessage(view: JsonRecord): string {
   }
 }
 
-function viewOf(row: JsonRecord, refund: JsonRecord | null, intent?: JsonRecord): JsonRecord {
+function viewOf(deps: MuseBookingDeps, row: JsonRecord, refund: JsonRecord | null, intent?: JsonRecord): JsonRecord {
   const { status } = row;
   return {
     booking_id: row.id,
@@ -2541,7 +2698,8 @@ function viewOf(row: JsonRecord, refund: JsonRecord | null, intent?: JsonRecord)
     stay: { check_in: row.check_in_date, check_out: row.check_out_date, guests: row.guests_count },
     total: row.total_price,
     currency: row.currency,
-    seller: { name: row.property_name_at_booking, domain: asRecord(row.properties)?.domain ?? null },
+    seller: deps.pilot ? { name: deps.pilot.seller.label }
+      : { name: row.property_name_at_booking, domain: asRecord(row.properties)?.domain ?? null },
     cancellation: { refund_schedule: row.refund_schedule_at_booking ?? null },
   };
 }
@@ -2551,10 +2709,21 @@ function viewOf(row: JsonRecord, refund: JsonRecord | null, intent?: JsonRecord)
 export async function cancelBooking(args: JsonRecord, deps: MuseBookingDeps): Promise<ToolResult> {
   const row = await bookingFor(args, deps);
   if ("content" in row) return row as ToolResult;
+  if (row.status !== "confirmed") {
+    return refuse("INVALID_STATE_TRANSITION", "Only a confirmed booking can be cancelled. Check its status with hemmabo_get_booking.");
+  }
   if (!deps.supabaseUrl || !deps.supabaseAnonKey) return refuse("cancel_not_configured", "Cancellation is not configured on this server.");
   const bookingId = row.id as string;
   const guestToken = args.guest_token as string;
   const approved = args.approved_refund_amount;
+  if (approved !== undefined && !validRefundAmount(approved)) {
+    return refuse("INVALID_APPROVED_REFUND", "The refund amount must be a non-negative number with at most two decimal places.");
+  }
+  const cancelFacts = (amount: number) => JSON.stringify([bookingId, row.currency, amount]);
+  if (deps.pilot && approved !== undefined &&
+      deps.pilot.consume("cancel", bookingId, cancelFacts(approved), (deps.now?.() ?? new Date()).getTime()) === undefined) {
+    return refuse("approval_required", "A current cancellation quote and separate guest approval are required.");
+  }
   const reason = typeof args.reason === "string" ? args.reason.slice(0, 500) : undefined;
   const body = typeof approved === "number"
     ? { bookingId, guestToken, approvedRefundAmount: approved, ...(reason ? { reason } : {}) }
@@ -2563,6 +2732,7 @@ export async function cancelBooking(args: JsonRecord, deps: MuseBookingDeps): Pr
   try {
     resp = await deps.fetch(`${deps.supabaseUrl.replace(/\/+$/, "")}/functions/v1/cancel-booking`, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${deps.supabaseAnonKey}`,
@@ -2572,7 +2742,7 @@ export async function cancelBooking(args: JsonRecord, deps: MuseBookingDeps): Pr
       signal: AbortSignal.timeout(20_000),
     });
   } catch {
-    return refuse("cancel_unreachable", "No answer came from the host's cancellation service, so the outcome is unknown. hemmabo_get_booking returns the booking's status.");
+    return refuse(CANCEL_UNKNOWN.error, CANCEL_UNKNOWN.message);
   }
   let json: JsonRecord | null = null;
   try {
@@ -2580,15 +2750,14 @@ export async function cancelBooking(args: JsonRecord, deps: MuseBookingDeps): Pr
   } catch {
     json = null;
   }
-  if ((resp.status >= 500 || !json) && typeof json?.code !== "string") {
-    return refuse("cancel_unreachable", "The host's cancellation service gave no clear answer, so the outcome is unknown. hemmabo_get_booking returns the booking's status.");
+  const answer = cancellationAnswer(resp.status, json, bookingId, row.currency, approved);
+  if ("error" in answer) return refuse(answer.error, answer.message);
+  if (deps.pilot && approved === undefined && validRefundAmount(answer.facts.refundAmount)) {
+    const until = (deps.now?.() ?? new Date()).getTime() + 5 * 60_000;
+    const id = deps.pilot.present("cancel", cancelFacts(answer.facts.refundAmount), until);
+    return result({ ...answer.facts, preview_id: id });
   }
-  if (!resp.ok || !json || json.success === false) {
-    return refuse(typeof json?.code === "string" ? json.code : "cancel_refused",
-      typeof json?.error === "string" ? json.error : "The cancellation was refused.");
-  }
-  // cancel-booking's answer passes through as facts; its wording is the node's own.
-  return result({ booking_id: bookingId, quote_only: typeof approved !== "number", ...json });
+  return result(answer.facts);
 }
 
 // ── Entry for api/mcp.ts ─────────────────────────────────────────────────────
@@ -2602,6 +2771,8 @@ export async function runMuseBookingTool(
 ): Promise<ToolResult> {
   if (!open) return result({ ...MUSE_BOOKING_CLOSED }, true);
   const deps = makeDeps();
+  // No fallback from this isolated simulation to an unapproved checkout.
+  if (!deps.pilot || keyMode(deps.stripeKey) !== "test") return result({ ...MUSE_BOOKING_CLOSED }, true);
   switch (name) {
     case "hemmabo_get_payment_options": return getPaymentOptions(args, deps);
     case "hemmabo_book_stay": return bookStay(args, deps);

@@ -1,3 +1,4 @@
+import { approveRebooking } from "./muse-rebook-fixture.js";
 /**
  * The life of a Muse payment, from the call to a confirmed booking or a completed refund
  * (docs/adr/0023-muse-payment-lifecycle.md): the 35 scenarios of the CEO's order 2026-12-25, and the
@@ -115,6 +116,7 @@ describe("Muse payment lifecycle (simulated Stripe and database)", () => {
     assert.equal(charged(w), 1, "the guest is charged once");
     assert.equal(second.error, "earlier_payment_unsettled");
     // Paid back, the guest can book again.
+    await approveRebooking(w.deps, again);
     const third = body(await bookStay(again, w.deps));
     assert.equal(third.status, "confirmed");
     assert.equal(w.refunds[0].status, "succeeded");
@@ -615,6 +617,7 @@ describe("Muse payment lifecycle (simulated Stripe and database)", () => {
     assert.equal(body(await bookStay(AGAIN, w.deps)).error, "earlier_payment_unsettled");
     w.db = null;
     assert.equal(w.creates.length, 1);
+    await approveRebooking(w.deps, AGAIN);
     const then = body(await bookStay(AGAIN, w.deps));
     assert.equal(then.status, "confirmed");
     done(w, "F2c", "Stripe's refunds cannot be read, then can and the refund stands", "refused, then booked", `${first.error}, then ${then.status}`);

@@ -6,8 +6,8 @@
  * It runs whatever Muse's booking locks say (docs/adr/0023-muse-payment-lifecycle.md): a closed lock
  * stops new bookings, and a payment that has already started is still confirmed or paid back. With no
  * Muse booking to settle, it reads the database and never calls Stripe. The test environment is swept
- * with its own database and test key only. A sweep that could not run, could not store a result, or
- * did not reach every payment that was due, answers 500, so it shows as a failed cron run.
+ * with its own database and test key only. A sweep that could not run, could not store a result, missed
+ * a payment that was due, or still needs a person, answers 500, so it shows as a failed cron run.
  */
 import { timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "./_types.js";
@@ -24,8 +24,8 @@ function authorized(req: VercelRequest): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** Not a quiet run: a result was not stored, or a payment that was due was not looked at. */
-export const sweepFailed = (counts: SweepCounts): boolean => counts.failed > 0 || counts.unfinished > 0;
+/** Not a quiet run: a result was not stored, a payment was missed, or a case still needs a person. */
+export const sweepFailed = (counts: SweepCounts): boolean => counts.failed > 0 || counts.unfinished > 0 || counts.attention_open > 0;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader("Cache-Control", "no-store");

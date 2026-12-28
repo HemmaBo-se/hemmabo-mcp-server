@@ -242,7 +242,7 @@ describe("Muse booking: closed in production", () => {
     for (const name of MUSE_BOOKING_TOOL_NAMES) {
       const res = (await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: BOOK_ARGS } }, CTX_MUSE)) as any;
       assert.equal(res.result.isError, true);
-      assert.equal(JSON.parse(res.result.content[0].text).error, "agent_transactions_closed");
+      assert.equal(JSON.parse(res.result.content[0].text).error, "Tool not available on this connector.");
     }
     let built = false;
     const r = await runMuseBookingTool("hemmabo_book_stay", BOOK_ARGS, () => { built = true; throw new Error("built"); });
@@ -505,7 +505,12 @@ describe("Muse booking: status and cancellation", () => {
 
   it("cancellation asks the node's cancel-booking for a quote first, then cancels the approved amount", async () => {
     const { db } = hostDb({ booking: { data: { ...PENDING, status: "confirmed" } } });
-    const { fetch: f, calls } = fakeFetch(() => ({ body: { success: true, refundAmount: 4900 } }));
+    const { fetch: f, calls } = fakeFetch(({ init }) => ({ body: {
+      success: true, refundAmount: 4900, currency: "SEK", refundPercent: 100,
+      ...("quote" in JSON.parse(String(init?.body)) ? { quote: true, paidAmount: 4900 } : {
+        refundedAmount: 4900, refundPending: 0, refundOutstanding: 0, refundActionRequired: 0, refundComplete: true,
+      }),
+    } }));
     const d = deps(db, f);
     const q = await cancelBooking({ booking_id: BOOKING, guest_token: "gt-1" }, d);
     assert.equal(body(q).quote_only, true);
@@ -513,7 +518,25 @@ describe("Muse booking: status and cancellation", () => {
     assert.equal(calls[0].url, "https://node.supabase.test/functions/v1/cancel-booking");
     const c = await cancelBooking({ booking_id: BOOKING, guest_token: "gt-1", approved_refund_amount: 4900 }, d);
     assert.equal(body(c).quote_only, false);
+    assert.equal(body(c).refundComplete, true);
+    assert.equal(calls[1].init?.redirect, "error");
     assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { bookingId: BOOKING, guestToken: "gt-1", approvedRefundAmount: 4900 });
+  });
+
+  it("malformed refund approvals and non-confirmed bookings never reach the cancellation service", async () => {
+    const { fetch: f, calls } = fakeFetch(() => ({ body: {} }));
+    const args = { booking_id: BOOKING, guest_token: "gt-1" };
+    const { db } = hostDb({ booking: { data: { ...PENDING, status: "confirmed" } } });
+    for (const approved_refund_amount of [null, "4900", false, -1, 0.001, NaN, Infinity]) {
+      const r = await cancelBooking({ ...args, approved_refund_amount }, deps(db, f));
+      assert.equal(body(r).error, "INVALID_APPROVED_REFUND");
+    }
+    for (const status of ["pending", "expired", "cancelled"]) {
+      const other = hostDb({ booking: { data: { ...PENDING, status } } });
+      const r = await cancelBooking({ ...args, approved_refund_amount: 0 }, deps(other.db, f));
+      assert.equal(body(r).error, "INVALID_STATE_TRANSITION");
+    }
+    assert.equal(calls.length, 0);
   });
 });
 
@@ -1050,10 +1073,10 @@ describe("Muse booking: Meta's test account (§5.5), in its own test environment
     };
   }
 
-  it("open for Meta's review only; real bookings stay shut", () => {
-    assert.equal(MUSE_REVIEW_ENABLED, true);
-    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = true;/);
-    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), true);
+  it("the legacy reviewer and both production gates stay closed", () => {
+    assert.equal(MUSE_REVIEW_ENABLED, false);
+    assert.match(readFileSync(join(process.cwd(), "lib", "muse-review.ts"), "utf8"), /export const MUSE_REVIEW_ENABLED = false;/);
+    assert.equal(museReviewCaller(`Bearer ${KEY}`, ENV), false);
     assert.equal(museReviewCaller(`Bearer ${KEY}`, { ...ENV, MUSE_REVIEW_SUPABASE_URL: undefined }), false);
     assert.equal(museBookingOpen(), false);
     assert.equal(AGENT_TRANSACTIONS_ENABLED, false);
@@ -1116,10 +1139,10 @@ describe("Muse booking: Meta's test account (§5.5), in its own test environment
     }
   });
 
-  it("the test account on /mcp/muse sees the booking tools; anyone else does not", async () => {
-    const list = async (museReview: boolean) => ((await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { ...CTX_MUSE, museReview })) as any)
-      .result.tools.map((t: { name: string }) => t.name) as string[];
-    assert.equal((await list(true)).includes("hemmabo_book_stay"), true);
-    assert.equal((await list(false)).includes("hemmabo_book_stay"), false);
+  it("a legacy review context cannot see booking tools", async () => {
+    const ctx = { ...CTX_MUSE, museReview: true };
+    const res = await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, ctx) as any;
+    const names = res.result.tools.map((t: { name: string }) => t.name);
+    for (const n of MUSE_BOOKING_TOOL_NAMES) assert.equal(names.includes(n), false, n);
   });
 });

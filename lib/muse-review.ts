@@ -1,29 +1,7 @@
 /**
- * Meta's test account for the Muse booking tools (platform.muse.ai/docs §5.5), in its own test
- * environment.
- *
- * Meta asks for a dedicated test account whose access does not depend on SMS or e-mail codes, magic
- * links or interactive multifactor authentication, and for a way to test checkout without real
- * charges. The test account is one API key, sent as `Authorization: Bearer <key>` on /mcp/muse.
- *
- * The test environment shares nothing writable with production:
- *   - its own database: a separate Supabase project or persistent branch (MUSE_REVIEW_SUPABASE_URL and
- *     its own keys). Bookings, cancellations, refunds records and notification rows are written there,
- *     never in production. The URL and the service key must differ from production's, or the test
- *     account does not exist;
- *   - its own notifications: the guest's confirmation and the host's notice are asked of the TEST
- *     environment's own functions (its send-agent-booking-confirmation), never production's. No
- *     channel-manager call is made;
- *   - Stripe TEST mode only (STRIPE_TEST_SECRET_KEY, sk_test_/rk_test_): no real charge can happen,
- *     and a host account in live mode is refused;
- *   - only the review domains (MUSE_REVIEW_DOMAINS) can be booked.
- * The only production input is the host domain's public signed offer, read over HTTPS (read-only).
- * Every other caller of /mcp/muse is unchanged.
- *
- * Lock, code not environment: MUSE_REVIEW_ENABLED. Opened by CEO pull request (2026-12-07) for Meta's
- * review only. Open, the test account still does not exist until the separate test environment is
- * configured in full (reviewEnvironment). Real bookings stay shut: MUSE_BOOKING_ENABLED,
- * MUSE_BOOKING_LIVE and AGENT_TRANSACTIONS_ENABLED are unchanged and false. /acp/* (S22) is not touched by any of this.
+ * Legacy test infrastructure for the dormant payment pilot. The discovery
+ * endpoint has no review credentials or booking dispatcher. Its scheduled
+ * review sweep is disabled too. Do not pass account secrets to discovery.
  */
 import { timingSafeEqual } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -31,7 +9,7 @@ import type { MuseBookingDeps } from "./muse-booking.js";
 import { requestConfirmationEmail } from "./muse-booking.js";
 import type { ToolResult } from "./tools-base.js";
 
-export const MUSE_REVIEW_ENABLED = true;
+export const MUSE_REVIEW_ENABLED = false;
 
 /** A key shorter than this is treated as not set. */
 export const MUSE_REVIEW_KEY_MIN_LENGTH = 32;

@@ -1,3 +1,4 @@
+import { approveRebooking } from "./muse-rebook-fixture.js";
 /**
  * The findings of the sixth independent review of Muse's payments (CEO's order 2026-12-25 21:08 UTC,
  * docs/adr/0023-muse-payment-lifecycle.md). Each finding's tests were run on d956bf0 before the code was changed.
@@ -108,6 +109,7 @@ describe("F1 the refund has failed and the database cannot store it", () => {
       change(w);
       if (!stored) bookingsReadOnly(w);
       assert.deepEqual((await guest(w)).payment, said);
+      await approveRebooking(w.deps, AGAIN);
       assert.equal((await book(w, AGAIN)).error, stored && said.refunded_in_full ? undefined : "earlier_payment_unsettled");
       assert.equal(refundPosts(w), 1);
     });
@@ -338,6 +340,7 @@ describe("F3 what a payment is worth is decided as hemmabo-smart-stays decides i
       assert.equal(refundPosts(w), v.paid_back_if_not_booked ? 1 : 0, "paid back only when it is certain whose it is and what was taken");
       if (!v.paid_back_if_not_booked) assert.equal((await sweep(w)).attention_open, 1, "and otherwise a person sees it");
       w.shape = () => {};
+      await approveRebooking(w.deps, AGAIN);
       assert.equal((await book(w, AGAIN)).error, v.paid_back_if_not_booked ? undefined : "earlier_payment_unsettled");
     });
   }

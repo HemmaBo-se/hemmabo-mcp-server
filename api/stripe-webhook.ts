@@ -344,32 +344,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
-  if (!secret) {
-    // Without the signing secret we cannot verify anything. Returning 500
-    // signals to Stripe that the endpoint is broken so it will retry, and
-    // surfaces the misconfiguration in dashboards instead of silently
-    // accepting unverified events.
-    console.error("STRIPE_WEBHOOK_SECRET is not set");
+  const connect = process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
+  if ((!secret && !connect) || (secret && connect && secret === connect)) {
+    console.error("Stripe webhook signing contexts are missing or not distinct");
     return res.status(500).json({ error: "Webhook not configured" });
   }
 
   let rawBody: string;
   try {
     rawBody = await readRawBody(req);
-  } catch (err) {
-    return res.status(400).json({ error: "Could not read body", detail: String(err) });
+  } catch {
+    return res.status(400).json({ error: "Could not read body" });
   }
 
   const sig = req.headers["stripe-signature"];
   const sigHeader = Array.isArray(sig) ? sig[0] : sig;
-  let verify = verifyStripeSignature(rawBody, sigHeader, secret);
-  // Stripe signs the connected accounts' events with the secret of their own endpoint.
-  const connect = process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
-  if (!verify.valid && connect) verify = verifyStripeSignature(rawBody, sigHeader, connect);
-  if (!verify.valid) {
-    console.error("Stripe signature verification failed:", verify.reason);
-    return res.status(400).json({ error: "Invalid signature", reason: verify.reason });
-  }
+  // These are independent destinations. A valid signature for one never
+  // authorizes dispatch to the other. Neither requires provisioning both.
+  const platformOk = secret && verifyStripeSignature(rawBody, sigHeader, secret).valid;
+  const connectOk = connect && verifyStripeSignature(rawBody, sigHeader, connect).valid;
+  if (!platformOk && !connectOk) return res.status(400).json({ error: "Invalid signature" });
 
   let event: StripeEvent;
   try {
@@ -378,15 +372,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: "Invalid JSON" });
   }
 
+  if (!event || !event.data?.object || typeof event.id !== "string" || typeof event.type !== "string") {
+    return res.status(400).json({ error: "Invalid event" });
+  }
+  const hostEvent = "account" in event;
+  if (hostEvent ? (!connectOk || typeof event.account !== "string" || !/^acct_[a-zA-Z0-9]+$/.test(event.account)) : !platformOk) {
+    return res.status(400).json({ error: "Invalid event scope" });
+  }
+
   try {
     const result = await handleEvent(event);
     return res.status(200).json({ received: true, event_id: event.id, ...result });
-  } catch (err) {
+  } catch {
     // Re-throw to Stripe by returning 500 — Stripe will retry. We log so
     // the failure is observable.
-    const message = err instanceof Error ? err.message : "Internal error";
-    console.error(`Stripe webhook handler error for event ${event.id} (${event.type}):`, message);
-    return res.status(500).json({ error: message });
+    console.error(JSON.stringify({ event: "stripe_webhook_processing_failed", type: event.type }));
+    return res.status(500).json({ error: "Webhook processing failed" });
   }
 }
 

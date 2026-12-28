@@ -981,7 +981,7 @@ describe("R8 found while the six were corrected", () => {
       assert.equal(await post("connect"), 400, "not set: refused");
       process.env.STRIPE_CONNECT_WEBHOOK_SECRET = "connect";
       assert.equal(await post("connect"), 200);
-      assert.equal(await post("platform"), 200);
+      assert.equal(await post("platform"), 400, "another endpoint cannot authorize a connected account");
       assert.equal(await post("someone else"), 400);
     } finally {
       names.forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i]; });

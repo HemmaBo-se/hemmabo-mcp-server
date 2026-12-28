@@ -8,7 +8,7 @@
 
 A host's website publishes a cryptographically signed stay offer. The server fetches the offer and checks its signature against the public key that website publishes, verifying its source and whether its signed details have changed. The guest books directly with the host and pays the host. 0% booking commission.
 
-- **Connect:** `https://www.hemmabo.com/mcp` (remote, nothing to install), or open the [HemmaBo app in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_69fccc58e3088191a22cffe6fd5ad075).
+- **Connect:** `https://www.hemmabo.com/mcp` (remote, nothing to install), open the [HemmaBo app in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_69fccc58e3088191a22cffe6fd5ad075), or add [HemmaBo in Claude](https://claude.ai/directory/connectors/hemmabo).
 - **Open standard:** built on the [Vacation Rental Protocol (VRP)](https://vacationrentalprotocol.com). A host node is discovered at `/.well-known/vacation-rental.json` on the host's own website.
 
 [![Three screenshots from the recorded Villa Åkerlyckan demo: a guest asks for a stay, the agent verifies the host’s signed offer, and the result links to the host’s booking site.](https://raw.githubusercontent.com/HemmaBo-se/hemmabo-mcp-server/main/assets/readme/verified-stay-flow.jpg)](https://www.hemmabo.com/hemmabo-in-chatgpt.mp4)
@@ -160,7 +160,9 @@ Optional environment variables:
 
 - `MCP_API_KEY` - enables Bearer-token auth.
 - `MCP_ALLOWED_ORIGINS` - extra browser origins (comma-separated, scheme included) allowed on `/mcp` beside this platform, claude.ai, claude.com, chatgpt.com, chat.openai.com and loopback.
-- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` - enable shared rate limiting.
+- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` configure the shared counter store.
+- `RATE_LIMIT_COUNTER_KEY` is required for shared anonymous rate limiting. Set 32 random bytes as 64 hexadecimal characters in the server secret store before deploying. Share the value across instances of one environment. Use separate secrets for production and preview. Rotation starts a new minute bucket immediately. When a Redis URL is configured, the Vercel production build rejects a missing or malformed key. If wrapping fails at runtime, anonymous traffic follows the fail-open policy, no anonymous identifier is sent to Redis, and production logs `anonymous_counter_key_unavailable` once per process.
+- The server wraps each minute's pseudonym with AES-256-KW before sending it to Redis. The store can still count requests to the same bucket within that minute. Each increment requests a 65-second expiry. Treat the result as pseudonymous data.
 
 ## HTTP Endpoints
 
