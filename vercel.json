@@ -1,4 +1,5 @@
 {
+  "git": { "deploymentEnabled": { "fix/muse-payment-lifecycle": false } },
   "version": 2,
   "framework": null,
   "buildCommand": "node scripts/check-counter-key.mjs",

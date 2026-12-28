@@ -13,6 +13,11 @@
  *   - charge.refunded              → bookings.refund_status = 'succeeded'
  *   - charge.refund.updated        → may set 'failed'
  *
+ * On a host's connected account (event.account), the payment and refund events of a Muse booking make this
+ * server read that payment at Stripe (settleFromEvent). Such events come from an endpoint of their own in
+ * Stripe, for connected accounts, with its own signing secret: STRIPE_CONNECT_WEBHOOK_SECRET. Until it is
+ * set, only the check every ten minutes (api/muse-late-payments.ts) finds them.
+ *
  * Chargeback boundary:
  *   - charge.dispute.created is not handled by HemmaBo. Stripe chargebacks
  *     are operated by the host in the host's Stripe Dashboard. Do not model
@@ -34,6 +39,8 @@
 import type { VercelRequest, VercelResponse } from "./_types.js";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHmac, timingSafeEqual } from "crypto";
+import { MUSE_EVENTS, settleFromEvent, type MuseBookingDeps } from "../lib/muse-booking.js";
+import { museBookingDeps } from "./mcp.js";
 
 const FIVE_MINUTES_S = 5 * 60;
 
@@ -140,12 +147,15 @@ async function readRawBody(req: VercelRequest): Promise<string> {
 interface StripeEvent {
   id: string;
   type: string;
+  /** The connected account the event happened on. Absent on the platform's own events. */
+  account?: string;
+  livemode?: boolean;
   data: { object: Record<string, unknown> };
 }
 
 export async function handleEvent(
   event: StripeEvent,
-  deps: { supabase?: SupabaseClient } = {},
+  deps: { supabase?: SupabaseClient; muse?: MuseBookingDeps } = {},
 ): Promise<{ status: "ok" | "ignored"; detail?: string }> {
   const supabase = deps.supabase ?? getSupabase();
   const obj = event.data.object;
@@ -156,6 +166,15 @@ export async function handleEvent(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const metadata = (obj as any).metadata as Record<string, string> | undefined;
   const bookingId = metadata?.booking_id;
+
+  // The bookings this handler settles are charged on the platform account. A direct charge on a host's
+  // account (Muse) is settled by reading Stripe itself (lib/muse-booking.ts, ADR 0023): amount, currency,
+  // account and refunds are checked there. The event only says which payment to look at.
+  if (event.account || metadata?.agent_checkout === "muse") {
+    const muse = deps.muse ?? (event.account && MUSE_EVENTS.has(event.type) && !deps.supabase ? museBookingDeps() : null);
+    const status = muse ? await settleFromEvent({ type: event.type, account: event.account, livemode: event.livemode, object: obj }, muse) : "ignored";
+    return { status, detail: status === "ok" ? "Muse booking settled from Stripe" : "direct charge on a host account: no Muse booking to settle" };
+  }
 
   switch (event.type) {
     case "payment_intent.succeeded": {
@@ -325,29 +344,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
-  if (!secret) {
-    // Without the signing secret we cannot verify anything. Returning 500
-    // signals to Stripe that the endpoint is broken so it will retry, and
-    // surfaces the misconfiguration in dashboards instead of silently
-    // accepting unverified events.
-    console.error("STRIPE_WEBHOOK_SECRET is not set");
+  const connect = process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
+  if ((!secret && !connect) || (secret && connect && secret === connect)) {
+    console.error("Stripe webhook signing contexts are missing or not distinct");
     return res.status(500).json({ error: "Webhook not configured" });
   }
 
   let rawBody: string;
   try {
     rawBody = await readRawBody(req);
-  } catch (err) {
-    return res.status(400).json({ error: "Could not read body", detail: String(err) });
+  } catch {
+    return res.status(400).json({ error: "Could not read body" });
   }
 
   const sig = req.headers["stripe-signature"];
   const sigHeader = Array.isArray(sig) ? sig[0] : sig;
-  const verify = verifyStripeSignature(rawBody, sigHeader, secret);
-  if (!verify.valid) {
-    console.error("Stripe signature verification failed:", verify.reason);
-    return res.status(400).json({ error: "Invalid signature", reason: verify.reason });
-  }
+  // These are independent destinations. A valid signature for one never
+  // authorizes dispatch to the other. Neither requires provisioning both.
+  const platformOk = secret && verifyStripeSignature(rawBody, sigHeader, secret).valid;
+  const connectOk = connect && verifyStripeSignature(rawBody, sigHeader, connect).valid;
+  if (!platformOk && !connectOk) return res.status(400).json({ error: "Invalid signature" });
 
   let event: StripeEvent;
   try {
@@ -356,15 +372,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: "Invalid JSON" });
   }
 
+  if (!event || !event.data?.object || typeof event.id !== "string" || typeof event.type !== "string") {
+    return res.status(400).json({ error: "Invalid event" });
+  }
+  const hostEvent = "account" in event;
+  if (hostEvent ? (!connectOk || typeof event.account !== "string" || !/^acct_[a-zA-Z0-9]+$/.test(event.account)) : !platformOk) {
+    return res.status(400).json({ error: "Invalid event scope" });
+  }
+
   try {
     const result = await handleEvent(event);
     return res.status(200).json({ received: true, event_id: event.id, ...result });
-  } catch (err) {
+  } catch {
     // Re-throw to Stripe by returning 500 — Stripe will retry. We log so
     // the failure is observable.
-    const message = err instanceof Error ? err.message : "Internal error";
-    console.error(`Stripe webhook handler error for event ${event.id} (${event.type}):`, message);
-    return res.status(500).json({ error: message });
+    console.error(JSON.stringify({ event: "stripe_webhook_processing_failed", type: event.type }));
+    return res.status(500).json({ error: "Webhook processing failed" });
   }
 }
 

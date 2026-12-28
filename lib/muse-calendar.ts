@@ -101,13 +101,14 @@ const unknownCalendar = {
 
 export async function checkMuseCalendar(
   db: SupabaseClient, p: Property, checkIn: string, checkOut: string, guests?: number,
+  locked?: { lockId: string; now: Date },
 ) {
   const domain = hostDomain(p.domain);
   if (!domain) return unknownCalendar;
   const website = { domain, host_url: "https://" + domain };
   const maxGuests = p.max_guests ?? DEFAULT_MAX_GUESTS;
   const nights = nightsBetween(checkIn, checkOut);
-  const now = new Date();
+  const now = locked?.now ?? new Date();
   try {
     if (!positive(maxGuests)) return unknownCalendar;
     if (guests !== undefined && guests > maxGuests) {
@@ -135,7 +136,7 @@ export async function checkMuseCalendar(
     if (!Object.values(buffers).every(n => Number.isSafeInteger(n) && n >= 0)) return unknownCalendar;
     const fresh = await checkIcalImportFreshness(db, p.id, now, "muse");
     if (!fresh.safe) return { ...unknownCalendar, reasonCode: fresh.reason };
-    const result = await checkAvailability(db, p.id, checkIn, checkOut, undefined, undefined, buffers, "muse");
+    const result = await checkAvailability(db, p.id, checkIn, checkOut, undefined, locked?.lockId, buffers, "muse");
     if (result.reason?.startsWith("Availability check failed")) return unknownCalendar;
     if (!result.available) return { ...website, available: false, reasonCode: "unavailable",
       reason: "Requested dates are unavailable." };

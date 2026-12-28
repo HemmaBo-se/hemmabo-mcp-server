@@ -1,0 +1,1006 @@
+{
+ "about": "What Stripe can say about the payment of a booking made inside an agent, and what it is worth. The same file, byte for byte, in hemmabo-mcp-server and hemmabo-smart-stays: both decide every line in the same way, or their tests fail. stands: the booking is paid, and the guest and the host may be told. refunded: something is paid back or on its way back. mismatch: a payment that is not the one the booking says; a person looks at it. unknown: missing or contradictory; asked again. paid_back_if_not_booked: whether a payment that never became a booking is paid back to the guest without a person. The lines are made up to cover the fields of Stripe's API (github.com/stripe/openapi, schemas payment_intent and charge, 2026-09-30.endive); not every one is known to happen.",
+ "base": {
+  "stripe_mode": "test",
+  "booking": {
+   "id": "0b6a1c1e-1111-4222-8333-444455556666",
+   "property_id": "p1",
+   "total_price": 4900,
+   "currency": "SEK",
+   "payment_route": "direct_charge",
+   "payment_account_id": "acct_host",
+   "stripe_payment_intent_id": "pi_1",
+   "payment_origin_intent_id": "pi_1"
+  },
+  "intent": {
+   "id": "pi_1",
+   "object": "payment_intent",
+   "status": "succeeded",
+   "livemode": false,
+   "amount": 490000,
+   "amount_received": 490000,
+   "currency": "sek",
+   "application_fee_amount": null,
+   "on_behalf_of": null,
+   "transfer_data": null,
+   "metadata": {
+    "booking_id": "0b6a1c1e-1111-4222-8333-444455556666",
+    "property_id": "p1",
+    "agent_checkout": "muse",
+    "payment_route": "direct_charge"
+   },
+   "latest_charge": {
+    "id": "ch_1",
+    "object": "charge",
+    "amount": 490000,
+    "amount_captured": 490000,
+    "amount_refunded": 0,
+    "captured": true,
+    "paid": true,
+    "refunded": false,
+    "status": "succeeded",
+    "currency": "sek",
+    "livemode": false,
+    "payment_intent": "pi_1",
+    "application_fee": null,
+    "application_fee_amount": null,
+    "on_behalf_of": null,
+    "transfer_data": null
+   }
+  },
+  "refunds": []
+ },
+ "vectors": [
+  {
+   "name": "paid in full, straight to the host",
+   "verdict": "stands",
+   "paid_back_if_not_booked": true
+  },
+  {
+   "name": "zero as the fee is no fee",
+   "verdict": "stands",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "intent.application_fee_amount": 0,
+    "intent.latest_charge.application_fee_amount": 0
+   }
+  },
+  {
+   "name": "a currency in capitals",
+   "verdict": "stands",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "intent.currency": "SEK",
+    "intent.latest_charge.currency": "SEK"
+   }
+  },
+  {
+   "name": "the charge names its payment as an object",
+   "verdict": "stands",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "intent.latest_charge.payment_intent": {
+     "id": "pi_1"
+    }
+   }
+  },
+  {
+   "name": "another amount",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "intent.amount": 100,
+    "intent.amount_received": 100,
+    "intent.latest_charge.amount": 100,
+    "intent.latest_charge.amount_captured": 100
+   }
+  },
+  {
+   "name": "one ore received of the amount",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "intent.amount_received": 1,
+    "intent.latest_charge.amount_captured": 1
+   }
+  },
+  {
+   "name": "another currency",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd"
+   }
+  },
+  {
+   "name": "the booking's total was raised after the payment",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": true,
+   "set": {
+    "booking.total_price": 9500
+   }
+  },
+  {
+   "name": "another home",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.metadata.property_id": "p2"
+   }
+  },
+  {
+   "name": "another booking",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.metadata.booking_id": "0b6a1c1e-1111-4222-8333-444455557777"
+   }
+  },
+  {
+   "name": "another way of paying",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.metadata.agent_checkout": "other"
+   }
+  },
+  {
+   "name": "the payment does not say its booking_id",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.metadata.booking_id"
+   ]
+  },
+  {
+   "name": "the payment does not say its property_id",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.metadata.property_id"
+   ]
+  },
+  {
+   "name": "the payment does not say its agent_checkout",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.metadata.agent_checkout"
+   ]
+  },
+  {
+   "name": "the payment has no metadata",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.metadata"
+   ]
+  },
+  {
+   "name": "another payment is answered",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.id": "pi_2"
+   }
+  },
+  {
+   "name": "the payment is in the other mode",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.livemode": true
+   }
+  },
+  {
+   "name": "a fee on the payment",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.application_fee_amount": 5
+   }
+  },
+  {
+   "name": "on behalf of another account, on the payment",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.on_behalf_of": "acct_other"
+   }
+  },
+  {
+   "name": "sent on to another account, on the payment",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.transfer_data": {
+     "destination": "acct_other"
+    }
+   }
+  },
+  {
+   "name": "a fee on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.application_fee_amount": 5
+   }
+  },
+  {
+   "name": "on behalf of another account, on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.on_behalf_of": "acct_other"
+   }
+  },
+  {
+   "name": "sent on to another account, on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.transfer_data": {
+     "destination": "acct_other"
+    }
+   }
+  },
+  {
+   "name": "a fee object on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.application_fee": "fee_1"
+   }
+  },
+  {
+   "name": "another recipient on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.destination": "acct_other"
+   }
+  },
+  {
+   "name": "a transfer made from the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.transfer": "tr_1"
+   }
+  },
+  {
+   "name": "the payment does not say its amount",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.amount"
+   ]
+  },
+  {
+   "name": "the payment does not say its amount_received",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.amount_received"
+   ]
+  },
+  {
+   "name": "the payment does not say its currency",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.currency"
+   ]
+  },
+  {
+   "name": "the payment comes with the charge's id only",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge": "ch_1"
+   }
+  },
+  {
+   "name": "the payment has no charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge": null
+   }
+  },
+  {
+   "name": "the charge does not say its amount",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.amount"
+   ]
+  },
+  {
+   "name": "the charge does not say its amount_captured",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.amount_captured"
+   ]
+  },
+  {
+   "name": "the charge does not say its amount_refunded",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.amount_refunded"
+   ]
+  },
+  {
+   "name": "the charge does not say its captured",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.captured"
+   ]
+  },
+  {
+   "name": "the charge does not say its paid",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.paid"
+   ]
+  },
+  {
+   "name": "the charge does not say its refunded",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.refunded"
+   ]
+  },
+  {
+   "name": "the charge does not say its status",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.status"
+   ]
+  },
+  {
+   "name": "the charge does not say its currency",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.currency"
+   ]
+  },
+  {
+   "name": "the charge does not say its livemode",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.livemode"
+   ]
+  },
+  {
+   "name": "the charge does not say its payment_intent",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "remove": [
+    "intent.latest_charge.payment_intent"
+   ]
+  },
+  {
+   "name": "one ore taken, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.amount_captured": 1
+   }
+  },
+  {
+   "name": "another amount, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.amount": 100
+   }
+  },
+  {
+   "name": "not paid, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.paid": false
+   }
+  },
+  {
+   "name": "not captured, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.captured": false
+   }
+  },
+  {
+   "name": "failed, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.status": "failed"
+   }
+  },
+  {
+   "name": "another currency, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.currency": "usd"
+   }
+  },
+  {
+   "name": "the charge is in the other mode",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.livemode": true
+   }
+  },
+  {
+   "name": "the charge is another payment's",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.payment_intent": "pi_2"
+   }
+  },
+  {
+   "name": "refunded, says the charge, and nothing was paid back",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "paid back, says the charge, and no refund is listed",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "the payment is processing",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.status": "processing"
+   }
+  },
+  {
+   "name": "the payment is requires_action",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.status": "requires_action"
+   }
+  },
+  {
+   "name": "the payment is requires_payment_method",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.status": "requires_payment_method"
+   }
+  },
+  {
+   "name": "the payment is canceled",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.status": "canceled"
+   }
+  },
+  {
+   "name": "the payment is something_new",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.status": "something_new"
+   }
+  },
+  {
+   "name": "refunded in full",
+   "verdict": "refunded",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "refunded in part",
+   "verdict": "refunded",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 1000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 1000
+   }
+  },
+  {
+   "name": "a refund on its way",
+   "verdict": "refunded",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "pending",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "a refund that waits for the guest",
+   "verdict": "refunded",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "requires_action",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "a refund that failed",
+   "verdict": "stands",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "failed",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a refund that was canceled",
+   "verdict": "stands",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "canceled",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a refund with a status nobody knows",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "something_new",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "the same refund twice",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 1000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     },
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 1000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 1000
+   }
+  },
+  {
+   "name": "another payment's refund in the list",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_2",
+      "amount": 1000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "one ore received, while the charge took all of it",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount_received": 1
+   }
+  },
+  {
+   "name": "100 less, and a fee on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount": 489900,
+    "intent.amount_received": 489900,
+    "intent.latest_charge.amount": 489900,
+    "intent.latest_charge.amount_captured": 489900,
+    "intent.latest_charge.application_fee_amount": 5
+   }
+  },
+  {
+   "name": "100 less, and sent on to another account",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount": 489900,
+    "intent.amount_received": 489900,
+    "intent.latest_charge.amount": 489900,
+    "intent.latest_charge.amount_captured": 489900,
+    "intent.transfer_data": {
+     "destination": "acct_other"
+    }
+   }
+  },
+  {
+   "name": "100 less, and another recipient on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount": 489900,
+    "intent.amount_received": 489900,
+    "intent.latest_charge.amount": 489900,
+    "intent.latest_charge.amount_captured": 489900,
+    "intent.latest_charge.destination": "acct_other"
+   }
+  },
+  {
+   "name": "100 less, and the charge is another payment's",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount": 489900,
+    "intent.amount_received": 489900,
+    "intent.latest_charge.amount": 489900,
+    "intent.latest_charge.amount_captured": 489900,
+    "intent.latest_charge.payment_intent": "pi_2"
+   }
+  },
+  {
+   "name": "100 less, and not paid, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount": 489900,
+    "intent.amount_received": 489900,
+    "intent.latest_charge.amount": 489900,
+    "intent.latest_charge.amount_captured": 489900,
+    "intent.latest_charge.paid": false
+   }
+  },
+  {
+   "name": "100 less, and the charge does not say its refunded",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.amount": 489900,
+    "intent.amount_received": 489900,
+    "intent.latest_charge.amount": 489900,
+    "intent.latest_charge.amount_captured": 489900
+   },
+   "remove": [
+    "intent.latest_charge.refunded"
+   ]
+  },
+  {
+   "name": "another currency, and a fee on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd",
+    "intent.latest_charge.application_fee_amount": 5
+   }
+  },
+  {
+   "name": "another currency, and sent on to another account",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd",
+    "intent.transfer_data": {
+     "destination": "acct_other"
+    }
+   }
+  },
+  {
+   "name": "another currency, and another recipient on the charge",
+   "verdict": "mismatch",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd",
+    "intent.latest_charge.destination": "acct_other"
+   }
+  },
+  {
+   "name": "another currency, and the charge is another payment's",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd",
+    "intent.latest_charge.payment_intent": "pi_2"
+   }
+  },
+  {
+   "name": "another currency, and not paid, says the charge",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd",
+    "intent.latest_charge.paid": false
+   }
+  },
+  {
+   "name": "another currency, and the charge does not say its refunded",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "intent.currency": "usd",
+    "intent.latest_charge.currency": "usd"
+   },
+   "remove": [
+    "intent.latest_charge.refunded"
+   ]
+  },
+  {
+   "name": "refunded in full, but the charge is another payment's",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true,
+    "intent.latest_charge.payment_intent": "pi_2"
+   }
+  },
+  {
+   "name": "refunded in full, but the charge says it is not",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": false
+   }
+  },
+  {
+   "name": "refunded in full, but the charge does not say its refunded",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000
+   },
+   "remove": [
+    "intent.latest_charge.refunded"
+   ]
+  },
+  {
+   "name": "refunded in full, but the charge is in another currency",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true,
+    "intent.latest_charge.currency": "usd"
+   }
+  },
+  {
+   "name": "refunded in full, but the charge is one ore more",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true,
+    "intent.latest_charge.amount": 490001
+   }
+  },
+  {
+   "name": "refunded in full, but in another currency",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "usd",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "refunded in full, but the refund is another charge's",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_2"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 490000,
+    "intent.latest_charge.refunded": true
+   }
+  },
+  {
+   "name": "refunded in full, but the charge says one ore less",
+   "verdict": "unknown",
+   "paid_back_if_not_booked": false,
+   "set": {
+    "refunds": [
+     {
+      "id": "re_1",
+      "object": "refund",
+      "payment_intent": "pi_1",
+      "amount": 490000,
+      "status": "succeeded",
+      "currency": "sek",
+      "charge": "ch_1"
+     }
+    ],
+    "intent.latest_charge.amount_refunded": 489999,
+    "intent.latest_charge.refunded": true
+   }
+  }
+ ]
+}
