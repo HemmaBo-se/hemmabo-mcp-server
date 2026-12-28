@@ -1,5 +1,5 @@
 {
-  "git": { "deploymentEnabled": { "fix/muse-payment-lifecycle": false, "codex/muse-payment-safeguards": false, "codex/guest-consent-browser": false } },
+  "git": { "deploymentEnabled": { "fix/muse-payment-lifecycle": false, "codex/muse-payment-safeguards": false, "codex/guest-consent-browser": false, "codex/muse-sandbox-delivery": false } },
   "version": 2,
   "framework": null,
   "buildCommand": "node scripts/check-counter-key.mjs",
