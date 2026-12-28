@@ -158,6 +158,7 @@ async function readRawBody(req: VercelRequest): Promise<Buffer> {
 
 interface StripeEvent {
   id: string;
+  created?: number;
   type: string;
   /** The connected account the event happened on. Absent on the platform's own events. */
   account?: string;
@@ -179,7 +180,10 @@ export async function handleEvent(
   if (event.account) {
     if (!MUSE_EVENTS.has(event.type)) return { status: "ignored" };
     const muse = deps.muse ?? (!deps.supabase ? museBookingDeps() : null);
-    const status = muse ? await settleFromEvent({ type: event.type, account: event.account, livemode: event.livemode, object: obj }, muse) : "ignored";
+    const status = muse ? await settleFromEvent({
+      id: event.id, created: event.created, type: event.type, account: event.account,
+      livemode: event.livemode, object: obj,
+    }, muse) : "ignored";
     return { status, detail: status === "ok" ? "Muse booking settled from Stripe" : "direct charge on a host account: no Muse booking to settle" };
   }
   if (!PLATFORM_EVENTS.has(event.type) || metadata?.agent_checkout === "muse" || metadata?.payment_route === "direct_charge") {

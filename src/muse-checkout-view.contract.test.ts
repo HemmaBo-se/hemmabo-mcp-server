@@ -2,7 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { checkoutView, type CheckoutContext } from "../lib/muse-checkout-view.js";
-import { ARGS, DOMAIN, MIN, SPT, T0, body, world } from "./muse-payment-world.js";
+import { ARGS, DOMAIN, MIN, SPT, T0, body, paidButEnded, world } from "./muse-payment-world.js";
+
+import { sweepLatePayments } from "../lib/muse-booking.js";
+import { quiet } from "./muse-payment-http.js";
 
 const origin = "https://guest.example.test";
 const url = origin + "/checkout";
@@ -228,4 +231,27 @@ describe("Guest approval through the private test form", () => {
     assert.equal((await post(approve)).status, 409);
     assert.equal(w.intents.length, 1);
   });
+});
+
+describe("Rebooking through the actual private form", () => {
+  for (const status of ["succeeded", "canceled", "failed", "pending", "requires_action", "partial"]) {
+    it("ten concurrent submissions immediately after a refund, latest state " + status, async () => {
+      const { w, ctx, review, post } = setup();
+      await paidButEnded(w);
+      await quiet(() => sweepLatePayments(w.deps));
+      assert.equal(w.row.refund_outcome.action, "refunded");
+      const now = w.clock;
+      ctx.session.expiresAt = now + 10 * MIN;
+      ctx.args = { ...ARGS, payment_token: "spt_again", request_id: "approved-replacement" };
+      const { approve } = await review();
+      if (status === "partial") w.refunds[0].amount -= 1;
+      else w.refunds[0].status = status;
+      const replies = await quiet(() => Promise.all(Array.from({ length: 10 }, () => post(approve))));
+      const expected = status === "succeeded" ? 1 : 0;
+      assert.equal(replies.filter(r => r.status === 200).length, expected);
+      assert.deepEqual([w.creates.length, w.mails.length, w.refunds.length], [1 + expected, expected, 1]);
+      assert.equal(w.clock, now);
+      if (expected) assert.equal(w.rows[1].status, "confirmed");
+    });
+  }
 });

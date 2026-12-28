@@ -759,14 +759,36 @@ async function readRefunds(deps: MuseBookingDeps, accountId: string, piId: strin
   return read === "all" ? refunds : null;
 }
 
+type SuccessHint = { id: string; created: number };
+
 /**
  * When the payment succeeded, in Unix seconds, from Stripe's own payment_intent.succeeded event on the
  * host's account; null when it is not shown. PaymentIntent.created is when the attempt began, and a charge
  * can be made before a slow payment succeeds, so neither is used. Stripe keeps events for 30 days
  * (docs.stripe.com/events/how-events-work).
  */
-async function succeededAt(row: JsonRecord, deps: MuseBookingDeps, accountId: string, expected: ExpectedPayment): Promise<number | null> {
+async function succeededAt(
+  row: JsonRecord, deps: MuseBookingDeps, accountId: string, expected: ExpectedPayment, hint?: SuccessHint,
+): Promise<number | null> {
   const created = Math.floor(Date.parse(String(row.created_at)) / 1000);
+  // A busy account can have thousands of newer events. Use the signed
+  // timestamp only to narrow the first read to one second on this account.
+  // Never decide from the delivery alone. If this page does not corroborate
+  // the exact event, keep the full independent lookup and its retry rules.
+  if (hint && hint.created >= created - 60 && hint.created <= Math.floor(Date.now() / 1000)) {
+    const page = await stripeGet(deps, accountId,
+      `events?type=payment_intent.succeeded&created[gte]=${hint.created}&created[lte]=${hint.created}&limit=100`);
+    if (page?.object === "list" && Array.isArray(page.data)) {
+      for (const raw of page.data) {
+        const e = asRecord(raw);
+        const pi = asRecord(asRecord(e?.data)?.object);
+        if (e?.object === "event" && e.id === hint.id && e.created === hint.created &&
+            (e.account === undefined || e.account === accountId) && e.livemode === expected.livemode &&
+            e.type === "payment_intent.succeeded" && pi?.id === expected.intentId &&
+            pi.object === "payment_intent" && pi.livemode === expected.livemode && pi.status === "succeeded") return e.created;
+      }
+    }
+  }
   let at: number | null = null;
   await stripeList(deps, accountId, `events?type=payment_intent.succeeded&created[gte]=${created - 60}`, (e) => {
     const pi = asRecord(asRecord(e.data)?.object);
@@ -1688,14 +1710,14 @@ const nodeRunning = (o: JsonRecord | null, nowMs: number): boolean =>
  * and after an hour the answer is no.
  */
 async function confirmLate(
-  row: JsonRecord, pi: JsonRecord, expected: ExpectedPayment, accountId: string, deps: MuseBookingDeps, nowMs: number, since: string, lockId?: string,
+  row: JsonRecord, pi: JsonRecord, expected: ExpectedPayment, accountId: string, deps: MuseBookingDeps, nowMs: number, since: string, lockId?: string, hint?: SuccessHint,
 ): Promise<"confirmed" | "already" | "later" | "no"> {
   const held = Date.parse(String(row.expires_at));
   if (paymentProblem(pi, expected) || !Number.isFinite(held) || nowMs - held > EVENTS_REACH_MS) return "no";
   const [from, to] = [String(row.check_in_date), String(row.check_out_date)];
   if (!ISO_DATE.test(from) || from < new Date(nowMs).toISOString().slice(0, 10)) return "no";
   const later = nowMs - Date.parse(since) >= CONFIRMING_LIMIT_MS ? "no" : "later";
-  const at = await succeededAt(row, deps, accountId, expected);
+  const at = await succeededAt(row, deps, accountId, expected, hint);
   if (at === null) return later;
   // The event has whole seconds: the payment is in time when the whole of its second is.
   if ((at + 1) * 1000 > held) return "no";
@@ -1741,7 +1763,7 @@ async function confirmLate(
  * nothing recorded is taken as the last word. It then throws UnreadError, after it has recorded what it can,
  * when the payment could not be read or decided: Stripe sends the event again.
  */
-export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, why: "due" | "guest" | "charge" | "event" = "due", lockId?: string): Promise<LatePaymentAction> {
+export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, why: "due" | "guest" | "charge" | "event" = "due", lockId?: string, hint?: SuccessHint): Promise<LatePaymentAction> {
   if (row.source !== MUSE_BOOKING_SOURCE) return "left";
   if (row.status !== "expired" && row.status !== "cancelled") return "left";
   if (row.payment_route != null) return "left";
@@ -1908,7 +1930,7 @@ export async function settleLatePayment(row: JsonRecord, deps: MuseBookingDeps, 
     // Never booked after all once a refund has been asked for: that one may still be made.
     if (row.status === "expired" && attempts === 0 && (!before || before.action === "confirming" || before.action === "unknown")) {
       const since = before?.action === "confirming" && typeof before.since === "string" ? before.since : new Date(nowMs).toISOString();
-      const late = await confirmLate(row, pi, expected, account.accountId, deps, nowMs, since, lockId);
+      const late = await confirmLate(row, pi, expected, account.accountId, deps, nowMs, since, lockId, hint);
       if (late === "later") {
         const saved = await save("confirming", 0, { ...paid, since });
         if (why === "event") throw new UnreadError("not_decided");
@@ -2402,7 +2424,7 @@ export const MUSE_EVENTS: ReadonlySet<string> = new Set([
  * (docs.stripe.com/webhooks: for up to three days). The check every ten minutes goes on beside it.
  */
 export async function settleFromEvent(
-  event: { type: string; account?: string; livemode?: unknown; object: JsonRecord }, deps: MuseBookingDeps,
+  event: { type: string; id?: string; created?: number; account?: string; livemode?: unknown; object: JsonRecord }, deps: MuseBookingDeps,
 ): Promise<"ok" | "ignored"> {
   const mode = keyMode(deps.stripeKey);
   if (!MUSE_EVENTS.has(event.type) || !event.account || !mode || event.livemode !== (mode === "live")) return "ignored";
@@ -2473,7 +2495,10 @@ export async function settleFromEvent(
       if (!(await readAgain(row, deps))) throw new Error("the Muse booking of a Stripe event could not be read");
       continue;
     }
-    const done = await settleLatePayment(row, deps, "event");
+    const hint = event.type === "payment_intent.succeeded" && typeof event.id === "string" &&
+      /^evt_[a-zA-Z0-9_]+$/.test(event.id) && typeof event.created === "number" && Number.isSafeInteger(event.created)
+      ? { id: event.id, created: event.created } : undefined;
+    const done = await settleLatePayment(row, deps, "event", undefined, hint);
     if (done === "failed") throw new Error("the outcome of a Stripe event could not be stored");
     if (lookOf(row)?.saved !== "changed" && !(done === "left" && isConfirmed(row))) return "ok";
     if (!(await readAgain(row, deps))) throw new Error("the Muse booking of a Stripe event could not be read");

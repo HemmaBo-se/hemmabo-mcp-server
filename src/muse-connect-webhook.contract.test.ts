@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { afterEach, describe, it, mock } from "node:test";
 import handler from "../api/stripe-webhook.js";
 import { ENV, SECRET, event, network, paidAtThree, post, quiet } from "./muse-payment-http.js";
-import { ACCOUNT, MINOR, type Row, type World } from "./muse-payment-world.js";
+import { ACCOUNT, MINOR, paidButEnded, world, type Row, type World } from "./muse-payment-world.js";
 
 const platform = ENV.STRIPE_WEBHOOK_SECRET;
 const prior = { env: { ...process.env }, fetch: globalThis.fetch };
@@ -268,4 +268,56 @@ describe("platform and host booking isolation", () => {
       assert.deepEqual([w.row.status, w.row.refund_status], ["cancelled", "succeeded"]);
     });
   }
+});
+
+describe("Late success on a busy connected account", () => {
+  for (const fault of ["none", "time", "account", "event", "intent", "mode", "unavailable"] as const) {
+    it("checks the exact second against Stripe and falls back on a mismatch: " + fault, async () => {
+      Object.assign(process.env, ENV);
+      const w = world();
+      await paidButEnded(w);
+      w.clock += 60_000;
+      mock.timers.enable({ apis: ["Date"], now: w.clock });
+      globalThis.fetch = network(w);
+      const pi = w.intents[0];
+      const id = "evt_" + pi.id;
+      const created = Math.floor(pi.paid_at / 1000);
+      let narrow = 0, broad = 0;
+      w.list = (kind, page, url) => {
+        if (kind !== "events") return page;
+        if (!url.searchParams.has("created[lte]")) { broad++; return page; }
+        narrow++;
+        if (fault === "unavailable") return null;
+        const e = page.data[0];
+        if (fault === "account") e.account = "acct_Other";
+        if (fault === "event") e.id += "Other";
+        if (fault === "intent") e.data.object.id += "Other";
+        if (fault === "mode") e.livemode = true;
+        return page;
+      };
+      // A misleading early timestamp must never make this late charge confirm a stay.
+      const delivery = event(w, { id, created: fault === "time" ? pi.created + 1 : created });
+      assert.equal((await post(delivery)).status, 200);
+      assert.equal((await post(delivery)).status, 200);
+      assert.deepEqual([narrow, broad], [1, fault === "none" ? 0 : 1]);
+      assert.deepEqual([w.row.status, w.row.refund_outcome.action, w.refunds.length, w.mails.length],
+        ["expired", "refunded", 1, 0]);
+    });
+  }
+
+  it("missing independent evidence keeps the case open for a retry", async () => {
+    Object.assign(process.env, ENV);
+    const w = world();
+    await paidButEnded(w);
+    mock.timers.enable({ apis: ["Date"], now: w.clock });
+    globalThis.fetch = network(w);
+    w.list = (kind, page) => kind === "events" ? { ...page, data: [] } : page;
+    const pi = w.intents[0];
+    const delivered = event(w, { id: "evt_" + pi.id, created: Math.floor(pi.paid_at / 1000) });
+    assert.equal((await post(delivered)).status, 500);
+    assert.deepEqual([w.refunds.length, w.mails.length, w.row.refund_outcome.action], [0, 0, "confirming"]);
+    w.list = (_kind, page) => page;
+    assert.equal((await post(delivered)).status, 200);
+    assert.deepEqual([w.refunds.length, w.mails.length], [1, 0]);
+  });
 });

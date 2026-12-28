@@ -358,7 +358,7 @@ clock independently of how many queues are open. With a single queue the stride
 visits every position in one cycle for a stable population.
 
 Run `npx tsx scripts/muse-load.ts --ended 5000 --confirmed 1000` for the largest
-case. The following times in hours are measured in the simulator. The two
+case in the original regression set. The following times in hours are measured in the simulator. The two
 smaller runs took longer to return the last of the three payments even though
 the entire queue got an answer sooner.
 
@@ -388,6 +388,31 @@ with four later stories, counted in the simulated Stripe's own ledger), on
 against both pairs of versions. The retry check counts every balance above one stay at retry time
 and after recovery, including interrupted requests and failed writes. A refund that failed after a
 new payment began is reported separately. An alert recorded in the database does not repay the guest.
+
+## Signed deliveries with a backlog
+
+Run `node --import tsx scripts/muse-load.ts --ended 5000 --confirmed 5000 --signed-deliveries`.
+This creates 10,000 synthetic bookings. Three have late successful payments and 5,000 newer
+success events are on the same simulated account. Deliver just the three signed events,
+then repeat them twice. These are nine deliveries, not 10,000 simultaneous requests.
+
+The unbounded history lookup reached the time limit on the third delivery after
+160 provider requests in total. Two refunds had completed at that point. With a signed
+success timestamp the first query now asks Stripe for that second, on the host account,
+and checks the event ID, mode, intent and time. A mismatch falls back to the full lookup.
+The webhook body alone can never establish when a payment succeeded.
+
+All three late charges were refunded in 12 provider requests, 2.60 simulated seconds
+from delivery. With both redeliveries the total was 24 requests, three refunds and no
+receipts. The simulation includes provider latency only. It excludes Stripe delivery delay,
+real database latency and bank processing time.
+
+The independent scheduled sweep, run with the same counts and without the delivery option,
+took 45.3 simulated hours for the three refunds and 241.5 hours for all first answers under
+repeated interruptions. The 4,997 intents held in processing stayed open and 5,261 records
+were flagged for a person. The direct delivery result does not remove this fallback
+capacity limit. A real isolated load test and an attended alarm drill remain necessary
+before launch.
 
 ## Reproducing the CPU-bound simulation
 
