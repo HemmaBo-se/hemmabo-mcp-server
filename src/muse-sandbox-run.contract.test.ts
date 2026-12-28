@@ -9,6 +9,7 @@ type RequestLog = { path: string; method: string; headers: Headers; form: URLSea
 type Result = { mode: string; ok: boolean; steps: { name: string; ok: boolean }[] };
 const script = new URL("../scripts/muse-test-run.mjs", import.meta.url);
 const connected = "/v1/accounts";
+const standard = "standard-transport";
 const accounts = { platform: "acct_SyntheticPlatform", host: "acct_1HostOwnTest" };
 const key = "sk_test_SyntheticOnly00000000000000000000";
 const token = "spt_FixtureOnly8";
@@ -31,7 +32,7 @@ afterEach(() => {
   assert.equal(escaped, 0);
 });
 
-function fixture() {
+function fixture(standardTransport = false) {
   const calls: RequestLog[] = [], observers: Row[] = [], waits: unknown[][] = [];
   let closes = 0;
   const now = Math.floor(Date.now() / 1000);
@@ -74,7 +75,13 @@ function fixture() {
       form: new URLSearchParams(String(init?.body ?? "")), url, init };
     calls.push(req);
     let response: Row;
-    const seller = { object: "account", type: "express", charges_enabled: true, id: accounts.host,
+    const seller = standardTransport ? {
+      object: "account", type: "standard", charges_enabled: false, id: accounts.host,
+      email: "fixture@example.test", metadata: { hemmabo_payment_route: "direct_charge" },
+      controller: { is_controller: true, stripe_dashboard: { type: "full" },
+        fees: { payer: "account" }, losses: { payments: "stripe" } },
+      capabilities: { card_payments: "inactive" },
+    } : { object: "account", type: "express", charges_enabled: true, id: accounts.host,
       controller: { is_controller: true, stripe_dashboard: { type: "express" } },
       capabilities: { card_payments: "active" }, business_profile: { name: "Synthetic (TEST)" } };
     if (req.path === connected) {
@@ -147,6 +154,13 @@ describe("Isolated Stripe sandbox runner", () => {
       [["--live"], {}], [[], {}], [["--spt"], { MUSE_TEST_PROFILE: "provider-private" }],
       [[], { ...hosted, GITHUB_EVENT_NAME: "pull_request" }], [[], { ...hosted, GITHUB_REPOSITORY: "other/fork" }],
       [["--card"], hosted],
+      [["--standard-transport"], { MUSE_TEST_SCENARIO: standard }],
+      [["--spt"], { MUSE_TEST_SCENARIO: standard }],
+      [[], { ...hosted, MUSE_TEST_SCENARIO: standard, MUSE_TEST_PROFILE: "provider-private" }],
+      [[], { ...hosted, MUSE_TEST_SCENARIO: standard, STRIPE_TEST_SECRET_KEY: "sk_live_FakeProviderKey" }],
+      [[], { ...hosted, MUSE_TEST_SCENARIO: standard, GITHUB_EVENT_NAME: "push" }],
+      [[], { ...hosted, MUSE_TEST_SCENARIO: "card" }], [[], { ...hosted, MUSE_TEST_SCENARIO: "standard-transport " }],
+      [[], { ...hosted, MUSE_TEST_SCENARIO: "" }],
     ];
     for (const [args, patch] of denied) {
       const child = spawnSync(process.execPath, ["--import", guard, fileURLToPath(script), ...args], {
@@ -161,8 +175,8 @@ describe("Isolated Stripe sandbox runner", () => {
     }
   });
 
-  for (const scenario of ["card", "spt"]) it("checks account, direct charge, full refund and both signed deliveries for " + scenario, async () => {
-    const f = fixture();
+  for (const scenario of ["card", "spt", standard]) it("checks account, direct charge, full refund and both signed deliveries for " + scenario, async () => {
+    const f = fixture(scenario === standard);
     const result = await f.run(scenario);
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.ok(result.steps.length > 0 && result.steps.every(step => step.ok));
@@ -183,8 +197,16 @@ describe("Isolated Stripe sandbox runner", () => {
       assert.ok(req.headers.get("idempotency-key"));
       assert.match(req.headers.get("content-type")!, /application\/x-www-form-urlencoded/);
     }
-    if (scenario === "card") assert.equal(payment.get("payment_method"), "pm_card_visa");
-    else {
+    if (scenario !== "spt") {
+      assert.equal(payment.get("payment_method"), "pm_card_visa");
+      assert.deepEqual([...payment.keys()].sort(), ["amount", "confirm", "currency", "expand[]",
+        "metadata[booking_id]", "payment_method", "payment_method_types[]"]);
+      if (scenario === standard) {
+        assert.match(result.steps[1].name, /Standard test fixture for transport only/);
+        assert.match(result.steps.at(-1)!.name, /signed Standard test payment and refund/);
+        assert.equal(result.steps.some(s => /SPT|guest form/.test(s.name)), false);
+      }
+    } else {
       const grant = f.by(shared)[0];
       assert.equal(grant.form.get("payment_method"), "pm_card_visa");
       assert.equal(grant.form.get("usage_limits[currency]"), "sek");
@@ -209,6 +231,61 @@ describe("Isolated Stripe sandbox runner", () => {
     assert.deepEqual(f.observers, [{ key, account: accounts.host }]);
     assert.deepEqual(f.waits, [[intent, 90000, charge]]);
     assert.equal(f.closes, 1);
+  });
+
+  it("keeps the pinned Standard transport isolated from card eligibility, SPT and booking", async () => {
+    for (const scenario of ["spt", "card", standard]) {
+      const f = fixture(scenario !== standard);
+      assert.equal((await f.run(scenario)).ok, false);
+      assert.equal(f.calls.some(r => r.method === "POST"), false);
+      assert.equal(f.observers.length, 0);
+    }
+    for (const patch of [{ accounts: undefined }, { accounts: { ...accounts, platform: "acct_Other" } },
+      { accounts: { ...accounts, host: "acct_Other" } }, { key: "sk_live_FakeProviderKey" }]) {
+      const f = fixture(true);
+      assert.equal((await f.run(standard, patch)).ok, false);
+      assert.equal(f.calls.some(r => r.method === "POST"), false);
+      assert.equal(f.observers.length, 0);
+    }
+  });
+
+  it("checks the exact Standard fixture in the test connection list and the independent account read", async () => {
+    for (const path of [connected, host]) {
+      for (const patch of [
+        { object: "other" }, { id: "acct_Other" }, { type: "express" }, { charges_enabled: true },
+        { capabilities: { card_payments: "active" } }, { capabilities: null },
+        { email: "fixture@example.test.invalid" }, { email: "other@example.test@exAmple.test" }, { email: null },
+        { metadata: { hemmabo_payment_route: "other" } }, { metadata: null },
+        { controller: { is_controller: false } }, { controller: { stripe_dashboard: { type: "express" } } },
+        { controller: { fees: { payer: "application" } } }, { controller: { losses: { payments: "application" } } },
+      ]) {
+        const f = fixture(true);
+        f.edit = (request, data) => {
+          if (request.path !== path) return;
+          const account = path === connected ? data.data[0] : data;
+          if (patch.controller) Object.assign(account.controller, patch.controller);
+          else Object.assign(account, patch);
+        };
+        assert.equal((await f.run(standard)).ok, false);
+        assert.equal(f.calls.some(r => r.method === "POST"), false);
+        assert.equal(f.observers.length, 0);
+      }
+    }
+  });
+
+  it("fails Standard transport on provider refusal, incomplete refund or missing signed delivery without fallback", async () => {
+    for (const failed of ["payment", "refund", "delivery"]) {
+      const f = fixture(true);
+      f.edit = (r, data) => {
+        if (failed === "payment" && r.path === create) return Response.json({ error: "provider-private" }, { status: 403 });
+        if (failed === "refund" && r.path === refunds && r.method === "POST") data.status = "pending";
+      };
+      if (failed === "delivery") f.received.refund = false;
+      assert.equal((await f.run(standard)).ok, false);
+      assert.deepEqual([f.by(shared).length, f.by(create).length, f.by(refunds).length], [0, 1, failed === "payment" ? 0 : 1]);
+      assert.equal(f.waits.length, failed === "delivery" ? 1 : 0);
+      assert.equal(f.closes, 1);
+    }
   });
 
   it("blocks live or malformed keys and unsupported modes before any request", async () => {

@@ -11,6 +11,7 @@ import { startConnectListener } from "./muse-connect-listener.mjs";
 
 const api = "https://api.stripe.com/v1/";
 const hash = value => createHash("sha256").update(value).digest("hex");
+const standardTransportHash = "a36d699985faab9ba27bfcdc5024636870edda0c813c84f0ce98e9f94227121b";
 const testHostHash = "c294c73346bc0d31bb7f231ce6eacf32b5f9eeec95fdeda53b49eb62f03b49cf";
 const platformHash = "4f6cffcfae63b231188c9d35751e760bcc9363b2c77afe0c76ad78d450dcc0ea";
 const sandboxHash = "80e194a68e1de21db65d916ed57cb0c124a48c4c777026c5802473957ef28146";
@@ -34,7 +35,7 @@ function installCLI(dir) {
   writeFileSync(join(dir, "stripe"), exe, { mode: 0o700, flag: "wx" });
 }
 
-async function resolveAccount(call, fixture) {
+async function resolveAccount(call, fixture, standardTransport) {
   const platform = await call("account");
   check(platform.object === "account" && accountId(platform.id));
   // Test-mode access to a Standard account can exist without a test
@@ -42,8 +43,9 @@ async function resolveAccount(call, fixture) {
   // Never query or change those. Only a pinned, listed TEST fixture qualifies.
   const primary = hash(platform.id) === platformHash;
   if (fixture) check(platform.id === fixture.platform);
-  else check(primary || hash(platform.id) === sandboxHash);
-  const expected = fixture ? hash(fixture.host) : primary ? testHostHash : sandboxHostHash;
+  else check(primary || (!standardTransport && hash(platform.id) === sandboxHash));
+  const expected = fixture ? hash(fixture.host)
+    : standardTransport ? standardTransportHash : primary ? testHostHash : sandboxHostHash;
   const list = await call("accounts?limit=100");
   check(list.object === "list" && Array.isArray(list.data));
   const hits = list.data.filter(x => accountId(x.id) && hash(x.id) === expected);
@@ -52,8 +54,18 @@ async function resolveAccount(call, fixture) {
   check(host !== platform.id);
   const account = await call("accounts/" + host);
   for (const a of [hits[0], account]) {
-    check(a.object === "account" && a.id === host && a.charges_enabled === true &&
-      a.capabilities?.card_payments === "active");
+    check(a.object === "account" && a.id === host);
+    if (standardTransport) {
+      // This inactive, synthetic fixture can test event transport only.
+      // Its sandbox response says nothing about a seller's eligibility.
+      const owner = a.controller;
+      check(a.type === "standard" && a.charges_enabled === false && a.capabilities?.card_payments === "inactive" &&
+        typeof a.email === "string" && /^[^@\s]+@example\.test$/.test(a.email) &&
+        a.metadata?.hemmabo_payment_route === "direct_charge" && owner?.is_controller === true &&
+        owner.stripe_dashboard?.type === "full" && owner.fees?.payer === "account" && owner.losses?.payments === "stripe");
+      continue;
+    }
+    check(a.charges_enabled === true && a.capabilities?.card_payments === "active");
     if (fixture || primary) {
       check(a.type === "express" && a.controller?.is_controller === true &&
         a.controller.stripe_dashboard?.type === "express" && /\(TEST\)$/.test(a.business_profile?.name ?? ""));
@@ -153,6 +165,7 @@ function paid(pi, booking) {
 }
 
 export async function runDrill({ key, scenario, transport = fetch, listen = startConnectListener, accounts }) {
+  const standardTransport = scenario === "standard-transport";
   const report = { mode: "test", ok: false, steps: [] };
   const run = randomUUID();
   async function step(name, work) {
@@ -188,11 +201,11 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
   }
   try {
     await step("test key and explicit scenario", () => {
-      check(testKey(key) && ["card", "spt"].includes(scenario) && !process.env.NODE_DEBUG);
+      check(testKey(key) && ["card", "spt", "standard-transport"].includes(scenario) && !process.env.NODE_DEBUG);
       if (accounts) check(transport !== fetch && listen !== startConnectListener);
     });
-    const account = await step("approved test platform and listed connected test account", () =>
-      resolveAccount(call, accounts));
+    const account = await step(standardTransport ? "pinned Standard test fixture for transport only"
+      : "approved test platform and listed connected test account", () => resolveAccount(call, accounts, standardTransport));
     listener = await step("loopback Stripe Connect listener ready", () => listen({ key, account }));
     const read = () => call("payment_intents/" + intent + "?expand[]=latest_charge", account);
     try {
@@ -216,7 +229,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
         await step("guest form consent and SPT redemption", () =>
           checkout({ key, account, token, run, version, request, created }));
       } else {
-        await step("test card control without SPT", async () => {
+        await step(standardTransport ? "Standard transport test card without checkout" : "test card control without SPT", async () => {
           const pi = await call("payment_intents", account, { amount: "1000", currency: "sek", confirm: "true",
             payment_method: "pm_card_visa", "payment_method_types[]": "card", "metadata[booking_id]": run,
             "expand[]": "latest_charge" }, "payment-" + run);
@@ -251,7 +264,8 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
           after.latest_charge.amount_refunded === 1000);
       });
     }
-    await step("signed Connect payment and refund for this intent", async () => {
+    await step(standardTransport ? "signed Standard test payment and refund for the same charge"
+      : "signed Connect payment and refund for this intent", async () => {
       try {
         const pair = await listener.waitForPaymentAndRefund(intent, 90_000, charge);
         check(pair?.payment === true && pair.refund === true);
@@ -284,16 +298,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.log = console.info = console.warn = console.error = console.debug = () => {};
   try {
     const hosted = process.env.GITHUB_ACTIONS === "true";
-    const scenario = hosted ? "spt" : process.argv[2]?.replace(/^--/, "");
+    const selected = process.env.MUSE_TEST_SCENARIO;
+    const scenario = hosted ? selected ?? "spt" : process.argv[2]?.replace(/^--/, "");
     check(testKey(key) && !process.env.NODE_DEBUG && !process.env.MUSE_TEST_PROFILE && !process.env.STRIPE_SPT_API_VERSION);
     if (hosted) {
-      check(process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      check((scenario === "spt" || scenario === "standard-transport") && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
         process.env.GITHUB_REPOSITORY === "HemmaBo-se/hemmabo-mcp-server" && process.argv.length === 2);
       failure = "pinned CLI release";
       dir = mkdtempSync(join(tmpdir(), "stripe-cli-"));
       installCLI(dir);
       process.env.PATH = dir + ":/usr/bin:/bin";
-    } else check(process.argv.length === 3 && ["--spt", "--card"].includes(process.argv[2]));
+    } else check(selected === undefined && process.argv.length === 3 &&
+      ["--spt", "--card", "--standard-transport"].includes(process.argv[2]));
     failure = "test dependencies";
     const { register } = await import("tsx/esm/api");
     register({ tsconfig: false });
