@@ -176,6 +176,8 @@ export type AfterConfirmed = { receipt: boolean };
 export interface MuseBookingDeps {
   /** Offline only, scoped to one simulated checkout. Never set on /mcp/muse. */
   pilot?: MusePilot;
+  /** One private test request. Only the guest page can supply this capability. */
+  paymentReview?: Pick<MusePilot, "seller" | "present" | "consume">;
   /** Service-role client: bookings and host_direct_charge_accounts are server-only. */
   db: SupabaseClient;
   stripeKey: string;
@@ -615,14 +617,18 @@ export async function getPaymentOptions(args: JsonRecord, deps: MuseBookingDeps)
     ],
     stripe_mode: mode,
   });
-  const pilot = deps.pilot;
-  if (!pilot) return quote;
-  const preview = previewMusePaymentOptions(quote, pilot.seller, now);
+  const reviewer = deps.paymentReview ?? deps.pilot;
+  if (!reviewer) return quote;
+  const preview = previewMusePaymentOptions(quote, reviewer.seller, now);
   // A test view cannot silently hide additional host terms from the guest.
-  if (preview.isError || offer.terms != null || offer.minimumGuestAge != null) {
+  const hiddenTerms = deps.paymentReview && Array.isArray(offer.refundSchedule) &&
+    offer.refundSchedule.some(row => Object.keys(asRecord(row) ?? {}).some(k => k !== "hours_before_checkin" && k !== "refund_percent"));
+  if (preview.isError || hiddenTerms || offer.terms != null || offer.minimumGuestAge != null) {
     return refuse("payment_preview_unavailable", "The full terms cannot be displayed in this preview.");
   }
-  const id = pilot.present("book", quoteFacts(stay, offer, account.accountId, profile), parseDateTime(offer.validUntil));
+  const facts = quoteFacts(stay, offer, account.accountId, profile);
+  const until = parseDateTime(offer.validUntil);
+  const id = reviewer.present("book", facts, until);
   return result({ ...preview.structuredContent, preview_id: id });
 }
 
@@ -883,6 +889,8 @@ async function earlierAttempt(
   }
   const row = asRecord(data);
   if (!row) return null;
+  // A repeated private approval is not a status query or a guest credential.
+  if (deps.paymentReview && !mine) return refuse("attempt_ended", "This attempt already exists.");
   if (mine?.money) row[MONEY] = true;
   const same =
     row.check_in_date === stay.check_in && row.check_out_date === stay.check_out && Number(row.guests_count) === stay.guests &&
@@ -931,7 +939,7 @@ export async function bookStay(args: JsonRecord, deps: MuseBookingDeps): Promise
   const attemptId = attemptBookingId(requestId, token);
   const earlier = await earlierAttempt(attemptId, stay, quoted, currencyIn, deps);
   if (earlier) return earlier;
-  const made = await bookNewStay({ approval: deps.pilot ? pilotAttempt(args) : undefined, stay, quoted, currencyIn, guestName, guestEmail, guestLanguage, guestPhone, token, requestId, mode, attemptId }, deps);
+  const made = await bookNewStay({ approval: deps.pilot || deps.paymentReview ? pilotAttempt(args) : undefined, stay, quoted, currencyIn, guestName, guestEmail, guestLanguage, guestPhone, token, requestId, mode, attemptId }, deps);
   // The first call may have made its booking while this one was reading the offer or the dates.
   if (made.isError && RACED.has(String(JSON.parse(made.content[0].text).error))) {
     return (await earlierAttempt(attemptId, stay, quoted, currencyIn, deps)) ?? made;
@@ -1005,12 +1013,23 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     }
     if (!avail.available) return refuse("not_available", "The stay is no longer available. This call charged nothing.");
 
+    // The guest POST has already claimed the preview across instances. Verify
+    // and consume its request-local proof under the lock before reconciliation.
+    const reviewer = deps.paymentReview ?? deps.pilot;
+    let approved: number | undefined;
+    if (deps.paymentReview) {
+      approved = deps.paymentReview.consume("book", input.approval ?? "", quoteFacts(stay, offer, account.accountId, profile), now().getTime());
+      if (approved === undefined || !Number.isSafeInteger(approved) || !(approved > now().getTime())) {
+        return refuse("approval_required", "A current guest approval is required.");
+      }
+    }
+
     // Another token is another attempt: the same guest is not charged again for these nights while an
     // earlier payment of theirs could still go through or is not yet paid back.
     const open = await earlierPaymentOpen(deps, offer.propertyId, stay, guestEmail, attemptId, lock.lockId);
     if (open) return open;
     let deadline = parseDateTime(offer.validUntil);
-    if (deps.pilot) {
+    if (reviewer) {
       // Re-read the host and payment recipient under the lock. A retry of an
       // existing attempt already returned above and never consumes a second approval.
       const current = await signedStay(stay, deps);
@@ -1019,7 +1038,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
       if ("content" in payee) return payee;
       const recipient = await (deps.networkProfile ?? readNodeNetworkProfile)(deps.db, offer.propertyId);
       const facts = quoteFacts(stay, offer, account.accountId, profile);
-      const approved = deps.pilot.consume("book", input.approval ?? "", facts, now().getTime());
+      if (!deps.paymentReview) approved = reviewer.consume("book", input.approval ?? "", facts, now().getTime());
       if (approved === undefined || !recipient || quoteFacts(stay, current, payee.accountId, recipient) !== facts) {
         return refuse("approval_required", "The stay, seller and terms require a current guest approval.");
       }
@@ -1242,6 +1261,14 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
     const outcome = classifyPaymentIntentOutcome(pi.status);
     // No intent id, or a status this code does not know: unknown, never "not paid".
     if (!piId) return unknownOutcome();
+    // A private page may report processing only for this exact test payment.
+    // Never attach an unrelated intent to a pending booking, even on HTTP 200.
+    if (deps.paymentReview) {
+      if (!belongs(pi, piId) || !/^pi_[a-zA-Z0-9]+$/.test(piId) || pi.object !== "payment_intent") return unknownOutcome();
+      if (pi.status === "processing" && (pi.amount !== amountMinor || pi.currency !== currency ||
+          pi.amount_received !== 0 || pi.latest_charge !== null || pi.application_fee_amount !== null ||
+          pi.transfer_data !== null || pi.on_behalf_of !== null)) return unknownOutcome(pi);
+    }
     if (showsMoney(pi)) {
       await keepMoney(piId);
       if (!kept || crossed) return asItStands();
@@ -1359,7 +1386,7 @@ async function bookNewStay(input: NewStay, deps: MuseBookingDeps): Promise<ToolR
       stay: { check_in: stay.check_in, check_out: stay.check_out, guests: stay.guests },
       total: offer.total,
       currency: offer.currency,
-      seller: deps.pilot ? { name: deps.pilot.seller.label, role: "seller_and_merchant_of_record" }
+      seller: reviewer ? { name: reviewer.seller.label, role: "seller_and_merchant_of_record" }
         : { name: property.name ?? offer.propertyName, domain: offer.domain, role: "seller_and_merchant_of_record" },
       payment: { paid_to: "host_stripe_account", payment_intent_id: piId, platform_fee: 0, ...refunded },
       cancellation: { refund_schedule: offer.refundSchedule },
@@ -2057,8 +2084,8 @@ async function earlierPaymentOpen(deps: MuseBookingDeps, propertyId: string, sta
   }
   // Another token is not consent to buy again. The caller consumes a fresh
   // one-use guest approval under this same lock, before inserting anything.
-  // Today only the isolated pilot supplies it. No waiting period for the guest.
-  if (previouslyRefunded && !deps.pilot) {
+  // Only the isolated pilot and private test page supply it. No waiting period for the guest.
+  if (previouslyRefunded && !deps.pilot && !deps.paymentReview) {
     return refuse("approval_required", "Please review and confirm the new stay before paying again. This call charged nothing.");
   }
   return null;
@@ -2789,7 +2816,7 @@ export async function runMuseBookingTool(
   if (!open) return result({ ...MUSE_BOOKING_CLOSED }, true);
   const deps = makeDeps();
   // No fallback from this isolated simulation to an unapproved checkout.
-  if (!deps.pilot || keyMode(deps.stripeKey) !== "test") return result({ ...MUSE_BOOKING_CLOSED }, true);
+  if (deps.paymentReview || !deps.pilot || keyMode(deps.stripeKey) !== "test") return result({ ...MUSE_BOOKING_CLOSED }, true);
   switch (name) {
     case "hemmabo_get_payment_options": return getPaymentOptions(args, deps);
     case "hemmabo_book_stay": return bookStay(args, deps);
