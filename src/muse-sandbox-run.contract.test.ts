@@ -8,6 +8,7 @@ type Row = Record<string, any>;
 type RequestLog = { path: string; method: string; headers: Headers; form: URLSearchParams; url: URL; init?: RequestInit };
 type Result = { mode: string; ok: boolean; steps: { name: string; ok: boolean }[] };
 const script = new URL("../scripts/muse-test-run.mjs", import.meta.url);
+const connected = "/v1/accounts";
 const accounts = { platform: "acct_SyntheticPlatform", host: "acct_1HostOwnTest" };
 const key = "sk_test_SyntheticOnly00000000000000000000";
 const token = "spt_FixtureOnly8";
@@ -73,9 +74,13 @@ function fixture() {
       form: new URLSearchParams(String(init?.body ?? "")), url, init };
     calls.push(req);
     let response: Row;
-    if (req.path === "/v1/account" || req.path === host) {
-      response = { object: "account", type: "standard", charges_enabled: true,
-        id: req.path === host ? accounts.host : accounts.platform };
+    const seller = { object: "account", type: "express", charges_enabled: true, id: accounts.host,
+      controller: { is_controller: true, stripe_dashboard: { type: "express" } },
+      capabilities: { card_payments: "active" }, business_profile: { name: "Synthetic (TEST)" } };
+    if (req.path === connected) {
+      response = { object: "list", data: [seller], has_more: false };
+    } else if (req.path === "/v1/account" || req.path === host) {
+      response = req.path === host ? seller : { object: "account", id: accounts.platform };
     } else if (req.path === shared) {
       response = { id: token, object: "shared_payment.granted_token", livemode: false, deactivated_at: null,
         usage_limits: { currency: req.form.get("usage_limits[currency]"), max_amount: Number(req.form.get("usage_limits[max_amount]")),
@@ -113,9 +118,9 @@ function fixture() {
     assert.doesNotMatch(report, /acct_|sk_(?:test|live)_|rk_(?:test|live)_|spt_|pi_|ch_Isolated|re_Isolated|@|provider-private|whsec_|https?:/);
     for (const req of calls) {
       assert.equal(req.url.origin, "https://api.stripe.com");
-      assert.ok(["/v1/account", host, shared, create, piPath, refunds].includes(req.path));
+      assert.ok(["/v1/account", connected, host, shared, create, piPath, refunds].includes(req.path));
       assert.equal(req.headers.get("authorization"), "Bearer " + key);
-      assert.equal(req.headers.get("stripe-account"), ["/v1/account", host].includes(req.path) ? null : accounts.host);
+      assert.equal(req.headers.get("stripe-account"), ["/v1/account", connected, host].includes(req.path) ? null : accounts.host);
       assert.equal(req.init?.redirect, "error");
       assert.ok(req.init?.signal);
     }
@@ -161,7 +166,7 @@ describe("Isolated Stripe sandbox runner", () => {
     const result = await f.run(scenario);
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.ok(result.steps.length > 0 && result.steps.every(step => step.ok));
-    assert.deepEqual(f.calls.slice(0, 2).map(r => r.path).sort(), ["/v1/account", host]);
+    assert.deepEqual(f.calls.slice(0, 3).map(r => r.path), ["/v1/account", connected, host]);
     assert.deepEqual([f.by(create).length, f.by(refunds).length, f.by(shared).length], [1, 1, scenario === "spt" ? 1 : 0]);
     const payment = f.by(create)[0].form;
     assert.equal(payment.get("amount"), "1000");
@@ -202,7 +207,7 @@ describe("Isolated Stripe sandbox runner", () => {
       assert.equal(list.url.searchParams.get("limit"), "100");
     }
     assert.deepEqual(f.observers, [{ key, account: accounts.host }]);
-    assert.deepEqual(f.waits, [[intent, 90000]]);
+    assert.deepEqual(f.waits, [[intent, 90000, charge]]);
     assert.equal(f.closes, 1);
   });
 
@@ -222,7 +227,9 @@ describe("Isolated Stripe sandbox runner", () => {
   it("never creates a token or payment with a different platform, wrong host or disabled seller", async () => {
     for (const [path, patch] of [
       ["/v1/account", { id: "acct_WrongPlatform" }], [host, { id: "acct_WrongHost" }],
-      [host, { type: "express" }], [host, { charges_enabled: false }],
+      [host, { type: "standard" }], [host, { charges_enabled: false }], [host, { controller: null }],
+      [host, { business_profile: { name: "Other" } }], [host, { business_profile: { name: "Synthetic TEST" } }], [host, { capabilities: { card_payments: "inactive" } }],
+      [connected, { data: [] }], [connected, { data: [{ id: accounts.host }, { id: accounts.host }] }],
     ] as const) {
       const f = fixture();
       f.edit = (r, data) => { if (r.path === path) Object.assign(data, patch); };

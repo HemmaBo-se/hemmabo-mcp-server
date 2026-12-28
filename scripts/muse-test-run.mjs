@@ -11,7 +11,7 @@ import { startConnectListener } from "./muse-connect-listener.mjs";
 
 const api = "https://api.stripe.com/v1/";
 const hash = value => createHash("sha256").update(value).digest("hex");
-const pilot = "acct_1UjkmIB1iPyQHmbF"; // fixed Connect test target of the original pilot
+const testHostHash = "c294c73346bc0d31bb7f231ce6eacf32b5f9eeec95fdeda53b49eb62f03b49cf";
 const platformHash = "4f6cffcfae63b231188c9d35751e760bcc9363b2c77afe0c76ad78d450dcc0ea";
 const sandboxHash = "80e194a68e1de21db65d916ed57cb0c124a48c4c777026c5802473957ef28146";
 const sandboxHostHash = "cb5a69f77dbd5c9679912d1000b5249e0396a5af6dbb92f746e4c9704768a3d9";
@@ -37,23 +37,28 @@ function installCLI(dir) {
 async function resolveAccount(call, fixture) {
   const platform = await call("account");
   check(platform.object === "account" && accountId(platform.id));
-  let host;
-  if (fixture) {
-    check(platform.id === fixture.platform);
-    host = fixture.host;
-  } else if (hash(platform.id) === platformHash) {
-    host = pilot;
-  } else {
-    check(hash(platform.id) === sandboxHash);
-    const list = await call("accounts?limit=100");
-    check(list.object === "list" && Array.isArray(list.data));
-    const hits = list.data.filter(x => accountId(x.id) && hash(x.id) === sandboxHostHash);
-    check(hits.length === 1);
-    host = hits[0].id;
+  // Test-mode access to a Standard account can exist without a test
+  // Connect relationship. Such events may be routed to live destinations.
+  // Never query or change those. Only a pinned, listed TEST fixture qualifies.
+  const primary = hash(platform.id) === platformHash;
+  if (fixture) check(platform.id === fixture.platform);
+  else check(primary || hash(platform.id) === sandboxHash);
+  const expected = fixture ? hash(fixture.host) : primary ? testHostHash : sandboxHostHash;
+  const list = await call("accounts?limit=100");
+  check(list.object === "list" && Array.isArray(list.data));
+  const hits = list.data.filter(x => accountId(x.id) && hash(x.id) === expected);
+  check(hits.length === 1);
+  const host = hits[0].id;
+  check(host !== platform.id);
+  const account = await call("accounts/" + host);
+  for (const a of [hits[0], account]) {
+    check(a.object === "account" && a.id === host && a.charges_enabled === true &&
+      a.capabilities?.card_payments === "active");
+    if (fixture || primary) {
+      check(a.type === "express" && a.controller?.is_controller === true &&
+        a.controller.stripe_dashboard?.type === "express" && /\(TEST\)$/.test(a.business_profile?.name ?? ""));
+    } else check(a.type === "standard");
   }
-  check(accountId(host) && host !== platform.id);
-  const a = await call("accounts/" + host);
-  check(a.object === "account" && a.id === host && a.type === "standard" && a.charges_enabled === true);
   return host;
 }
 
@@ -174,7 +179,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
     check(res.status === 200 && !res.redirected);
     return res.json();
   }
-  let listener, intent, booking;
+  let listener, intent, booking, charge;
   function created(pi, row) {
     owned(pi, row);
     check(!intent || intent === pi.id);
@@ -186,7 +191,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
       check(testKey(key) && ["card", "spt"].includes(scenario) && !process.env.NODE_DEBUG);
       if (accounts) check(transport !== fetch && listen !== startConnectListener);
     });
-    const account = await step("approved test platform and connected Standard account", () =>
+    const account = await step("approved test platform and listed connected test account", () =>
       resolveAccount(call, accounts));
     listener = await step("loopback Stripe Connect listener ready", () => listen({ key, account }));
     const read = () => call("payment_intents/" + intent + "?expand[]=latest_charge", account);
@@ -228,6 +233,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
         const pi = await read();
         paid(pi, booking);
         check(pi.id === intent && pi.latest_charge.refunded === false && pi.latest_charge.amount_refunded === 0);
+        charge = pi.latest_charge.id;
         const history = () => call("refunds?payment_intent=" + intent + "&limit=100", account);
         const before = await history();
         check(before.object === "list" && before.has_more === false && Array.isArray(before.data) && !before.data.length);
@@ -246,8 +252,19 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
       });
     }
     await step("signed Connect payment and refund for this intent", async () => {
-      const pair = await listener.waitForPaymentAndRefund(intent, 90_000);
-      check(pair?.payment === true && pair.refund === true);
+      try {
+        const pair = await listener.waitForPaymentAndRefund(intent, 90_000, charge);
+        check(pair?.payment === true && pair.refund === true);
+      } catch {
+        // Use fixed labels only. The workflow adds boolean fields to the
+        // annotation, so the exact boundary is visible without raw logs.
+        const flags = listener.diagnostics?.();
+        if (flags) for (const name of ["snapshot", "http", "signature", "scope", "paymentShape",
+          "refundShape", "handler", "payment", "refund", "transportError", "invalidSignature"]) {
+          report.steps.at(-1)[name] = flags[name] === true;
+        }
+        check(false);
+      }
     });
     report.ok = true;
   } catch {
