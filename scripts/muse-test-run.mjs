@@ -201,11 +201,62 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
   }
   try {
     await step("test key and explicit scenario", () => {
-      check(testKey(key) && ["card", "spt", "standard-transport"].includes(scenario) && !process.env.NODE_DEBUG);
+      check(testKey(key) && ["card", "spt", "standard-transport", "spt-inspect"].includes(scenario) && !process.env.NODE_DEBUG);
       if (accounts) check(transport !== fetch && listen !== startConnectListener);
     });
     const account = await step(standardTransport ? "pinned Standard test fixture for transport only"
       : "approved test platform and listed connected test account", () => resolveAccount(call, accounts, standardTransport));
+    if (scenario === "spt-inspect") {
+      // No listener, checkout, PaymentIntent or fallback. Only the test-helper
+      // grant created by this invocation can be revoked, on the pinned seller.
+      const { SPT_API_VERSION_DEFAULT: version, sptApiVersion } = await import("../src/stripe.ts");
+      const expiry = Math.floor(Date.now() / 1000) + 600;
+      const root = "shared_payment/granted_tokens";
+      const token = await step("create one short-lived test grant", async () => {
+        check(version === sptApiVersion());
+        const g = await call("test_helpers/" + root, account, {
+          payment_method: "pm_card_visa", "usage_limits[currency]": "sek", "usage_limits[max_amount]": "1000",
+          "usage_limits[expires_at]": String(expiry),
+        }, "inspect-" + run, version);
+        check(g?.object === "shared_payment.granted_token" && g.livemode === false &&
+          typeof g.id === "string" && /^spt_[a-zA-Z0-9_]{1,200}$/.test(g.id));
+        return g.id;
+      });
+      const path = root + "/" + token;
+      const readGrant = () => call(path, account, undefined, undefined, version);
+      const verify = (g, revoked) => {
+        const used = g?.usage_details?.amount_captured;
+        const limits = g?.usage_limits;
+        check(g?.object === "shared_payment.granted_token" && g.id === token && g.livemode === false &&
+          used?.currency === "sek" && used.value === 0 && limits?.currency === "sek" &&
+          limits.max_amount === 1000 && limits.expires_at === expiry && limits.recurring_interval == null);
+        if (revoked) check(g.deactivated_reason === "revoked" && Number.isSafeInteger(g.deactivated_at) && g.deactivated_at > 0);
+        else check(g.deactivated_reason === null && g.deactivated_at === null && expiry > Date.now() / 1000);
+      };
+      try {
+        const g = await step("read exact unused test grant on connected account", async () => {
+          const value = await readGrant();
+          verify(value, false);
+          return value;
+        });
+        // A missing field is not evidence that private fees are visible or absent.
+        // Never infer who pays a fee from the seller or agent account.
+        await step(Object.hasOwn(g, "referral_fee_details")
+          ? "fee field returned - stop for review" : "no referral field returned - fee visibility unverified",
+          () => check(!Object.hasOwn(g, "referral_fee_details")));
+      } finally {
+        try {
+          await step("revoke only this test grant", async () => {
+            verify(await call("test_helpers/" + path + "/revoke", account, {}, "revoke-" + run, version), true);
+          });
+        } finally {
+          // Check state independently even if the revocation response was lost.
+          await step("read revoked grant with zero captured", async () => verify(await readGrant(), true));
+        }
+      }
+      report.ok = true;
+      return report;
+    }
     listener = await step("loopback Stripe Connect listener ready", () => listen({ key, account }));
     const read = () => call("payment_intents/" + intent + "?expand[]=latest_charge", account);
     try {
@@ -299,17 +350,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const hosted = process.env.GITHUB_ACTIONS === "true";
     const selected = process.env.MUSE_TEST_SCENARIO;
-    const scenario = hosted ? selected ?? "spt" : process.argv[2]?.replace(/^--/, "");
+    const scenario = hosted ? selected : process.argv[2]?.replace(/^--/, "");
     check(testKey(key) && !process.env.NODE_DEBUG && !process.env.MUSE_TEST_PROFILE && !process.env.STRIPE_SPT_API_VERSION);
     if (hosted) {
-      check((scenario === "spt" || scenario === "standard-transport") && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      check((scenario === "spt" || scenario === "spt-inspect" || scenario === "standard-transport") && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
         process.env.GITHUB_REPOSITORY === "HemmaBo-se/hemmabo-mcp-server" && process.argv.length === 2);
-      failure = "pinned CLI release";
-      dir = mkdtempSync(join(tmpdir(), "stripe-cli-"));
-      installCLI(dir);
-      process.env.PATH = dir + ":/usr/bin:/bin";
+      if (scenario !== "spt-inspect") {
+        failure = "pinned CLI release";
+        dir = mkdtempSync(join(tmpdir(), "stripe-cli-"));
+        installCLI(dir);
+        process.env.PATH = dir + ":/usr/bin:/bin";
+      }
     } else check(selected === undefined && process.argv.length === 3 &&
-      ["--spt", "--card", "--standard-transport"].includes(process.argv[2]));
+      ["--spt", "--spt-inspect", "--card", "--standard-transport"].includes(process.argv[2]));
     failure = "test dependencies";
     const { register } = await import("tsx/esm/api");
     register({ tsconfig: false });

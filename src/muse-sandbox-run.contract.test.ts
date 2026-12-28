@@ -17,6 +17,8 @@ const intent = "pi_Isolated8";
 const charge = "ch_Isolated8";
 const refund = "re_Isolated8";
 const shared = "/v1/test_helpers/shared_payment/granted_tokens";
+const grantPath = "/v1/shared_payment/granted_tokens/" + token;
+const revokePath = shared + "/" + token + "/revoke";
 const create = "/v1/payment_intents";
 const refunds = "/v1/refunds";
 const piPath = create + "/" + intent;
@@ -35,6 +37,7 @@ afterEach(() => {
 function fixture(standardTransport = false) {
   const calls: RequestLog[] = [], observers: Row[] = [], waits: unknown[][] = [];
   let closes = 0;
+  let grant: Row | undefined;
   const now = Math.floor(Date.now() / 1000);
   const c: Row = {
     id: charge, object: "charge", created: now, status: "succeeded", paid: true, captured: true, livemode: false,
@@ -92,6 +95,10 @@ function fixture(standardTransport = false) {
       response = { id: token, object: "shared_payment.granted_token", livemode: false, deactivated_at: null,
         usage_limits: { currency: req.form.get("usage_limits[currency]"), max_amount: Number(req.form.get("usage_limits[max_amount]")),
           expires_at: Number(req.form.get("usage_limits[expires_at]")) } };
+      grant = structuredClone({ ...response, deactivated_reason: null, usage_details: { amount_captured: { currency: "sek", value: 0 } } });
+    } else if (grant && (req.path === grantPath || req.path === revokePath)) {
+      if (req.path === revokePath) Object.assign(grant, { deactivated_at: now, deactivated_reason: "revoked" });
+      response = structuredClone(grant);
     } else if (req.path === create) {
       for (const [k, v] of req.form) {
         const match = /^metadata\[(\w+)\]$/.exec(k);
@@ -125,7 +132,7 @@ function fixture(standardTransport = false) {
     assert.doesNotMatch(report, /acct_|sk_(?:test|live)_|rk_(?:test|live)_|spt_|pi_|ch_Isolated|re_Isolated|@|provider-private|whsec_|https?:/);
     for (const req of calls) {
       assert.equal(req.url.origin, "https://api.stripe.com");
-      assert.ok(["/v1/account", connected, host, shared, create, piPath, refunds].includes(req.path));
+      assert.ok(["/v1/account", connected, host, shared, create, piPath, refunds, grantPath, revokePath].includes(req.path));
       assert.equal(req.headers.get("authorization"), "Bearer " + key);
       assert.equal(req.headers.get("stripe-account"), ["/v1/account", connected, host].includes(req.path) ? null : accounts.host);
       assert.equal(req.init?.redirect, "error");
@@ -153,7 +160,7 @@ describe("Isolated Stripe sandbox runner", () => {
       [["--card"], { STRIPE_TEST_SECRET_KEY: "" }], [["--spt"], { STRIPE_TEST_SECRET_KEY: "sk_live_FakeProviderKey" }],
       [["--live"], {}], [[], {}], [["--spt"], { MUSE_TEST_PROFILE: "provider-private" }],
       [[], { ...hosted, GITHUB_EVENT_NAME: "pull_request" }], [[], { ...hosted, GITHUB_REPOSITORY: "other/fork" }],
-      [["--card"], hosted],
+      [["--card"], hosted], [[], hosted], [["--spt-inspect"], hosted],
       [["--standard-transport"], { MUSE_TEST_SCENARIO: standard }],
       [["--spt"], { MUSE_TEST_SCENARIO: standard }],
       [[], { ...hosted, MUSE_TEST_SCENARIO: standard, MUSE_TEST_PROFILE: "provider-private" }],
@@ -435,5 +442,65 @@ describe("Isolated Stripe sandbox runner", () => {
       if (fault === "listen") assert.equal(f.by(create).length, 0);
       else assert.equal(f.closes, 1);
     }
+  });
+});
+
+describe("Unredeemed test grant inspection", () => {
+  const valid = "spt-inspect";
+  it("only creates, reads, revokes and verifies one token on the same seller, without a listener or a payment", async () => {
+    const f = fixture();
+    const result = await f.run(valid);
+    assert.ok(result.ok);
+    assert.ok(result.steps.some(x => x.name.includes("visibility unverified")));
+    assert.equal(f.observers.length, 0);
+    const calls = f.calls.slice(3);
+    assert.deepEqual(calls.map(x => [x.method,x.path]), [
+      ["POST", shared], ["GET", grantPath], ["POST", revokePath], ["GET", grantPath],
+    ]);
+    const { SPT_API_VERSION_DEFAULT } = await import("./stripe.js");
+    for (const r of calls) {
+      assert.equal(r.headers.get("stripe-version"), SPT_API_VERSION_DEFAULT);
+      assert.equal(r.headers.get("stripe-account"), accounts.host);
+      assert.equal(r.url.search, "");
+    }
+    assert.equal(calls[0].form.get("payment_method"), "pm_card_visa");
+    assert.equal(calls[0].form.get("usage_limits[max_amount]"), "1000");
+    assert.equal(calls[2].form.toString(), "");
+    assert.ok(calls[2].headers.get("idempotency-key"));
+    assert.notEqual(calls[2].headers.get("idempotency-key"), calls[0].headers.get("idempotency-key"));
+  });
+
+  for (const [label, patch] of Object.entries({
+    explicitZero: { referral_fee_details: { rate: { type: "percentage", percentage: 0 } } },
+    fee: { referral_fee_details: { rate: { type: "percentage", percentage: 2.5 } } },
+    malformed: { referral_fee_details: {} }, nullTerms: { referral_fee_details: null },
+    mismatched: { id: "spt_Other" }, live: { livemode: true }, expired: { deactivated_reason: "expired" },
+    used: { usage_details: { amount_captured: {value: 1, currency: "sek"} } }, unreadable: {}, lostResponse: {},
+  })) it("stops and retires only its own grant on " + label, async () => {
+    const f = fixture();
+    f.edit = (req,reply) => {
+      if(req.path !== grantPath || reply.deactivated_at !== null) return;
+      if(label === "unreadable") return Response.json({ error: "provider-private" }, {status: 403});
+      if(label === "lostResponse") throw Error("provider-private");
+      Object.assign(reply,patch);
+    };
+    assert.equal((await f.run(valid)).ok,false);
+    assert.deepEqual([f.by(revokePath).length,f.by(grantPath,"GET").length,f.by(create).length,f.by(refunds).length,f.observers.length],[1,2,0,0,0]);
+  });
+  for (const kind of ["unsafeId","liveGrant","wrongAccount","lostRevoke","stillUsable"]) it("cannot pass on "+kind, async () => {
+    const f = fixture();
+    f.edit = (req,reply) => {
+      if(kind==="unsafeId" && req.path===shared) reply.id="spt_Bad/extra";
+      if(kind==="liveGrant" && req.path===shared) reply.livemode=true;
+      if(kind==="wrongAccount" && req.path===host) reply.id="acct_Other";
+      if(kind==="lostRevoke" && req.path===revokePath) throw Error("provider-private");
+      if(kind==="stillUsable" && req.path===grantPath && reply.deactivated_at) reply.deactivated_reason=null;
+    };
+    const result=await f.run(valid);
+    assert.equal(result.ok,false);
+    const issued=["lostRevoke","stillUsable"].includes(kind);
+    assert.deepEqual([f.by(revokePath).length,f.by(grantPath,"GET").length,f.by(create).length,f.by(refunds).length,f.observers.length],
+      [Number(issued),issued?2:0,0,0,0]);
+    if(kind==="lostRevoke") assert.equal(result.steps.at(-1)?.ok,true);
   });
 });

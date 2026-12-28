@@ -39,6 +39,37 @@ async function command(...args: (string | number)[]): Promise<unknown> {
   } catch { throw failed(); }
 }
 
+// Keep freshness separate from every incident and ACK. The key expires even
+// if the scheduler dies. A reader also checks the timestamp after a restore.
+const sweepLifetimeSeconds = 15 * 60;
+const sweepKey = (mode: "test" | "live") => "{muse:ops:v1}:sweep:v1:" + mode;
+
+/** Opt-in. A monitoring failure must never change a settlement or its HTTP result. */
+export async function publishHealthySweep(mode: Scope): Promise<void> {
+  const expected = process.env.MUSE_SWEEP_HEARTBEAT;
+  if (!expected) return;
+  try {
+    if ((mode !== "test" && mode !== "live") || expected !== mode) throw failed();
+    const reply = await command("SET", sweepKey(mode), String(Date.now()), "EX", sweepLifetimeSeconds);
+    if (reply !== "OK") throw failed();
+  } catch {
+    console.error(JSON.stringify({ event: "muse_sweep_heartbeat_failed" }));
+  }
+}
+
+/** Only the separate operator process reads this key. An empty inbox is not proof of health. */
+export async function sweepHeartbeat(mode: "test" | "live"): Promise<"fresh" | "missing" | "stale" | "unavailable"> {
+  if (mode !== "test" && mode !== "live") return "unavailable";
+  try {
+    const value = await command("GET", sweepKey(mode));
+    if (value === null) return "missing";
+    if (typeof value !== "string" || !/^[0-9]{13}$/.test(value)) return "unavailable";
+    const age = Date.now() - Number(value);
+    if (age < 0 || !Number.isSafeInteger(age)) return "unavailable";
+    return age < sweepLifetimeSeconds * 1000 ? "fresh" : "stale";
+  } catch { return "unavailable"; }
+}
+
 /** Delivery to the inbox is independent of the failing Stripe or cron response. */
 export async function notifyPaymentOps(cause: Cause, scope: Scope): Promise<boolean> {
   const name = scope + ":" + cause;

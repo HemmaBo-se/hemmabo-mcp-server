@@ -9,7 +9,7 @@
  * with its own database and test key only. A sweep that could not run, could not store a result, missed
  * a payment that was due, or still needs a person, answers 500, so it shows as a failed cron run.
  */
-import { notifyPaymentOps } from "../lib/muse-alerts.js";
+import { notifyPaymentOps, publishHealthySweep } from "../lib/muse-alerts.js";
 import { timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "./_types.js";
 import { sweepLatePayments, type SweepCounts } from "../lib/muse-booking.js";
@@ -63,5 +63,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     sweep(museBookingDeps, mode).then((r) => { out.production = r; }),
     review && sweep(museReviewBookingDeps, "review").then((r) => { out.review = r; }),
   ]);
+  if (!failed && process.env.MUSE_SWEEP_HEARTBEAT) await publishHealthySweep(mode);
   res.status(failed ? 500 : 200).json(out);
 }

@@ -1,13 +1,23 @@
 # Isolated Connect payment and webhook drill
 
-Use only with advance platform and seller approval for [Stripe's SPT terms](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens). Only the SPT scenario requests a token. No production key, Link login, Meta connection, guest inbox, real property, tax calculation, seller onboarding, profile registration or webhook endpoint is needed.
+Use only with advance platform and seller approval for [Stripe's SPT terms](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens). Both `spt-inspect` and `spt` request test tokens. No production key, Link login, Meta connection, guest inbox, real property, tax calculation, seller onboarding, profile registration or webhook endpoint is needed.
 
 ## Running
 
 - In the existing **Muse test run (Stripe test mode)** workflow, use **Run workflow** on the exact reviewed branch. Choose the scenario explicitly. The default is the Standard transport control. No push trigger is configured. Only a trusted reviewer should dispatch a version whose full diff and dependencies they have verified. Never share credentials with an untrusted branch.
 - The existing repository secret must be a Stripe test key for the pinned pilot platform or pinned sandbox. For SPT or the local card control, the primary platform requires its approved Express TEST fixture. The separate sandbox uses its own pinned Standard fixture. Both scenarios require active cards and charges enabled. No alternative host is selected. It stops before creating a token if any check fails. Never enable a real account to make this test pass.
-- The disposable Ubuntu runner checks the size and SHA-256 of [Stripe CLI v1.57.0](https://github.com/stripe/stripe-cli/releases/tag/v1.57.0) before extraction. It forwards only the two Connect event types to a random loopback address. No new public URL is registered. Remove the ephemeral CLI directory and listener on exit.
+- For scenarios that handle payments, the disposable Ubuntu runner checks the size and SHA-256 of [Stripe CLI v1.57.0](https://github.com/stripe/stripe-cli/releases/tag/v1.57.0) before extraction. It forwards only the two Connect event types to a random loopback address. No new public URL is registered. Remove the ephemeral CLI directory and listener on exit.
 - For a local test use a trusted installation of the same CLI on PATH, Node 22, locked dependencies and only STRIPE_TEST_SECRET_KEY in a private environment. Use `node scripts/muse-test-run.mjs --spt` for the full drill or `node scripts/muse-test-run.mjs --card` for a separate Visa control without a token. The control cannot substitute for a token proof.
+
+## Token inspection without a payment
+
+Select `spt-inspect` explicitly or use `node scripts/muse-test-run.mjs --spt-inspect` with the same test key and account restrictions. Check the selected branch and exact commit first. This path skips the Stripe CLI, listener, checkout, charge and refund. It has no fallback.
+
+1. [Create a test grant](https://docs.stripe.com/api/shared-payment/granted-token/create) on the pinned connected account, limited to 1,000 SEK minor units for ten minutes. The test card is synthetic.
+2. [Read the grant](https://docs.stripe.com/api/shared-payment/granted-token/retrieve) on the same account. Verify its ID, test mode, limits, active state and zero amount captured. Any explicit referral field, even 0% or an unknown value, fails this check.
+3. [Revoke the new grant](https://docs.stripe.com/api/shared-payment/granted-token/revoke) even if inspection fails after creation has been verified. Re-read it to confirm revocation and zero captured. A lost response leaves the step failed. Never recreate the grant to retry a read. After an ambiguous creation or revocation, inspect test activity and wait for expiration.
+
+A missing field leaves [referral fee visibility](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens/referral-fees) unverified. A passing result establishes only the test lifecycle. It grants no payment permission and makes no decision under [ADR 0024](../adr/0024-shared-payment-token-referral-fee.md). Production payment switches remain closed.
 
 ## Standard webhook transport
 
