@@ -227,10 +227,10 @@ export async function handleEvent(
 
       // Compare both status and source at write time. Older platform rows
       // can have a NULL source, which requires IS NULL in PostgREST.
-      const update = supabase.from("bookings")
-        .update(succeeded ? { status: target, stripe_payment_intent_id: paymentIntentId } : { status: target })
-        .eq("id", bookingId)
-        .eq("status", "pending");
+      const transition = succeeded
+        ? supabase.from("bookings").update({ status: "confirmed", stripe_payment_intent_id: paymentIntentId })
+        : supabase.from("bookings").update({ status: "cancelled" });
+      const update = transition.eq("id", bookingId).eq("status", "pending");
       const { error } = await (existing.source === null ? update.is("source", null) : update.eq("source", existing.source));
       if (error) throw new Error(`Supabase update failed: ${error.message}`);
       return { status: "ok" };
