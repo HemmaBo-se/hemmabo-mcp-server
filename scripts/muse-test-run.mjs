@@ -165,9 +165,12 @@ function paid(pi, booking) {
 }
 
 export async function runDrill({ key, scenario, transport = fetch, listen = startConnectListener, accounts }) {
-  const standardTransport = scenario === "standard-transport";
+  const durable = scenario === "standard-ledger";
+  const standardTransport = scenario === "standard-transport" || durable;
   const report = { mode: "test", ok: false, steps: [] };
   const run = randomUUID();
+  const ledger = durable ? { booking: run, property: randomUUID() } : undefined;
+  let facts;
   async function step(name, work) {
     const s = { name, ok: false };
     report.steps.push(s);
@@ -201,10 +204,10 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
   }
   try {
     await step("test key and explicit scenario", () => {
-      check(testKey(key) && ["card", "spt", "standard-transport", "spt-inspect"].includes(scenario) && !process.env.NODE_DEBUG);
+      check(testKey(key) && ["card", "spt", "standard-transport", "standard-ledger", "spt-inspect"].includes(scenario) && !process.env.NODE_DEBUG);
       if (accounts) check(transport !== fetch && listen !== startConnectListener);
     });
-    const account = await step(standardTransport ? "pinned Standard test fixture for transport only"
+    const account = await step(durable ? "pinned Standard test fixture for isolated booking" : standardTransport ? "pinned Standard test fixture for transport only"
       : "approved test platform and listed connected test account", () => resolveAccount(call, accounts, standardTransport));
     if (scenario === "spt-inspect") {
       // No listener, checkout, PaymentIntent or fallback. Only the test-helper
@@ -257,7 +260,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
       report.ok = true;
       return report;
     }
-    listener = await step("loopback Stripe Connect listener ready", () => listen({ key, account }));
+    listener = await step("loopback Stripe Connect listener ready", () => listen({ key, account, ...(ledger ? { ledger } : {}) }));
     const read = () => call("payment_intents/" + intent + "?expand[]=latest_charge", account);
     try {
       if (scenario === "spt") {
@@ -283,6 +286,8 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
         await step(standardTransport ? "Standard transport test card without checkout" : "test card control without SPT", async () => {
           const pi = await call("payment_intents", account, { amount: "1000", currency: "sek", confirm: "true",
             payment_method: "pm_card_visa", "payment_method_types[]": "card", "metadata[booking_id]": run,
+            ...(ledger ? { "metadata[property_id]": ledger.property, "metadata[agent_checkout]": "muse",
+              "metadata[payment_route]": "direct_charge" } : {}),
             "expand[]": "latest_charge" }, "payment-" + run);
           created(pi, run);
         });
@@ -313,6 +318,19 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
         paid(after, booking);
         check(after.id === intent && after.latest_charge.id === pi.latest_charge.id && after.latest_charge.refunded === true &&
           after.latest_charge.amount_refunded === 1000);
+        if (ledger) {
+          // Forward only settlement fields from the two verified GETs.
+          const pick = (v, keys) => Object.fromEntries(keys.split(" ").map(k => [k, v[k]]));
+          const meta = v => pick(v.metadata, "booking_id property_id agent_checkout payment_route");
+          const common = "id object amount currency status livemode application_fee_amount transfer_data on_behalf_of";
+          const ch = after.latest_charge;
+          facts = {
+            pi: { ...pick(after, common + " amount_received"), metadata: meta(after),
+              latest_charge: { ...pick(ch, common + " application_fee payment_intent amount_captured amount_refunded paid captured refunded"),
+                metadata: meta(ch) } },
+            refund: pick(list.data[0], "id object payment_intent charge currency amount status"),
+          };
+        }
       });
     }
     await step(standardTransport ? "signed Standard test payment and refund for the same charge"
@@ -331,9 +349,14 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
         check(false);
       }
     });
+    if (ledger) await step("durable booking, receipt held, restart and signed replay", async () => {
+      const digest = await listener.reconcile(facts);
+      check(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest));
+      report.deliveryDigest = digest;
+    });
     report.ok = true;
   } catch {
-    // Only the fixed labels and booleans may reach Actions.
+    // No provider text in Actions. The optional receipt is a single aggregate digest.
   } finally {
     try { await listener?.close(); } catch { report.ok = false; }
   }
@@ -353,7 +376,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const scenario = hosted ? selected : process.argv[2]?.replace(/^--/, "");
     check(testKey(key) && !process.env.NODE_DEBUG && !process.env.MUSE_TEST_PROFILE && !process.env.STRIPE_SPT_API_VERSION);
     if (hosted) {
-      check((scenario === "spt" || scenario === "spt-inspect" || scenario === "standard-transport") && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      check((scenario === "spt" || scenario === "spt-inspect" || scenario === "standard-transport" || scenario === "standard-ledger") && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
         process.env.GITHUB_REPOSITORY === "HemmaBo-se/hemmabo-mcp-server" && process.argv.length === 2);
       if (scenario !== "spt-inspect") {
         failure = "pinned CLI release";
@@ -362,7 +385,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.env.PATH = dir + ":/usr/bin:/bin";
       }
     } else check(selected === undefined && process.argv.length === 3 &&
-      ["--spt", "--spt-inspect", "--card", "--standard-transport"].includes(process.argv[2]));
+      ["--spt", "--spt-inspect", "--card", "--standard-transport", "--standard-ledger"].includes(process.argv[2]));
     failure = "test dependencies";
     const { register } = await import("tsx/esm/api");
     register({ tsconfig: false });

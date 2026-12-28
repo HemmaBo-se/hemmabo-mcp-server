@@ -12,6 +12,7 @@ on:
         default: standard-transport
         options:
           - standard-transport
+          - standard-ledger
           - spt
           - spt-inspect
 permissions:

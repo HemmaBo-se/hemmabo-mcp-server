@@ -61,6 +61,7 @@ function fixture(standardTransport = false) {
     edit: (_request: RequestLog, _body: Row): Response | void => {},
     onWait: () => {},
     onListen: () => {},
+    onReconcile: (_facts: Row) => "a".repeat(64),
     onClose: () => {},
     by(path: string, method = "POST") { return calls.filter(r => r.method === method && r.path === path); },
   };
@@ -69,6 +70,7 @@ function fixture(standardTransport = false) {
     f.onListen();
     return {
       async close() { closes++; f.onClose(); },
+      async reconcile(facts: Row) { return f.onReconcile(facts); },
       async waitForPaymentAndRefund(...args: unknown[]) { waits.push(args); f.onWait(); return f.received; },
     };
   };
@@ -104,6 +106,7 @@ function fixture(standardTransport = false) {
         const match = /^metadata\[(\w+)\]$/.exec(k);
         if (match) pi.metadata[match[1]] = v;
       }
+      if (req.form.has("metadata[property_id]")) c.metadata = structuredClone(pi.metadata);
       response = structuredClone(pi);
     } else if (req.path === piPath) {
       response = structuredClone(pi);
@@ -122,7 +125,12 @@ function fixture(standardTransport = false) {
     const result: Result = await runDrill({ scenario, accounts, key, transport, listen, ...patch });
     assert.equal(result.mode, "test");
     assert.equal(typeof result.ok, "boolean");
-    assert.deepEqual(Object.keys(result).sort(), ["mode", "ok", "steps"]);
+    const keys = ["mode", "ok", "steps"];
+    if (scenario === "standard-ledger" && result.ok) {
+      assert.equal((result as Row).deliveryDigest, "a".repeat(64));
+      keys.unshift("deliveryDigest");
+    }
+    assert.deepEqual(Object.keys(result).sort(), keys);
     for (const step of result.steps) {
       assert.deepEqual(Object.keys(step).sort(), ["name", "ok"]);
       assert.equal(typeof step.name, "string");
@@ -502,5 +510,39 @@ describe("Unredeemed test grant inspection", () => {
     assert.deepEqual([f.by(revokePath).length,f.by(grantPath,"GET").length,f.by(create).length,f.by(refunds).length,f.observers.length],
       [Number(issued),issued?2:0,0,0,0]);
     if(kind==="lostRevoke") assert.equal(result.steps.at(-1)?.ok,true);
+  });
+});
+
+describe("explicit Standard ledger test", () => {
+  it("binds the signed pair to a synthetic booking and projects only the verified post-refund reads", async () => {
+    const f = fixture(true);
+    let facts: Row | undefined;
+    f.charge.billing_details = { name: "private" };
+    f.pi.client_secret = "private";
+    f.onReconcile = value => { facts = value; return "a".repeat(64); };
+    const result = await f.run("standard-ledger");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(facts);
+    const meta = facts.pi.metadata;
+    assert.equal(meta.booking_id, f.observers[0].ledger.booking);
+    assert.equal(meta.property_id, f.observers[0].ledger.property);
+    assert.notEqual(meta.booking_id, meta.property_id);
+    assert.equal(meta.agent_checkout, "muse");
+    assert.equal(meta.payment_route, "direct_charge");
+    assert.deepEqual(meta, facts.pi.latest_charge.metadata);
+    assert.equal(facts.pi.latest_charge.amount_refunded, 1000);
+    assert.equal(facts.refund.id, refund);
+    assert.doesNotMatch(JSON.stringify(facts), /private|billing_details|client_secret|sk_test|@/);
+    assert.deepEqual(f.calls.filter(r => r.method === "POST").map(r => r.path), [create, refunds]);
+  });
+  it("does not start on an Express fixture, or continue after a ledger error", async () => {
+    const other = fixture();
+    assert.equal((await other.run("standard-ledger")).ok, false);
+    assert.equal(other.by(create).length, 0);
+    const f = fixture(true);
+    f.onReconcile = () => { throw Error("provider-private"); };
+    assert.equal((await f.run("standard-ledger")).ok, false);
+    assert.deepEqual(f.calls.filter(r => r.method === "POST").map(r => r.path), [create, refunds]);
+    assert.equal(f.closes, 1);
   });
 });

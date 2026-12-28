@@ -15,7 +15,7 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const approved = {
   "api/stripe-webhook.ts": "2049fdc2fa247db07a2547be93366989e8bdb61cd2be359dd23d1f12c338cfa0",
   "lib/muse-booking.ts": "2157fe1dda0f0bee27d1bc23d7d341110b8cd288096a5263b337777f17d3d939",
-  "scripts/muse-test-run.mjs": "922cec21845ab4399b97e286500a91613c346459d6b7f3e907fbb5d236afbd01",
+  "scripts/muse-test-run.mjs": "acc2f13e6eeb1164c53fa5c3aabd37531dd38c0b95f1a7f59b9dfa4a4862464b",
 };
 
 const ledger = `
