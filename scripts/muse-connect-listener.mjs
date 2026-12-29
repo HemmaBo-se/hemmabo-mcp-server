@@ -1,7 +1,8 @@
 /**
  * Stripe CLI Connect delivery drill. No account discovery, API actions or
  * public webhook. The parent supplies a pre-verified sandbox key and account.
- * Only the CLI gets that key. The handler runs in a separate, empty world.
+ * Only the CLI gets that key. The isolated handler starts with an empty ledger.
+ * Optional replay keeps only the two signed envelopes bound to this run.
  */
 import http from "node:http";
 import childProcess from "node:child_process";
@@ -33,6 +34,8 @@ if (parentPort && workerData?.job === "connect-receiver") {
   Object.assign(process.env, ENV, { STRIPE_WEBHOOK_SECRET: "", STRIPE_CONNECT_WEBHOOK_SECRET: "" });
   // Only an empty booking lookup is permitted, even inside the simulator.
   let lookups = 0;
+  const pair = {};
+  const drill = workerData.target ? await import("./muse-standard-ledger.mjs") : null;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== NODE || url.pathname !== "/rest/v1/bookings" || (init?.method ?? "GET") !== "GET") {
@@ -67,12 +70,24 @@ if (parentPort && workerData?.job === "connect-receiver") {
     await handler({ method: "POST", body, headers: { "stripe-signature": sig } }, res);
     if (code !== 200 || answer?.received !== true || answer.event_id !== e.id || answer.status !== "ignored" ||
         lookups === before || ledger.rows.length || ledger.sent.length || ledger.mails.length) return { code: 500, payment };
+    if (drill?.bound(obj.metadata, workerData.target)) {
+      pair[payment ? "payment" : "reversal"] ??= { raw: body, sig, event: e.id, payment, pi, ch };
+    }
     return { code: 200, event: e.id, payment, pi, ch };
   }
   parentPort.on("message", async message => {
     if (message.secret) {
       process.env.STRIPE_CONNECT_WEBHOOK_SECRET = message.secret;
       parentPort.postMessage({ ready: true });
+      return;
+    }
+    if (message.replay) {
+      let receipt = false;
+      try {
+        receipt = await drill.reconcile({ ...message.replay, ...workerData.target, account: workerData.account },
+          pair, process.env.STRIPE_CONNECT_WEBHOOK_SECRET);
+      } catch { /* No Stripe payloads or exception text in diagnostics. */ }
+      parentPort.postMessage({ replayed: true, receipt });
       return;
     }
     let result;
@@ -92,14 +107,14 @@ async function stopChild(child) {
   });
 }
 
-export async function startConnectListener({ key, account, startupTimeoutMs = 30_000 }) {
+export async function startConnectListener({ key, account, ledger, startupTimeoutMs = 30_000 }) {
   if (typeof key !== "string" || !/^(?:sk|rk)_test_[A-Za-z0-9]{12,}$/.test(key) ||
       typeof account !== "string" || !/^acct_[A-Za-z0-9]+$/.test(account) ||
       !Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs < 1 || startupTimeoutMs > 30_000 ||
       process.env.NODE_DEBUG) throw failed();
 
   const path = "/" + randomBytes(24).toString("hex");
-  const ready = deferred(), matched = deferred();
+  const ready = deferred(), matched = deferred(), replayed = deferred();
   // Diagnostics contain bounded flags only. No raw CLI or provider strings
   // are copied out, even when the target never arrives or the worker exits.
   const flags = new Set();
@@ -152,6 +167,7 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
     clearTimeout(waitTimer);
     ready.resolve(false);
     matched.resolve(false);
+    replayed.resolve(false);
     pending.clear();
     seen.clear();
     pairs.clear();
@@ -242,7 +258,7 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
       try {
         worker = new Worker(new URL(import.meta.url), {
           execArgv: [], env: { TZ: "UTC", TSX_DISABLE_CACHE: "1" },
-          workerData: { job: "connect-receiver", account }, stdout: true, stderr: true,
+          workerData: { job: "connect-receiver", account, target: ledger }, stdout: true, stderr: true,
         });
         worker.stdout.resume();
         worker.stderr.resume();
@@ -253,6 +269,7 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
           try {
             if (msg.loaded) launch();
             else if (msg.ready) { armed = true; ready.resolve(true); }
+            else if (msg.replayed) replayed.resolve(msg.receipt);
             else record(msg);
           } catch { void close(); }
         });
@@ -276,5 +293,18 @@ export async function startConnectListener({ key, account, startupTimeoutMs = 30
     if (!ok || stopped) throw failed();
     return { payment: true, refund: true };
   }
-  return { waitForPaymentAndRefund, close, diagnostics };
+  let consumed = false;
+  async function reconcile(facts) {
+    if (stopped || consumed || !ledger || !target || !expectedCharge || facts?.pi?.id !== target ||
+        facts?.pi?.latest_charge?.id !== expectedCharge || !flags.has("payment") || !flags.has("refund")) throw failed();
+    consumed = true;
+    const timeout = setTimeout(close, 30_000);
+    try {
+      worker.postMessage({ replay: facts });
+      const receipt = await replayed.promise;
+      if (stopped || typeof receipt !== "string" || !/^[a-f0-9]{64}$/.test(receipt)) throw failed();
+      return receipt;
+    } finally { clearTimeout(timeout); }
+  }
+  return { waitForPaymentAndRefund, close, diagnostics, ...(ledger ? { reconcile } : {}) };
 }

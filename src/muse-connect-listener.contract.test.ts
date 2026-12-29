@@ -185,3 +185,51 @@ describe("isolated Connect delivery verifier", () => {
     assert.equal(existsSync(home), false);
   });
 });
+
+describe("signed Standard event pair over a durable test booking", () => {
+  const ledger = { booking: "00000000-0000-4000-8000-000000000001", property: "00000000-0000-4000-8000-000000000002" };
+  const meta = { booking_id: ledger.booking, property_id: ledger.property, agent_checkout: "muse", payment_route: "direct_charge" };
+  const facts = () => ({
+    pi: { ...payment, metadata: { ...meta }, latest_charge: { ...refund, metadata: { ...meta }, application_fee: null } },
+    refund: { object: "refund", id: "re_Synthetic", payment_intent: pi, charge: ch, currency: "sek", amount: 1000, status: "succeeded" },
+  });
+  async function collect(reversalMeta = meta) {
+    fakeCLI();
+    const listener = await startConnectListener({ key, account, ledger });
+    running = listener;
+    await assert.rejects(listener.reconcile(facts()), /No verified/);
+    assert.equal(await send(event({ ...refund, metadata: reversalMeta })), 200);
+    assert.equal(await send(event({ ...payment, metadata: meta })), 200);
+    assert.deepEqual(await listener.waitForPaymentAndRefund(pi, 2000, ch), { payment: true, refund: true });
+    return listener;
+  }
+
+  it("holds the receipt across a worker restart and reprocesses both original signed events without another payment", async () => {
+    const listener = await collect();
+    const proof = await listener.reconcile(facts());
+    const { createHash } = await import("node:crypto");
+    const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+    assert.equal(proof, hash(["evt_Payment", "evt_Refund", pi, ch].map(v => hash(v).slice(0, 32)).join("/")));
+    await assert.rejects(listener.reconcile(facts()), /No verified/);
+  });
+  it("rejects a signed charge for a different property before any replay", async () => {
+    const listener = await collect({ ...meta, property_id: ledger.booking });
+    await assert.rejects(listener.reconcile(facts()), /No verified/);
+  });
+  it("rejects a different booking on the retrieved charge", async () => {
+    const listener = await collect();
+    const data = facts();
+    data.pi.latest_charge.metadata.booking_id = ledger.property;
+    await assert.rejects(listener.reconcile(data), /No verified/);
+  });
+  it("refuses a partial refund or a live intent", async () => {
+    for (const change of [(d: ReturnType<typeof facts>) => d.refund.amount--, (d: ReturnType<typeof facts>) => d.pi.livemode = true]) {
+      const listener = await collect();
+      const data = facts();
+      change(data);
+      await assert.rejects(listener.reconcile(data), /No verified/);
+      await listener.close();
+      mock.restoreAll();
+    }
+  });
+});

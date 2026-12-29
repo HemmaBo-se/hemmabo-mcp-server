@@ -349,32 +349,82 @@ simulated provider request takes 50 to 350 ms. Every fourth run loses all answer
 after the first twelve calls. Three of the ended bookings have a successful payment
 that must be returned. The other ended payments remain in processing throughout.
 
-An outage left a payment behind thousands of provider responses that still said
-processing. In the 6,000-booking run the last refund took 120.2 simulated hours.
-The sweep now gives known processing intents a separate turn, with both a rotating
+The sweep gives known processing intents a separate turn, with both a rotating
 position and the oldest due row. Missing or different reasons stay in the other
 retry queue. With multiple queues the rotating position follows the ten-minute
 clock independently of how many queues are open. With a single queue the stride
 visits every position in one cycle for a stable population.
 
-Run `npx tsx scripts/muse-load.ts --ended 5000 --confirmed 1000` for the largest
-case in the original regression set. The following times in hours are measured in the simulator. The two
-smaller runs took longer to return the last of the three payments even though
-the entire queue got an answer sooner.
+Run `node --import tsx scripts/muse-load.ts --ended 5000 --confirmed 5000` for the
+largest case. Leave out `--signed-deliveries` to measure the scheduled fallback.
+All times below are simulated hours from the first scheduled run, rounded to one
+decimal. The measurements exclude database latency and bank processing time.
 
-| Ended + confirmed | Last first attempt | Last first answer | Last of three refunds before | Last of three refunds now |
-|---|---:|---:|---:|---:|
-| 499 + 499 | 6.5 | 10.2 | 2.8 | 4.2 |
-| 1,000 + 1,000 | 13.3 | 20.7 | 8.7 | 9.0 |
-| 5,000 + 1,000 | 44.2 | 44.2 | 120.2 | 44.2 |
+### Before prioritizing first checks
 
-The largest case used 14,044 simulated provider calls, down from 41,575.
-Every booking got an answer. The 4,997 processing intents remain open. At the end
-of the measurement, 2,506 had been marked for a person. Recording a flag does
-not prove delivery. The R2 test checks all three refunds and coverage in at most
-288 runs of this fixture. A separate case with 600 failed database writes in
-front of a later payment reached that payment in 73 runs. These are regression
-measurements. Production throughput and alert delivery still require verification.
+The original 6,000-booking run took 120.2 hours to return the last of the three
+payments and used 41,575 provider calls. Separating known processing intents from
+unanswered reads reduced this to 44.2 hours and 14,044 calls. The smaller runs
+changed from 2.8 to 4.2 hours for 998 bookings and from 8.7 to 9.0 for 2,000.
+The previous scheduler in the table below already had separate retry queues.
+
+### Prioritizing first checks
+
+Only ordinary scheduled runs with an explicit test or live scope use the new
+order. Review, pilot and guest approval paths keep their previous behavior.
+A pending hold due for a check also keeps the previous order for that run.
+
+- When more than 200 ended bookings await an initial check alongside other
+  work, they get four sequential turns per cycle. Each other open queue
+  retains its turn. All turns share the deadline, cursor and set of seen IDs.
+- With more than 200 due confirmations, one additional database read selects
+  at most 200 IDs, statuses and property IDs awaiting a first complete check.
+  One of the three places in each confirmed batch can use this list. The
+  moving and oldest-due places remain. Settlement reads the current booking
+  again. The additional read gets a timeout of one tenth of the remaining
+  budget. A failed extra read increments `failed` and regular work continues.
+
+| Ended + confirmed | Scheduler | Last first attempt | Last first answer | Last of three refunds |
+|---|---|---:|---:|---:|
+| 499 + 499 | Previous | 6.5 | 10.2 | 4.2 |
+| 499 + 499 | Prioritized | 6.5 | 10.0 | 3.3 |
+| 1,000 + 1,000 | Previous | 13.3 | 20.7 | 9.0 |
+| 1,000 + 1,000 | Prioritized | 13.3 | 20.8 | 6.0 |
+| 5,000 + 1,000 | Previous | 44.2 | 44.2 | 44.2 |
+| 5,000 + 1,000 | Prioritized | 29.7 | 36.3 | 26.8 |
+| 5,000 + 5,000 | Previous | 68.2 | 241.5 | 45.3 |
+| 5,000 + 5,000 | Prioritized | 67.2 | 99.7 | 26.8 |
+
+The last first answer for 2,000 bookings moved one ten-minute run later.
+For 6,000 bookings the prioritized run used 11,524 simulated provider calls.
+For 10,000 the count fell from 76,551 to 31,612. All bookings received an
+answer. Exactly three refunds completed, 4,997 processing intents stayed
+open and 4,687 records were flagged for a person, previously 5,261. Flags
+alone do not prove delivery. These figures describe a fixed synthetic load.
+Production throughput and delivery still require separate verification.
+
+To check whether the result depended on the interruption pattern, the same
+10,000 rows and seed were exercised with each of the four possible start
+positions. The second column measures the time until all three refunds.
+The third measures when every payment first had an answer.
+
+| First interrupted run, counting from 1 | Refunds (hours) | All first answers (hours) |
+|---|---:|---:|
+| 1 | 27.8 | 101.8 |
+| 2 | 27.7 | 101.5 |
+| 3 | 28.5 | 100.8 |
+| 4 (default) | 26.8 | 99.7 |
+
+For the first three variants, replace the comparison against 3 in the
+simulator's `run % 4` condition with 0, 1 or 2 in a temporary local copy.
+The sweep can still take more than a day when deliveries fail. Keep the
+signed delivery and alert channels under independent observation.
+
+The R2 contract covers all three refunds and first attempts in at most 288
+runs of the 6,000-booking fixture. A separate case with 600 failed database
+writes in front of a later payment reached that payment in 73 runs. The
+scheduled priority contracts exercise page boundaries, failure of the optional
+read, scope isolation and the deadline in the same third-review test file.
 
 Proof: `src/muse-payment-lifecycle.contract.test.ts`, and `src/muse-payment-third-review`, `-fourth-review`,
 `-fifth-review`, `-sixth-review`, `-seventh-review` and `-eighth-review.contract.test.ts`, and `src/muse-payment-one-gate.contract.test.ts` (rule 13:
@@ -407,12 +457,10 @@ from delivery. With both redeliveries the total was 24 requests, three refunds a
 receipts. The simulation includes provider latency only. It excludes Stripe delivery delay,
 real database latency and bank processing time.
 
-The independent scheduled sweep, run with the same counts and without the delivery option,
-took 45.3 simulated hours for the three refunds and 241.5 hours for all first answers under
-repeated interruptions. The 4,997 intents held in processing stayed open and 5,261 records
-were flagged for a person. The direct delivery result does not remove this fallback
-capacity limit. A real isolated load test and an attended alarm drill remain necessary
-before launch.
+With the same booking counts and no signed delivery, the prioritized scheduled
+sweep took 26.8 simulated hours for all three refunds under repeated interruptions.
+The comparison above separates that fallback from the event-driven result.
+A real isolated load test and an attended alarm drill remain necessary before launch.
 
 ## Reproducing the CPU-bound simulation
 
