@@ -15,7 +15,7 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const approved = {
   "api/stripe-webhook.ts": "2049fdc2fa247db07a2547be93366989e8bdb61cd2be359dd23d1f12c338cfa0",
   "lib/muse-booking.ts": "9ad8607bedddabaf64a1ff38d3ce19659fec868bda0545c47fa3a956fd389c41",
-  "scripts/muse-test-run.mjs": "acc2f13e6eeb1164c53fa5c3aabd37531dd38c0b95f1a7f59b9dfa4a4862464b",
+  "scripts/muse-test-run.mjs": "136e8dd7ec6ea8c9a1ffd3b44f57fc45afbee8dbfff28ac508b19a03a24ef07e",
 };
 
 const ledger = `
@@ -96,14 +96,32 @@ export async function buildReceiver() {
   return { js, account };
 }
 
+export async function buildProof() {
+  const built = await esbuild.build({
+    entryPoints: [join(scripts, "standard-proof-entry.mjs")], bundle: true, write: false,
+    platform: "node", target: "node22", format: "esm", minify: true, legalComments: "none", metafile: true,
+  });
+  const result = built.outputFiles[0].text;
+  assert.ok(Object.values(built.metafile.outputs)[0].imports.every(dep => /^node:(crypto|process)$/.test(dep.path)));
+  assert.doesNotMatch(result, /STRIPE_|SERVICE_ROLE|whsec_/);
+  return result;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assert.ok(process.argv.length === 3 && process.argv[2]);
   const dir = resolve(process.argv[2]);
   const { js } = await buildReceiver();
+  const proof = await buildProof();
+  const check = (await esbuild.build({
+    entryPoints: [join(scripts, "standard-db/preflight.mjs")], bundle: true, write: false,
+    platform: "node", target: "node22", format: "esm", minify: true, legalComments: "none",
+  })).outputFiles[0].text;
   mkdirSync(dir);
   mkdirSync(join(dir, "api"));
+  writeFileSync(join(dir, "preflight.mjs"), check, { flag: "wx" });
   writeFileSync(join(dir, "api/stripe-webhook.js"), js, { flag: "wx" });
+  writeFileSync(join(dir, "api/standard-proof.js"), proof, { flag: "wx" });
   writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true, type: "module", engines: { node: "22.x" } }) + "\n", { flag: "wx" });
-  writeFileSync(join(dir, "vercel.json"), JSON.stringify({ functions: { "api/stripe-webhook.js": { maxDuration: 10 } } }) + "\n", { flag: "wx" });
-  console.log(sha(js), Buffer.byteLength(js));
+  writeFileSync(join(dir, "vercel.json"), JSON.stringify({ buildCommand: "node preflight.mjs", outputDirectory: "public", functions: { "api/stripe-webhook.js": { maxDuration: 15 }, "api/standard-proof.js": { maxDuration: 10 } } }) + "\n", { flag: "wx" });
+  console.log(sha(js), Buffer.byteLength(js), sha(proof), Buffer.byteLength(proof));
 }

@@ -1,6 +1,6 @@
 # ADR 0024: The referral fee on a Shared Payment Token
 
-- Status: Proposed. Nothing here is built. The CEO decides.
+- Status: Proposed for live payments. The CEO decides. [Test grant checks](../operations/muse-test-stripe.md) do not activate this proposal.
 - Date: 2026-12-25
 - Decides for: what has to be read before `hemmabo_book_stay` creates a payment.
 - Needed before: the first real payment. Both locks (`MUSE_BOOKING_ENABLED`, `MUSE_BOOKING_LIVE`) stay `false`.
@@ -24,7 +24,7 @@ Read 2026-12-25 through Stripe's documentation search: Shared payment tokens, Re
 - The seller, or its Connect platform, should retrieve the granted token before using it, read
   `referral_fee_details.rate.percentage`, and compare it with what was agreed with the issuer. If it does not
   match: do not use the token, ask for another.
-- No `referral_fee_details` means no terms. 0 % is still terms.
+- A zero rate is still explicit terms. An absent field on a helper fixture does not establish access to the private preview or a commercial agreement.
 - The issuer names the customer to be invoiced. The seller cannot see on the token who that is, and Stripe
   does not check it.
 - The fee is calculated on the captured amount and invoiced afterwards, each month. The guest's amount and
@@ -42,7 +42,7 @@ In `bookNewStay`, after the signed offer is verified and before the booking row 
 
 1. Retrieve the granted token with the platform's key (`docs.stripe.com/api/shared-payment/granted-token/retrieve`,
    preview version).
-2. `referral_fee_details` absent: go on.
+2. Before considering a missing field, establish preview access and who would be invoiced. Until then keep both locks closed.
 3. Present, whatever the rate, 0 % too: refuse with its own error code. Nothing is booked or charged.
 4. Not readable, or a shape this code does not know: refuse. Unknown is never "no fee".
 5. Log the rate and the booking attempt. Never the token.

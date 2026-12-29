@@ -51,8 +51,8 @@ afterEach(() => {
   for (const log of logs) {
     const data = JSON.parse(log);
     assert.deepEqual(Object.keys(data).sort(), ["charge", "event", "intent", "ops", "outcome", "reads", "type"]);
-    assert.ok(["verified", "failed"].includes(data.outcome));
-    if (data.outcome === "verified") assert.equal(data.ops, "not-required");
+    assert.ok(["verified", "stored", "failed", "store-unavailable"].includes(data.outcome));
+    if (data.outcome !== "failed") assert.equal(data.ops, "not-required");
     else assert.ok(["missing", "failed", "uncertain", "held", "delivered"].includes(data.ops));
     assert.ok(["payment_intent.succeeded", "charge.refunded"].includes(data.type));
     for (const field of ["charge", "intent", "event"]) assert.match(data[field], /^[0-9a-f]{32}$/);
@@ -254,5 +254,79 @@ describe("standalone Standard test receiver", () => {
       assert.equal((await deliver(event(true), { receiver }))[0], 500);
     }
     assert.equal(requests.length, 0);
+  });
+});
+
+describe("private Standard database boundary", () => {
+  const credential = randomBytes(32).toString("hex");
+  const metadata = { agent_checkout: "muse", payment_route: "direct_charge",
+    booking_id: "37164190-f6bf-4553-a4e0-f636586eeedc", property_id: "82c3a9d2-91b5-4809-8ee8-ab726a9ef934" };
+  const path = "https://" + project + ".supabase.co/functions/v1/standard-test-store";
+  const fixture = (refund = false) => {
+    const e = event(refund);
+    return { ...e, data: { object: { ...e.data.object, metadata } } };
+  };
+  const calls: string[] = [];
+  const handlers = async () => {
+    calls.length = 0;
+    Object.assign(process.env, ops, { STANDARD_TEST_TOKEN: credential });
+    const { bridge } = await import(new URL("../scripts/standard-db/bridge.mjs", import.meta.url).href);
+    globalThis.fetch = async (input, init) => {
+      assert.equal(input,path);
+      assert.equal(init?.redirect,"error");
+      assert.equal(new Headers(init?.headers).get("x-standard-test"),credential);
+      assert.equal(new Headers(init?.headers).get("authorization"),"Bearer " + jwt);
+      assert.doesNotMatch(String(init?.body), /@|82c3a9d2-|37164190-|pi_|ch_|acct_|evt_|sk_|whsec_/);
+      const response = await bridge(new Request(input,init),hash(credential),async (name:string, body:Record<string,string>) => {
+        calls.push(name);
+        if (name === "standard_approval_v1") return true;
+        if (name === "standard_proof_v1") return "pending";
+        assert.equal(body.p_booking,hash(metadata.booking_id).slice(0,32));
+        assert.equal(body.p_property,hash(metadata.property_id).slice(0,32));
+        assert.equal(body.p_intent,hash(id).slice(0,32));
+        assert.equal(body.p_charge,hash(charge).slice(0,32));
+        assert.equal(body.p_event,hash(event(body.p_kind === "refund").id).slice(0,32));
+        return "stored";
+      });
+      return Object.defineProperty(response, "url", { value: path });
+    };
+    return bridge;
+  };
+  it("only sends hashes after both signature checks, including reversed order and retries",async () => {
+    await handlers();
+    for (const reversal of [true,false,true]) assert.deepEqual(await deliver(fixture(reversal), { stream:true }), [200,{status:"stored"}]);
+    assert.deepEqual(calls,Array(3).fill("standard_delivery_v1"));
+    assert.equal((await deliver(fixture(),{ old:true }))[0],400);
+    assert.equal((await deliver({...fixture(),livemode:true}))[0],403);
+    assert.equal((await deliver({...fixture(),account:"acct_Other"}))[0],200);
+    assert.equal((await deliver(event()))[0],200);
+    assert.equal(calls.length,3);
+  });
+  it("keeps a failed store write retryable without treating it as an email or a success",async () => {
+    for (const value of ["", token, credential]) {
+      Object.assign(process.env,ops,{STANDARD_TEST_TOKEN:value});
+      globalThis.fetch = async () => simulatedReply(200,'"pending"',path);
+      assert.equal((await deliver(fixture()))[0],500);
+    }
+    await handlers();
+    assert.equal((await deliver(fixture()))[0],200);
+  });
+  it("rejects foreign inputs and never exposes sweep RPCs to the test token",async () => {
+    const bridge = await handlers();
+    const block = async (body:unknown, auth=credential) => {
+      const req = new Request(path,{method:"POST",headers:{"x-standard-test":auth,"content-type":"application/json"},body:JSON.stringify(body)});
+      return (await bridge(req,hash(credential),() => {calls.push("blocked");})).status;
+    };
+    assert.equal(await block({p_digest:hash("proof")},token),401);
+    for(const input of [{},{p_digest:"raw"},{p_digest:hash("proof"),extra:"field"},{p_action:"standard_sweep_tick_v1"},
+      {p_action:"save",p_session:hash("s"),p_preview:hash("p"),p_ttl_ms:600001}]) assert.equal(await block(input),400);
+    assert.deepEqual(calls,[]);
+    const {standardApprovalStore: s,recordProof} = await import(new URL("../scripts/standard-store.mjs",import.meta.url).href);
+    const k="muse:test:approval:"+"a".repeat(43), v="b".repeat(43);
+    assert.equal(await s.save(k,v,600001),false);
+    assert.equal(await s.save(k,v,600000),true);
+    assert.equal(await s.claim(k,v),true);
+    assert.equal(await recordProof(hash("p")),"pending");
+    assert.deepEqual(calls,["standard_approval_v1","standard_approval_v1","standard_proof_v1"]);
   });
 });

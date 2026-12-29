@@ -55,7 +55,7 @@ function fixture(standardTransport = false) {
     amount: 1000, created: now, metadata: {},
   };
   const f = {
-    calls, observers, waits, pi, charge: c, refund: re,
+    calls, observers, waits, pi, charge: c, refund: re, controlGrant: undefined as Row | undefined,
     get closes() { return closes; },
     received: { payment: true, refund: true },
     edit: (_request: RequestLog, _body: Row): Response | void => {},
@@ -98,6 +98,8 @@ function fixture(standardTransport = false) {
         usage_limits: { currency: req.form.get("usage_limits[currency]"), max_amount: Number(req.form.get("usage_limits[max_amount]")),
           expires_at: Number(req.form.get("usage_limits[expires_at]")) } };
       grant = structuredClone({ ...response, deactivated_reason: null, usage_details: { amount_captured: { currency: "sek", value: 0 } } });
+    } else if (f.controlGrant && req.path === grantPath) {
+      response = structuredClone(f.controlGrant);
     } else if (grant && (req.path === grantPath || req.path === revokePath)) {
       if (req.path === revokePath) Object.assign(grant, { deactivated_at: now, deactivated_reason: "revoked" });
       response = structuredClone(grant);
@@ -171,6 +173,9 @@ describe("Isolated Stripe sandbox runner", () => {
       [["--card"], hosted], [[], hosted], [["--spt-inspect"], hosted],
       [["--standard-transport"], { MUSE_TEST_SCENARIO: standard }],
       [["--spt"], { MUSE_TEST_SCENARIO: standard }],
+      [["--spt-control"], {}], [["--spt"], { SPT_CONTROL_TOKEN: token }],
+      [[], { ...hosted, MUSE_TEST_SCENARIO: "spt-control", SPT_CONTROL_TOKEN: token,
+        SPT_CONTROL_AGENT_PROFILE: "profile_test_SyntheticAgent", SPT_CONTROL_PERCENT: "0" }],
       [[], { ...hosted, MUSE_TEST_SCENARIO: standard, MUSE_TEST_PROFILE: "provider-private" }],
       [[], { ...hosted, MUSE_TEST_SCENARIO: standard, STRIPE_TEST_SECRET_KEY: "sk_live_FakeProviderKey" }],
       [[], { ...hosted, MUSE_TEST_SCENARIO: standard, GITHUB_EVENT_NAME: "push" }],
@@ -223,6 +228,10 @@ describe("Isolated Stripe sandbox runner", () => {
       }
     } else {
       const grant = f.by(shared)[0];
+      const preflight = f.by(grantPath, "GET")[0];
+      assert.ok(f.calls.indexOf(grant) < f.calls.indexOf(preflight) && f.calls.indexOf(preflight) < f.calls.indexOf(f.by(create)[0]));
+      assert.equal(preflight.headers.get("stripe-version"), grant.headers.get("stripe-version"));
+      assert.ok(result.steps.some(x => x.name.includes("visibility unverified")));
       assert.equal(grant.form.get("payment_method"), "pm_card_visa");
       assert.equal(grant.form.get("usage_limits[currency]"), "sek");
       assert.equal(grant.form.get("usage_limits[max_amount]"), "1000");
@@ -510,6 +519,97 @@ describe("Unredeemed test grant inspection", () => {
     assert.deepEqual([f.by(revokePath).length,f.by(grantPath,"GET").length,f.by(create).length,f.by(refunds).length,f.observers.length],
       [Number(issued),issued?2:0,0,0,0]);
     if(kind==="lostRevoke") assert.equal(result.steps.at(-1)?.ok,true);
+  });
+});
+
+describe("issuer-supplied test control, read only", () => {
+  const scenario = "spt-control";
+  const profile = "profile_test_SyntheticAgent";
+  const control = { profile, token, percent: "2.50" };
+  const make = (percent: number = 2.5) => {
+    const f = fixture();
+    f.controlGrant = {
+      object: "shared_payment.granted_token", id: token, livemode: false,
+      deactivated_at: null, deactivated_reason: null,
+      usage_details: { amount_captured: { currency: "sek", value: 0 } },
+      usage_limits: { currency: "sek", expires_at: Math.floor(Date.now()/1000) + 600, max_amount: 1000 },
+      agent_details: { network_business_profile: profile },
+      referral_fee_details: { rate: { type: "percentage", percentage: percent } },
+    };
+    return f;
+  };
+  for (const percent of ["0", "0.01", "2.50", "50"]) it("matches the explicit control rate " + percent + " without a write", async () => {
+    const f = make(Number(percent));
+    const result = await f.run(scenario, { control: { ...control, percent } });
+    assert.ok(result.ok);
+    assert.match(result.steps.at(-1)!.name, /invoice recipient unverified/);
+    assert.doesNotMatch(JSON.stringify(result), /profile_test_|SyntheticAgent|2\.5/);
+    assert.equal(f.observers.length, 0);
+    assert.deepEqual(f.calls.map(r => [r.method,r.path]), [
+      ["GET", "/v1/account"], ["GET", connected], ["GET", host], ["GET", grantPath],
+    ]);
+    const r = f.calls.at(-1)!;
+    assert.equal(r.headers.get("stripe-version"), (await import("./stripe.js")).SPT_API_VERSION_DEFAULT);
+    assert.equal(r.headers.get("stripe-account"), accounts.host);
+    assert.equal(r.url.search, "");
+    assert.equal(r.init?.body, undefined);
+    assert.equal(r.init?.cache, "no-store");
+  });
+  it("rejects unsafe inputs and a control passed to another scenario before networking", async () => {
+    for (const patch of [
+      { profile: "profile_live_One" }, { profile: "" }, { token: "spt_other?x" }, { token: "spt_Bad/extra" },
+      ...["", "0x0", "-1", "0.001", "0.100", "50.01", "51", "1e1", 0, "0 ", "05"].map(percent => ({ percent })),
+    ]) {
+      const f = make();
+      assert.equal((await f.run(scenario, { control: { ...control, ...patch } })).ok, false);
+      assert.equal(f.calls.length, 0);
+    }
+    for (const other of ["spt", "card", "spt-inspect", standard, "standard-ledger"]) {
+      const f = make();
+      assert.equal((await f.run(other, { control })).ok, false);
+      assert.deepEqual([f.calls.length,f.observers.length], [0,0]);
+    }
+  });
+  for (const [label, patch] of Object.entries({
+    absent: { referral_fee_details: undefined }, unknown: { referral_fee_details: null },
+    mismatched: { referral_fee_details: { rate: { type: "percentage", percentage: 0 } } },
+    malformed: { referral_fee_details: { rate: { type: "percentage", percentage: "2.5" } } },
+    wrongType: { referral_fee_details: { rate: { type: "fixed", percentage: 2.5 } } },
+    wrongAgent: { agent_details: { network_business_profile: "profile_test_Other" } }, missingAgent: { agent_details: null },
+    wrongToken: { id: "spt_Another" }, live: { livemode: true }, revoked: { deactivated_at: 4 },
+    used: { usage_details: { amount_captured: { currency: "sek", value: 1 } } },
+    expired: { usage_limits: { currency: "sek", expires_at: 1, max_amount: 1000 } },
+    denied: {}, interrupted: {},
+  })) it("stops without a write or fallback on " + label, async () => {
+    const f = make();
+    f.edit = (r, reply) => {
+      if (r.path !== grantPath) return;
+      if (label === "denied") return Response.json({ error: "provider-private" }, {status: 403});
+      if (label === "interrupted") throw Error("provider-private");
+      Object.assign(reply, patch);
+    };
+    assert.equal((await f.run(scenario, { control })).ok, false);
+    assert.ok(f.calls.every(r => r.method === "GET"));
+    assert.deepEqual([f.by(grantPath, "GET").length, f.observers.length], [1,0]);
+  });
+});
+
+describe("test helper preflight before redemption", () => {
+  for (const path of [shared, grantPath]) for (const terms of [null, {}, ...[0,2.5].map(percentage => ({rate:{type:"percentage",percentage}}))]) {
+    it("stops on any explicit terms at " + (path === shared ? "creation" : "read") + " " + JSON.stringify(terms), async () => {
+      const f = fixture();
+      f.edit = (r, reply) => { if (r.path === path && !reply.deactivated_at) reply.referral_fee_details = terms; };
+      const result = await f.run("spt");
+      assert.equal(result.ok, false);
+      assert.deepEqual([f.by(revokePath).length, f.by(create).length, f.by(refunds).length, f.closes], [1,0,0,1]);
+      assert.equal(result.steps.at(-1)?.ok, true);
+    });
+  }
+  it("revokes its own grant without a payment when the preflight cannot be read", async () => {
+    const f = fixture();
+    f.edit = (r,reply) => { if (r.path === grantPath && !reply.deactivated_at) throw Error("provider-private"); };
+    assert.equal((await f.run("spt")).ok, false);
+    assert.deepEqual([f.by(revokePath).length, f.by(create).length, f.by(refunds).length], [1,0,0]);
   });
 });
 
