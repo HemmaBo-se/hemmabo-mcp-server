@@ -22,7 +22,7 @@ const INTENTIONAL_API_FUNCTIONS = [
   "api/oauth.ts",
   "api/openai-apps-challenge.ts",
   "api/server-card.ts",
-  "api/standard-sweep-health.ts", // OIDC-authenticated, read-only status for this repository on main
+  "api/standard-sweep-health.ts", // OIDC on main, manual reads and scheduled observations only
   "api/stripe-webhook.ts",
 ].sort();
 
