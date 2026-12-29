@@ -164,7 +164,87 @@ function paid(pi, booking) {
     ch.captured === true && ch.application_fee === null && ch.application_fee_amount === null && ch.on_behalf_of === null && ch.transfer_data === null);
 }
 
-export async function runDrill({ key, scenario, transport = fetch, listen = startConnectListener, accounts }) {
+const grantRoot = "shared_payment/granted_tokens";
+const grantId = id => typeof id === "string" && /^spt_[a-zA-Z0-9_]{1,200}$/.test(id);
+
+function verifyTestGrant(g, token, expiry, revoked = false) {
+  const used = g?.usage_details?.amount_captured;
+  const limits = g?.usage_limits;
+  check(g?.object === "shared_payment.granted_token" && g.id === token && g.livemode === false &&
+    used?.currency === "sek" && used.value === 0 && limits?.currency === "sek" &&
+    limits.max_amount === 1000 && Number.isSafeInteger(expiry) && limits.expires_at === expiry &&
+    limits.recurring_interval == null);
+  if (revoked) check(g.deactivated_reason === "revoked" && Number.isSafeInteger(g.deactivated_at) && g.deactivated_at > 0);
+  else check(g.deactivated_reason === null && g.deactivated_at === null && expiry > Date.now() / 1000);
+}
+
+// A control comes from the issuer, never from a workflow input. The rate and
+// issuer profile must be independently known before reading this exact grant.
+function controlInputs(control) {
+  check(grantId(control?.token) && typeof control.profile === "string" &&
+    /^profile_test_[a-zA-Z0-9_]{1,200}$/.test(control.profile) &&
+    typeof control.percent === "string" && /^(?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?$/.test(control.percent) &&
+    Number(control.percent) <= 50);
+}
+
+async function inspectControl(call, account, control) {
+  const { SPT_API_VERSION_DEFAULT: version, sptApiVersion } = await import("../src/stripe.ts");
+  check(version === sptApiVersion());
+  const g = await call(grantRoot + "/" + control.token, account, undefined, undefined, version);
+  verifyTestGrant(g, control.token, g?.usage_limits?.expires_at);
+  const rate = g.referral_fee_details?.rate;
+  check(g.agent_details?.network_business_profile === control.profile &&
+    rate?.type === "percentage" && rate.percentage === Number(control.percent));
+}
+
+// Both synthetic scenarios inspect the grant before any checkout. Only a
+// grant created in this call can be redeemed or revoked by this helper.
+async function helperGrant(call, step, account, run, inspectOnly) {
+  const { SPT_API_VERSION_DEFAULT: version, sptApiVersion } = await import("../src/stripe.ts");
+  const expiry = Math.floor(Date.now() / 1000) + 600;
+  const created = await step("create one short-lived test grant", async () => {
+    check(version === sptApiVersion());
+    const g = await call("test_helpers/" + grantRoot, account, {
+      payment_method: "pm_card_visa", "usage_limits[currency]": "sek", "usage_limits[max_amount]": "1000",
+      "usage_limits[expires_at]": String(expiry),
+    }, "grant-" + run, version);
+    check(g?.object === "shared_payment.granted_token" && g.livemode === false && grantId(g.id));
+    return g;
+  });
+  const token = created.id, path = grantRoot + "/" + token;
+  const readGrant = () => call(path, account, undefined, undefined, version);
+  let redeem = false;
+  try {
+    const g = await step("read exact unused test grant on connected account", async () => {
+      const limits = created.usage_limits;
+      check(created.deactivated_at === null && created.deactivated_reason == null &&
+        limits?.currency === "sek" && limits.max_amount === 1000 && limits.expires_at === expiry &&
+        limits.recurring_interval == null);
+      const value = await readGrant();
+      verifyTestGrant(value, token, expiry);
+      return value;
+    });
+    // The test helper cannot request fee terms. Missing fields leave visibility
+    // unverified. Any field on either response stops even this test drill.
+    const present = [created, g].some(v => Object.hasOwn(v, "referral_fee_details"));
+    await step(present ? "fee field returned - stop for review" : "no referral field returned - fee visibility unverified",
+      () => check(!present));
+    redeem = !inspectOnly;
+    if (redeem) return { token, version };
+  } finally {
+    if (!redeem) {
+      try {
+        await step("revoke only this test grant", async () => {
+          verifyTestGrant(await call("test_helpers/" + path + "/revoke", account, {}, "revoke-" + run, version), token, expiry, true);
+        });
+      } finally {
+        await step("read revoked grant with zero captured", async () => verifyTestGrant(await readGrant(), token, expiry, true));
+      }
+    }
+  }
+}
+
+export async function runDrill({ key, scenario, transport = fetch, listen = startConnectListener, accounts, control }) {
   const durable = scenario === "standard-ledger";
   const standardTransport = scenario === "standard-transport" || durable;
   const report = { mode: "test", ok: false, steps: [] };
@@ -204,59 +284,22 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
   }
   try {
     await step("test key and explicit scenario", () => {
-      check(testKey(key) && ["card", "spt", "standard-transport", "standard-ledger", "spt-inspect"].includes(scenario) && !process.env.NODE_DEBUG);
+      check(testKey(key) && ["card", "spt", "standard-transport", "standard-ledger", "spt-inspect", "spt-control"].includes(scenario) && !process.env.NODE_DEBUG);
+      if (scenario === "spt-control") {
+        check(accounts || (!process.env.GITHUB_ACTIONS && !process.env.CI));
+        controlInputs(control);
+      } else check(control === undefined);
       if (accounts) check(transport !== fetch && listen !== startConnectListener);
     });
     const account = await step(durable ? "pinned Standard test fixture for isolated booking" : standardTransport ? "pinned Standard test fixture for transport only"
       : "approved test platform and listed connected test account", () => resolveAccount(call, accounts, standardTransport));
+    if (scenario === "spt-control") {
+      await step("issuer and explicit test rate matched - invoice recipient unverified", () => inspectControl(call, account, control));
+      report.ok = true;
+      return report;
+    }
     if (scenario === "spt-inspect") {
-      // No listener, checkout, PaymentIntent or fallback. Only the test-helper
-      // grant created by this invocation can be revoked, on the pinned seller.
-      const { SPT_API_VERSION_DEFAULT: version, sptApiVersion } = await import("../src/stripe.ts");
-      const expiry = Math.floor(Date.now() / 1000) + 600;
-      const root = "shared_payment/granted_tokens";
-      const token = await step("create one short-lived test grant", async () => {
-        check(version === sptApiVersion());
-        const g = await call("test_helpers/" + root, account, {
-          payment_method: "pm_card_visa", "usage_limits[currency]": "sek", "usage_limits[max_amount]": "1000",
-          "usage_limits[expires_at]": String(expiry),
-        }, "inspect-" + run, version);
-        check(g?.object === "shared_payment.granted_token" && g.livemode === false &&
-          typeof g.id === "string" && /^spt_[a-zA-Z0-9_]{1,200}$/.test(g.id));
-        return g.id;
-      });
-      const path = root + "/" + token;
-      const readGrant = () => call(path, account, undefined, undefined, version);
-      const verify = (g, revoked) => {
-        const used = g?.usage_details?.amount_captured;
-        const limits = g?.usage_limits;
-        check(g?.object === "shared_payment.granted_token" && g.id === token && g.livemode === false &&
-          used?.currency === "sek" && used.value === 0 && limits?.currency === "sek" &&
-          limits.max_amount === 1000 && limits.expires_at === expiry && limits.recurring_interval == null);
-        if (revoked) check(g.deactivated_reason === "revoked" && Number.isSafeInteger(g.deactivated_at) && g.deactivated_at > 0);
-        else check(g.deactivated_reason === null && g.deactivated_at === null && expiry > Date.now() / 1000);
-      };
-      try {
-        const g = await step("read exact unused test grant on connected account", async () => {
-          const value = await readGrant();
-          verify(value, false);
-          return value;
-        });
-        // A missing field is not evidence that private fees are visible or absent.
-        // Never infer who pays a fee from the seller or agent account.
-        await step(Object.hasOwn(g, "referral_fee_details")
-          ? "fee field returned - stop for review" : "no referral field returned - fee visibility unverified",
-          () => check(!Object.hasOwn(g, "referral_fee_details")));
-      } finally {
-        try {
-          await step("revoke only this test grant", async () => {
-            verify(await call("test_helpers/" + path + "/revoke", account, {}, "revoke-" + run, version), true);
-          });
-        } finally {
-          // Check state independently even if the revocation response was lost.
-          await step("read revoked grant with zero captured", async () => verify(await readGrant(), true));
-        }
-      }
+      await helperGrant(call, step, account, run, true);
       report.ok = true;
       return report;
     }
@@ -264,22 +307,7 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
     const read = () => call("payment_intents/" + intent + "?expand[]=latest_charge", account);
     try {
       if (scenario === "spt") {
-        const { sptApiVersion, SPT_API_VERSION_DEFAULT } = await import("../src/stripe.ts");
-        const version = sptApiVersion();
-        const token = await step("single use shared payment token for SEK 10", async () => {
-          check(version === SPT_API_VERSION_DEFAULT);
-          const expiry = Math.floor(Date.now()/1000) + 600;
-          const grant = await call("test_helpers/shared_payment/granted_tokens", account, {
-            payment_method: "pm_card_visa", "usage_limits[currency]": "sek", "usage_limits[max_amount]": "1000",
-            "usage_limits[expires_at]": String(expiry),
-          }, "grant-" + run, version);
-          const limits = grant.usage_limits;
-          check(grant.object === "shared_payment.granted_token" && /^spt_[a-zA-Z0-9_]+$/.test(grant.id) &&
-            grant.livemode === false && grant.deactivated_at === null &&
-            limits?.currency === "sek" && limits.max_amount === 1000 && limits.expires_at === expiry &&
-            limits.recurring_interval == null);
-          return grant.id;
-        });
+        const { token, version } = await helperGrant(call, step, account, run, false);
         await step("guest form consent and SPT redemption", () =>
           checkout({ key, account, token, run, version, request, created }));
       } else {
@@ -366,6 +394,12 @@ export async function runDrill({ key, scenario, transport = fetch, listen = star
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const key = process.env.STRIPE_TEST_SECRET_KEY;
   delete process.env.STRIPE_TEST_SECRET_KEY;
+  const inputs = { token: process.env.SPT_CONTROL_TOKEN, profile: process.env.SPT_CONTROL_AGENT_PROFILE,
+    percent: process.env.SPT_CONTROL_PERCENT };
+  delete process.env.SPT_CONTROL_TOKEN;
+  delete process.env.SPT_CONTROL_AGENT_PROFILE;
+  delete process.env.SPT_CONTROL_PERCENT;
+  const control = Object.values(inputs).some(x => x !== undefined) ? inputs : undefined;
   let dir, failure = "manual sandbox invocation";
   let report;
   const output = process.stdout.write.bind(process.stdout);
@@ -375,6 +409,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const selected = process.env.MUSE_TEST_SCENARIO;
     const scenario = hosted ? selected : process.argv[2]?.replace(/^--/, "");
     check(testKey(key) && !process.env.NODE_DEBUG && !process.env.MUSE_TEST_PROFILE && !process.env.STRIPE_SPT_API_VERSION);
+    if (scenario === "spt-control") {
+      check(!hosted && !process.env.CI);
+      controlInputs(control);
+    } else check(control === undefined);
     if (hosted) {
       check((scenario === "spt" || scenario === "spt-inspect" || scenario === "standard-transport" || scenario === "standard-ledger") && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
         process.env.GITHUB_REPOSITORY === "HemmaBo-se/hemmabo-mcp-server" && process.argv.length === 2);
@@ -385,11 +423,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.env.PATH = dir + ":/usr/bin:/bin";
       }
     } else check(selected === undefined && process.argv.length === 3 &&
-      ["--spt", "--spt-inspect", "--card", "--standard-transport", "--standard-ledger"].includes(process.argv[2]));
+      ["--spt", "--spt-inspect", "--spt-control", "--card", "--standard-transport", "--standard-ledger"].includes(process.argv[2]));
     failure = "test dependencies";
     const { register } = await import("tsx/esm/api");
     register({ tsconfig: false });
-    report = await runDrill({ key, scenario });
+    report = await runDrill({ key, scenario, control });
   } catch {
     report = { mode: "test", ok: false, steps: [{ name: failure, ok: false }] };
   } finally {

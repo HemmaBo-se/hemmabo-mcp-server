@@ -21,6 +21,8 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.evidence.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -41,3 +43,68 @@ jobs:
           # One annotation per step, readable through the check-run API.
           node -e 'const r=JSON.parse(require("fs").readFileSync("report.json","utf8"));for(const s of r.steps){const {name,ok,...f}=s;console.log(`::${ok?"notice":"error"} title=${ok?"OK":"FAIL"} ${name}::${JSON.stringify(f)}`)}'
           exit $status
+      - id: evidence
+        name: Export only the checked Standard pair digest
+        if: inputs.scenario == 'standard-ledger'
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const r = JSON.parse(fs.readFileSync('report.json', 'utf8'));
+          if (r.mode !== 'test' || r.ok !== true ||
+              !Array.isArray(r.steps) || r.steps.length !== 8 || !r.steps.every(s => s.ok === true) ||
+              r.steps[1].name !== 'pinned Standard test fixture for isolated booking' ||
+              r.steps[5].name !== 'fully refunded on the same connected account' ||
+              r.steps[6].name !== 'signed Standard test payment and refund for the same charge' ||
+              r.steps[7].name !== 'durable booking, receipt held, restart and signed replay' ||
+              typeof r.deliveryDigest !== 'string' || !/^[0-9a-f]{64}$/.test(r.deliveryDigest)) process.exit(1);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'digest=' + r.deliveryDigest + '\n');
+          NODE
+
+  # No checkout, dependencies or Stripe credential. If delivery is pending,
+  # retry only this job. Never rerun the charge to repair a missing proof.
+  proof:
+    needs: run
+    if: >-
+      needs.run.result == 'success' && inputs.scenario == 'standard-ledger' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.repository == 'HemmaBo-se/hemmabo-mcp-server' && github.event.repository.private == false &&
+      github.event.repository.id == 1208386946 && github.event.repository.owner.id == 257596802
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Match the signed delivery pair to the durable test booking
+        env:
+          PAIR_DIGEST: ${{ needs.run.outputs.digest }}
+        run: |
+          node --input-type=module <<'NODE'
+          async function attest() {
+            const digest = process.env.PAIR_DIGEST;
+            if (!/^[0-9a-f]{64}$/.test(digest)) return false;
+            const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            if (url.protocol !== 'https:' || !url.hostname.endsWith('.actions.githubusercontent.com')) return false;
+            url.searchParams.set('audience', 'urn:hemmabo:standard-ledger:v1:' + digest);
+            const options = { cache: 'no-store', redirect: 'error' };
+            const id = await fetch(url, { ...options, signal: AbortSignal.timeout(8000),
+              headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN } });
+            if (id.status !== 200) return false;
+            const { value } = await id.json();
+            if (typeof value !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return false;
+            const signal = AbortSignal.timeout(60000);
+            while (!signal.aborted) {
+              const res = await fetch('https://hemmabo-connect-test.vercel.app/api/standard-proof', {
+                ...options, signal, method: 'POST', headers: { Authorization: 'Bearer ' + value }
+              });
+              if (res.status === 204) return true;
+              await res.body?.cancel();
+              if (res.status !== 409) return false;
+              await new Promise(resolve => setTimeout(resolve, 3000));
+            }
+            return false;
+          }
+          if (!await attest().catch(() => false)) {
+            console.error('Proof incomplete. Inspect the test ledger. Do not retry the payment.');
+            process.exitCode = 1;
+          }
+          NODE

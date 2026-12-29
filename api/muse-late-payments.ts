@@ -10,6 +10,7 @@
  * a payment that was due, or still needs a person, answers 500, so it shows as a failed cron run.
  */
 import { notifyPaymentOps, publishHealthySweep } from "../lib/muse-alerts.js";
+import { recordScheduledSweep } from "../lib/standard-sweep.js";
 import { timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "./_types.js";
 import { sweepLatePayments, type SweepCounts } from "../lib/muse-booking.js";
@@ -64,5 +65,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     review && sweep(museReviewBookingDeps, "review").then((r) => { out.review = r; }),
   ]);
   if (!failed && process.env.MUSE_SWEEP_HEARTBEAT) await publishHealthySweep(mode);
+  if (!failed) await recordScheduledSweep(req);
   res.status(failed ? 500 : 200).json(out);
 }

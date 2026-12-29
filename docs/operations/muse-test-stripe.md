@@ -19,6 +19,20 @@ Select `spt-inspect` explicitly or use `node scripts/muse-test-run.mjs --spt-ins
 
 A missing field leaves [referral fee visibility](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens/referral-fees) unverified. A passing result establishes only the test lifecycle. It grants no payment permission and makes no decision under [ADR 0024](../adr/0024-shared-payment-token-referral-fee.md). Production payment switches remain closed.
 
+The full `spt` drill also reads its own test grant before checkout. It stops on an explicit referral field on creation or retrieval, including zero, a failed read or changed limits, and attempts to revoke its verified helper grant on refusal. Only the synthetic helper path can redeem a token. The result says nothing about a live issuer's terms.
+
+## Read an issuer's test control without a payment
+
+[Stripe's referral fee guide](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens/referral-fees) calls for private preview access on both sides. The public test helper has no fee input. For a positive check use an existing synthetic grant with explicit terms, issued to the pinned connected test seller's Stripe profile for a [direct charge](https://docs.stripe.com/agentic-commerce/concepts/shared-payment-tokens?agent-seller=connect). Require an unused, active, single-use grant limited to SEK 10. Obtain the expected issuer profile and percentage independently of the read. Keep these inputs private.
+
+Run `node scripts/muse-test-run.mjs --spt-control` locally in a trusted, disposable process with the test key and three private environment variables. Never put their values in arguments, workflow inputs, tickets, chat or source.
+
+- `SPT_CONTROL_TOKEN` holds the granted test token.
+- `SPT_CONTROL_AGENT_PROFILE` holds the issuer's test profile.
+- `SPT_CONTROL_PERCENT` holds the known decimal percentage from 0 to 50 with at most two decimal places. Explicit zero is a valid observation.
+
+The control runs GET requests only. It checks the platform, connected account and grant, including the issuer profile and exact numeric percentage. A missing field, ambiguous value or mismatch fails. It never issues, redeems or revokes the control. The issuer manages its expiry. A match verifies visibility for that test grant and API version only. The issuer must independently confirm the invoice recipient from its issued token. A refund or dispute does not reverse a referral fee. No result authorizes a fee or changes either booking switch.
+
 ## Standard webhook transport
 
 Use `standard-transport` in the workflow or `node scripts/muse-test-run.mjs --standard-transport` locally. Only the pinned synthetic Standard account on the original test platform is eligible. Its list and account records must agree on the full dashboard, controller, charge route, synthetic email domain and inactive card capability. It cannot be substituted for an active seller.
@@ -27,14 +41,14 @@ This test uses a Visa test method, no guest checkout, no token, no booking and n
 
 ## Standard booking reconciliation
 
-Select `standard-ledger` only on a trusted, reviewed revision. This manual test uses the same pinned Standard test account and a single Visa test payment of 10.00 SEK, with one full refund. It adds random booking and property IDs and the direct agent route to the test metadata. No real stay, address, guest or email is involved. Keep the existing deployed test receiver unchanged.
+Select `standard-ledger` only on a trusted, reviewed revision. This manual test uses the same pinned Standard test account and a single Visa test payment of 10.00 SEK, with one full refund. It adds random booking and property IDs and the direct agent route to the test metadata. No real stay, address, guest or email is involved. Verify the [isolated receiver and database](standard-test-store.md) before this run.
 
 1. Require both signed Connect events for the same payment and charge, and independently check the final intent, expanded charge and complete refund list from Stripe. A failed result after creation requires inspecting test activity before considering another run.
 2. Keep the two matching CLI envelopes in memory. An isolated worker receives only the CLI signature material, those test bytes and selected fields from the two final API reads. The worker has no Stripe API key. It uses the original handler, with the local database adapter and read snapshots. No external operation or payment retry is possible in that worker.
 3. Start from a synthetic confirmed test booking with a pending receipt. Apply the refund first. Require one full refund in the booking record, an operator follow-up flag and a held receipt. Terminate the worker. A fresh worker must reopen the same private file, process the delayed payment event and the duplicate refund, and verify those same conditions after each delivery. Remove the directory after the run. The file lasts across workers within a single job.
 4. Independently compare the optional `deliveryDigest` in the job summary with the two verified records from [the deployed test receiver](connect-test-operator.md). Require nonzero reads, the same intent and charge, different events, and no operator incident. Join the four logged 32-character hexadecimal strings in the order payment event, refund event, intent, charge with a single slash between them. Compute the lowercase SHA-256 of those ASCII bytes without a newline. A match links both delivery paths to the same event pair. The digest grants no access.
 
-The hosted receiver still reads an empty ledger. The booking exists on the disposable runner. This test exercises reconstruction from the captured API responses, not a deployed database or a guest's approval. Never infer live account eligibility from the synthetic Standard fixture.
+On main, the proof job checks that the two signed events also reached the deployed [persistent test store](standard-test-store.md). The hosted receiver records a synthetic booking with its receipt held. Only the matching independent proof can mark that booking refunded and cancel its receipt. Never infer guest approval or live eligibility from this fixture.
 
 ## What must pass
 

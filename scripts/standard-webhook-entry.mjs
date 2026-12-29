@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { env } from "node:process";
 import { log } from "node:console";
 import handler, { verifyStripeSignature } from "#standard-handler";
+import { delivery, recordDelivery } from "./standard-store.mjs";
 import { scope } from "#empty-ledger";
 
 const limit = 512 * 1024;
@@ -28,7 +29,7 @@ async function read(req) {
   return raw;
 }
 
-// This is the only permitted external call. No event fields leave the receiver.
+// This independent incident channel never receives any event fields.
 async function alertOps() {
   const { TEST_OPS_URL: url, TEST_OPS_TOKEN: token, TEST_OPS_ANON_JWT: jwt } = env;
   if (!url || !token || !jwt) return "missing";
@@ -99,8 +100,15 @@ export default async function receive(req, res) {
     ok = code === 200 && result?.received === true && result.event_id === event.id && result.status === "ignored" &&
       result.detail === "direct charge on a host account: no Muse booking to settle" && state.reads > 0;
   } catch { /* Remain retryable on authenticated processing failure. */ }
-  const outcome = ok ? "verified" : "failed";
+  // A transport-only event has no booking. The Standard ledger fixture
+  // additionally requires the two metadata UUIDs. No receipt is ever sent.
+  const row = delivery(obj, paid, event.id, pi, ch);
   const ops = ok ? "not-required" : await alertOps();
+  if (ok && row) {
+    // A lost write acknowledgement is retryable. Never retry a payment here.
+    ok = await recordDelivery(row).catch(() => false);
+  }
+  const outcome = ok ? (row ? "stored" : "verified") : (row && ops === "not-required" ? "store-unavailable" : "failed");
   log(JSON.stringify({ type: event.type, event: ref(event.id), intent: ref(pi), charge: ref(ch), reads: state.reads, outcome, ops }));
   return answer(ok ? 200 : 500, outcome);
 }
