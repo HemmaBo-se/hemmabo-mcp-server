@@ -123,7 +123,7 @@ function mockHostNode(): { offerRequests: string[]; issuedUrls: string[] } {
         generated_at: new Date().toISOString(),
         valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
         request: { check_in: CHECK_IN, check_out: CHECK_OUT, nights: 2, guests: 2 },
-        property: { id: PROPERTY_ID, name: "Test Stay", domain: DOMAIN },
+        property: { property_id: PROPERTY_ID, id: PROPERTY_ID, name: "Test Stay", domain: DOMAIN },
         availability: { available: true, source: "official_host_domain", reason: null },
         price: {
           currency: "EUR",
