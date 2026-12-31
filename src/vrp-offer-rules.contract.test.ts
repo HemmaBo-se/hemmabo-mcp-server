@@ -77,7 +77,7 @@ function signedOffer(overrides: Json = {}, remove: string[] = []): Json {
     generated_at: iso(NOW - 60_000),
     valid_until: iso(NOW + 600_000),
     request: { ...STAY },
-    property: { id: "p1", name: "Example Stay", domain: DOMAIN },
+    property: { property_id: "p1", id: "p1", name: "Example Stay", domain: DOMAIN },
     availability: { available: true, source: "official_host_domain", reason: null },
     price: { currency: "EUR", total: 900, public_total: 900, agent_total: 900, exact: true, no_add_on_fees: true, package_applied: null },
     booking: { direct_booking_url: `https://${DOMAIN}/book?offer=t1` },
@@ -481,6 +481,25 @@ describe("Core §5–§9 in vrp_get_verified_stay_offer", () => {
 
   // -------------------------------------------------------------------------
   // The protections that were already there stay
+
+  for (const [label, serve] of [
+    ["no signature", () => serveNode(signedOffer(), { signature: null })],
+    ["another property in plaintext", () => {
+      const offer = signedOffer();
+      return serveNode(offer, {}, { visibleOffer: { ...offer, property: { property_id: "p2" } } });
+    }],
+    ["property ID supplied only outside the signed offer", () =>
+      serveNode(signedOffer({ property: { name: "Example Stay" } }), { property: { property_id: "p1" } })],
+  ] as const) {
+    it("withholds the card and link for " + label, async () => {
+      serve();
+      const { result, parsed } = await call();
+      assert.equal(result.isError, true);
+      assert.equal(typeof parsed.error, "string");
+      assert.deepEqual(result.structuredContent, { error: parsed.error });
+      assert.doesNotMatch(JSON.stringify(result), /book\?offer=t1|official_offer_summary|agent_total|Example Stay/);
+    });
+  }
 
   it("still refuses a tampered signature, and does not call the signature valid", async () => {
     serveNode(signedOffer(), {}, { tamper: (jws) => `${jws.slice(0, -4)}AAAA` });

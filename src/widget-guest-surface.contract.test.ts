@@ -133,9 +133,9 @@ describe("widget mobile behaviour", () => {
 });
 
 describe("widget URI bumped so connected hosts refetch the fixed HTML", () => {
-  it("current is v15, previous is v14", () => {
-    assert.equal(HEMMABO_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v15.html");
-    assert.equal(HEMMABO_PREVIOUS_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v14.html");
+  it("current is v16, previous is v15", () => {
+    assert.equal(HEMMABO_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v16.html");
+    assert.equal(HEMMABO_PREVIOUS_WIDGET_URI, "ui://hemmabo/verified-stay-offer-v15.html");
   });
 });
 

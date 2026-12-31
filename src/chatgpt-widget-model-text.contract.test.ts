@@ -62,7 +62,7 @@ function mockHostNode(overrides: Record<string, unknown> = {}): void {
     generated_at: new Date().toISOString(),
     valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     request: { check_in: "2027-02-14", check_out: "2027-02-16", nights: 2, guests: 2 },
-    property: { id: "prop-test", name: "Test Stay", domain: DOMAIN },
+    property: { property_id: "prop-test", name: "Test Stay", domain: DOMAIN },
     availability: { available: true, source: "official_host_domain", reason: null },
     price: {
       currency: "EUR",
@@ -175,7 +175,7 @@ describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
       assert.equal(key in summary, false, `${key} must not reach the model on /mcp/chatgpt`);
     }
     assert.equal(summary.verified, true);
-    assert.deepEqual(summary.property, { name: "Test Stay" });
+    assert.deepEqual(summary.property, { property_id: "prop-test", name: "Test Stay" });
     assert.deepEqual(summary.price, { currency: "EUR", exact: true, total: 900 });
     assert.equal(summary.direct_booking_url, `https://${DOMAIN}/book?offer=test`);
     assert.ok((summary.facts as Record<string, unknown>).policy_claims, "facts for follow-up questions stay");
@@ -300,6 +300,24 @@ function openGuestCard(accepted: CallResult) {
   }));
   return { root, deliver };
 }
+
+it("keeps the selected room when a previous room has identical dates, price, link and expiry", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2027, 1, 1) });
+  mockHostNode({ property: { property_id: "B", name: "Room B" } });
+  const previous = await requestOffer(CTX_CHATGPT);
+  mockHostNode({ property: { property_id: "A", name: "Room A" } });
+  const current = await requestOffer(CTX_CHATGPT);
+  const { deliver, root } = openGuestCard(current);
+  deliver(previous);
+  assert.match(root.innerHTML, /Room B/);
+  deliver({ ...current, _meta: previous._meta });
+  assert.match(root.innerHTML, /Room A/);
+  assert.doesNotMatch(root.innerHTML, /Room B/);
+  assert.ok(!root.innerHTML.includes(PHOTO), "no photo from the previous room");
+  deliver(current);
+  assert.ok(root.innerHTML.includes(PHOTO), "same-room metadata is still shown");
+  assert.match(root.innerHTML, /id="bookLink"/);
+});
 
 for (const ctx of [CTX_CHATGPT, CTX_FULL]) {
   it(ctx.surface + " only presents a current, bookable offer across consecutive results", async t => {

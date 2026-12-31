@@ -54,6 +54,7 @@ async function offerWithBooking(
     valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     // Core §5, §7: the signed stay is the stay asked for below.
     request: { check_in: "2027-12-04", check_out: "2027-12-06", guests: 2 },
+    property: { property_id: "p1" },
     availability: { available: true, source: "official_host_domain", reason: null },
     price: { currency: "SEK", total: 6000, exact: true, package_applied: null },
     agent_permission: { may_quote_as_official_direct_offer: true },
