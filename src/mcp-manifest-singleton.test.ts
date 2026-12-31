@@ -146,4 +146,23 @@ describe("mcp-manifest singleton", () => {
       assert.equal(served.includes(phrase), false, `safety_disclosures/trust must not carry: ${phrase}`);
     }
   });
+
+  it("(g) the search summary promises no price: search is price-free, the price comes from the verified stay offer", async () => {
+    const mod = await import("../api/mcp-manifest.js");
+    const captured: Record<string, unknown> = {};
+    const fakeRes = {
+      setHeader: () => {},
+      json: (body: Record<string, unknown>) => Object.assign(captured, body),
+    };
+    await mod.default({} as never, fakeRes as never);
+
+    const tools = captured.tools as { name: string; description: string }[];
+    const search = tools.find((tool) => tool.name === "hemmabo_search_properties");
+    assert.ok(search, "the manifest must list hemmabo_search_properties");
+    assert.doesNotMatch(search.description, /pricing/i, "search returns no price (lib/tool-definitions-base.ts: price-free)");
+    assert.match(
+      search.description,
+      /Search finds available homes\. Request a verified stay offer for the host's total price and direct booking link\.$/
+    );
+  });
 });
