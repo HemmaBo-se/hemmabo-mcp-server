@@ -78,7 +78,7 @@ function mockHostNode(overrides: Record<string, unknown> = {}): void {
     generated_at: new Date().toISOString(),
     valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     request: { check_in: "2027-02-14", check_out: "2027-02-16", nights: 2, guests: 2 },
-    property: { id: "prop-test", name: "Test Stay", domain: DOMAIN },
+    property: { property_id: "prop-test", id: "prop-test", name: "Test Stay", domain: DOMAIN },
     availability: { available: true, source: "official_host_domain", reason: null },
     price: {
       currency: "EUR",

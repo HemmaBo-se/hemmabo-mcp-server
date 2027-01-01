@@ -22,6 +22,7 @@ This folder contains everything the CEO needs to fill the OpenAI Apps submission
 | **App Name** | `HemmaBo` | submission JSON `app_info.display_name` |
 | **Subtitle (<=30 chars)** | `Verified stay offers` (20 chars) | submission JSON `app_info.subtitle` |
 | **Description** | See `app_info.description` in submission JSON | 3-tool verification-layer positioning |
+| **Starter prompt** | `Find a holiday home for six guests. Ask me where and when, then show me options directly from hosts.` (100 chars; OpenAI allows at most 128). No fixed date and no place, so it cannot expire. | `interface.defaultPrompt` in the uploaded ZIP (`.codex-plugin/plugin.json`); the submission JSON has no field for it |
 | **Categories** | Travel | submission JSON `app_info.category` |
 | **Privacy policy URL** | https://www.hemmabo.com/privacy | verified 200, server-rendered for bots |
 | **Terms of Service URL** | https://www.hemmabo.com/terms | verified 200, server-rendered for bots |

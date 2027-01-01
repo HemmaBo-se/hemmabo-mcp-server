@@ -513,14 +513,25 @@ function priceSummary(offer: JsonRecord): JsonRecord {
 }
 
 function propertySummary(offer: JsonRecord): JsonRecord {
-  const property = asRecord(offer.property) ?? {};
+  const property = asRecord(offer.property);
+  // The signed v0.1 schema requires property_id. The optional id is also
+  // consumed as a local key. Never manufacture it from an external ID.
+  if (!property || typeof property.property_id !== "string" || !property.property_id.length) {
+    throw new Error("Signed offer is missing a valid property.property_id");
+  }
+  if (property.id !== undefined && property.id !== property.property_id) {
+    throw new Error("Signed offer has conflicting property identifiers");
+  }
+  // A display field must not redirect the verified node's identity.
+  if (property.domain !== undefined && property.domain !== offer.canonical_domain &&
+      property.domain !== "www." + offer.canonical_domain) {
+    throw new Error("Signed offer has conflicting property domains");
+  }
   return {
-    id: stringValue(property.id),
+    property_id: property.property_id,
+    id: property.id ?? null,
     name: stringValue(property.name),
-    domain:
-      stringValue(property.domain) ??
-      stringValue(offer.canonical_domain) ??
-      stringValue(offer.node_id),
+    domain: offer.canonical_domain,
     city: stringValue(property.city),
     region: stringValue(property.region),
     country: stringValue(property.country),

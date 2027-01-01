@@ -1,6 +1,7 @@
 // Offline only. Real cron + probe handlers, synthetic OIDC issuer and HTTP fixtures.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, it } from "node:test";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import probe from "../api/standard-sweep-health.js";
@@ -73,9 +74,9 @@ async function check(jwt: string, method = "GET") {
   return status;
 }
 
-function requireRpc(call: {url: string; init?: RequestInit}, kind: "tick" | "fresh") {
+function requireRpc(call: {url: string; init?: RequestInit}, kind: "tick" | "fresh" | "observe") {
   const { url, init } = call;
-  assert.equal(url, rpc + kind + "_v1");
+  assert.equal(url, rpc + kind + (kind === "observe" ? "_v2" : "_v1"));
   assert.equal(init?.method, "POST");
   assert.equal(init?.body, "{}");
   assert.equal(init?.cache, "no-store");
@@ -130,7 +131,9 @@ describe("Scheduled sweep liveness", () => {
     ]) assert.equal(await check(await token(claims)), 401);
     assert.equal(await check(await token({}, (await generateKeyPair("RS256")).privateKey)), 401);
     assert.equal(await check("malformed"), 401);
-    assert.equal(await check(await token(), "POST"), 401);
+    assert.equal(await check(await token({ event_name: "workflow_dispatch" }), "POST"), 401);
+    assert.equal(await check(await token({ event_name: "schedule", ref: "refs/heads/topic" }), "POST"), 401);
+    assert.equal(await check(await token(), "PUT"), 401);
     process.env.VERCEL_ENV = "preview";
     assert.equal(await check(await token()), 401);
     assert.equal(f.unexpected + f.bookings + f.ops.length, 0);
@@ -142,6 +145,24 @@ describe("Scheduled sweep liveness", () => {
     assert.equal(await check(await token({ event_name: "workflow_dispatch" })), 204);
     assert.equal(f.ops.length, 2);
     f.ops.forEach(op => requireRpc(op, "fresh"));
+    assert.equal(f.unexpected + f.bookings, 0);
+  });
+
+  it("only lets the scheduled identity report a recovered gap, including after a manual check", async () => {
+    const f = fixture();
+    const scheduled = await token();
+    const manual = await token({ event_name: "workflow_dispatch" });
+    assert.equal(await check(manual), 204);
+    assert.equal(await check(manual, "POST"), 401);
+    f.answer = () => Response.json(false);
+    assert.equal(await check(scheduled, "POST"), 503);
+    f.answer = () => Response.json(true);
+    assert.equal(await check(scheduled, "POST"), 204);
+    f.answer = () => { throw Error("offline"); };
+    assert.equal(await check(scheduled, "POST"), 503);
+    assert.equal(f.ops.length, 4);
+    requireRpc(f.ops[0], "fresh");
+    for (const op of f.ops.slice(1)) requireRpc(op, "observe");
     assert.equal(f.unexpected + f.bookings, 0);
   });
 
@@ -158,6 +179,30 @@ describe("Scheduled sweep liveness", () => {
     assert.equal(await check(jwt), 503);
     assert.equal(f.ops.length, 7);
     assert.equal(f.unexpected + f.bookings, 0);
+  });
+
+  it("executes the workflow offline and only posts for scheduled runs", async () => {
+    const source = readFileSync(new URL("../" + workflow, import.meta.url), "utf8");
+    const script = source.split("<<'JS'\n")[1].split("\n          JS")[0];
+    for (const [event, verb, status, code] of [
+      ["schedule", "POST", 204, 0], ["schedule", "POST", 503, 1], ["schedule", "POST", 200, 1],
+      ["workflow_dispatch", "GET", 204, 0], ["workflow_dispatch", "GET", 401, 1], ["push", "", 204, 1],
+    ] as const) {
+      const job = { exitCode: 0, env: { ACTIONS_ID_TOKEN_REQUEST_URL: "https://issuer.invalid/",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "runner", GITHUB_EVENT_NAME: event } };
+      const requests: string[][] = [];
+      const send = async (target: URL | string, init: RequestInit) => {
+        requests.push([String(target), init.method!, new Headers(init.headers).get("authorization")!]);
+        return requests.length === 1 ? Response.json({ value: "proof" }) : new Response(null, { status });
+      };
+      await runInNewContext("(async () => {" + script + "})()", {
+        process: job, fetch: send, URL, AbortSignal, console: { log() {}, error() {} },
+      });
+      const expected = [["https://issuer.invalid/?audience=" + encodeURIComponent(audience), "GET", "Bearer runner"]];
+      if (verb) expected.push([audience, verb, "Bearer proof"]);
+      assert.deepEqual(requests, expected);
+      assert.equal(job.exitCode, code);
+    }
   });
 
   it("restricts the scheduled test to this public repository and a single protected endpoint", () => {
