@@ -1,11 +1,11 @@
-/** A single database-clock timestamp. No Stripe, booking, mode or review data. */
+/** One database-clock timestamp and an indicator for an unreported gap. No Stripe, booking, mode or review data. */
 import type { VercelRequest } from "../api/_types.js";
 
 export const sweepHost = "hemmabo-mcp-server.vercel.app";
 export const sweepProduction = () => process.env.VERCEL_ENV === "production" &&
   process.env.VERCEL_PROJECT_PRODUCTION_URL === sweepHost;
 
-async function rpc(name: "standard_sweep_tick_v1" | "standard_sweep_fresh_v1"): Promise<boolean> {
+async function rpc(name: "standard_sweep_tick_v1" | "standard_sweep_fresh_v1" | "standard_sweep_observe_v2"): Promise<boolean> {
   const { SUPABASE_URL: url, SUPABASE_SERVICE_ROLE_KEY: key } = process.env;
   if (!sweepProduction() || !url || !/^https:\/\/[a-z]{20}\.supabase\.co\/?$/.test(url) ||
       !key || /\s/.test(key)) return false;
@@ -31,3 +31,5 @@ export async function recordScheduledSweep(req: VercelRequest): Promise<void> {
 }
 
 export const recentScheduledSweep = () => rpc("standard_sweep_fresh_v1");
+// Only a scheduled check can observe a gap that ended between two polls.
+export const observeScheduledSweep = () => rpc("standard_sweep_observe_v2");

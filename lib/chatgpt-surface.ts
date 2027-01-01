@@ -51,7 +51,7 @@ function offerForModel(full: JsonRecord): JsonRecord {
   const blocked = record(full.agent_guardrails)?.blocked_claims;
   return {
     ...pick(full, ["domain", "checkIn", "checkOut", "guests", "verified", "fresh", "signature", "language"]),
-    property: pick(property, ["name", "city", "region", "country"]),
+    property: pick(property, ["property_id", "name", "city", "region", "country"]),
     ...pick(summary, ["available", "availability_reason", "bookable", "direct_booking_url", "valid_until"]),
     ...(summary?.bookable === true
       ? { price: { ...pick(price, ["currency", "exact"]), total: price?.agent_total ?? price?.total ?? null } }

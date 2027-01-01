@@ -343,18 +343,18 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     if (!data || data.error || data.bookable === false || data.verified !== true || data.fresh !== true) return data;
     var full = objectValue(sourceMeta && sourceMeta["${WIDGET_PAYLOAD_META_KEY}"]);
     var fullSummary = full && full.official_offer_summary;
-    var base = fullSummary && fullSummary.bookable === true && data.bookable === true && full.domain === data.domain &&
+    // Two rooms can share every other value below. Only use the richer
+    // card for this exact signed property. A full response stands alone.
+    var selected = data.property && data.property.property_id;
+    return fullSummary && fullSummary.bookable === true && data.bookable === true &&
+      full.verified === true && full.fresh === true && !full.error &&
+      typeof data.domain === "string" && data.domain.length > 0 && full.domain === data.domain &&
+      typeof selected === "string" && selected.length > 0 &&
+      fullSummary.property && fullSummary.property.property_id === selected &&
       full.checkIn === data.checkIn && full.checkOut === data.checkOut && full.guests === data.guests &&
       fullSummary.valid_until === data.valid_until && fullSummary.direct_booking_url === data.direct_booking_url &&
       fullSummary.price && data.price && fullSummary.price.total === data.price.total &&
       fullSummary.price.currency === data.price.currency ? full : data;
-    if (!base || !sourceMeta || (base === data && !data.official_offer_summary)) return base || data;
-    var enriched = Object.assign({}, base);
-    if (!enriched.offer && sourceMeta.offer) enriched.offer = sourceMeta.offer;
-    if (!enriched.signed_verified_stay_offer && sourceMeta.signed_verified_stay_offer) {
-      enriched.signed_verified_stay_offer = sourceMeta.signed_verified_stay_offer;
-    }
-    return enriched;
   }
 
   function parseContent(content) {
@@ -520,7 +520,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     // Both MCP surfaces expose the server-normalized total in major units.
     var price = summary.price || data.price || {};
     var property = summary.property || offer.property || data.property || listing || {};
-    var domain = cleanDomain(property.domain || listing.domain || data.propertyDomain || data.domain || offer.canonical_domain || offer.node_id || "");
+    var domain = cleanDomain(data.domain || offer.canonical_domain || property.domain || listing.domain || data.propertyDomain || offer.node_id || "");
     var checkIn = data.checkIn || data.check_in || offer.check_in || (offer.request && offer.request.check_in) || listing.checkIn || listing.check_in;
     var checkOut = data.checkOut || data.check_out || offer.check_out || (offer.request && offer.request.check_out) || listing.checkOut || listing.check_out;
     var guests = data.guests || offer.guests || (offer.request && offer.request.guests) || listing.guests;

@@ -26,7 +26,7 @@ function authForTool(name: string): "none" | "bearer" {
  */
 const MANIFEST_SUMMARIES: Record<string, string> = {
   "hemmabo_search_properties":
-    "Search available vacation rental properties by region, country, guest count and dates. Returns live availability and pricing.",
+    "Search available vacation rental properties by region, country, guest count and dates. Search finds available homes. Request a verified stay offer for the host's total price and direct booking link.",
   "hemmabo_check_availability":
     "Check whether a specific property is available for given dates. If blocked, returns the host node's own next available window so agents can keep the guest moving.",
   "hemmabo_check_host_readiness":
