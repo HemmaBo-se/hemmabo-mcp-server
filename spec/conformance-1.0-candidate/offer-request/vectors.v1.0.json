@@ -1,0 +1,64 @@
+{
+  "spec": "spec/v1.0.md §4 The request (ADR 0013 D10)",
+  "checker": "scripts/verify-offer-request.mjs",
+  "license": "Apache-2.0 — see LICENSE-CODE",
+  "requests": [
+    {
+      "name": "the endpoint on the node's own domain",
+      "endpoint": "https://example-host.invalid/api/verified-stay-offer",
+      "stay": { "check_in": "2027-03-10", "check_out": "2027-03-13", "guests": 2 },
+      "expected": {
+        "method": "GET",
+        "url": "https://example-host.invalid/api/verified-stay-offer?check_in=2027-03-10&check_out=2027-03-13&guests=2",
+        "body": null
+      }
+    },
+    {
+      "name": "the endpoint on the node's www name, at another path",
+      "endpoint": "https://www.example-host.invalid/vrp/offer.php",
+      "stay": { "check_in": "2027-12-30", "check_out": "2028-01-02", "guests": 6 },
+      "expected": {
+        "method": "GET",
+        "url": "https://www.example-host.invalid/vrp/offer.php?check_in=2027-12-30&check_out=2028-01-02&guests=6",
+        "body": null
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "name": "answers GET with a signed offer envelope",
+      "get": { "status": 200, "body": { "signature": { "format": "jws_compact", "jws": "header.payload.signature" } } },
+      "expected": { "meets": "yes" }
+    },
+    {
+      "name": "answers GET with 405: it serves offers to another method only",
+      "get": { "status": 405, "body": { "error": "method_not_allowed" } },
+      "expected": { "meets": "no" }
+    },
+    {
+      "name": "answers GET with 501",
+      "get": { "status": 501, "body": null },
+      "expected": { "meets": "no" }
+    },
+    {
+      "name": "answers GET with 200 and a text that tells the reader to use another method",
+      "get": { "status": 200, "body": { "message": "Send the stay as a JSON body." } },
+      "expected": { "meets": "no" }
+    },
+    {
+      "name": "answers GET with 404: the method may not be the cause",
+      "get": { "status": 404, "body": { "error": "not_found" } },
+      "expected": { "meets": "unknown" }
+    },
+    {
+      "name": "answers GET with 400: the method may not be the cause",
+      "get": { "status": 400, "body": { "error": "checkin_in_past" } },
+      "expected": { "meets": "unknown" }
+    },
+    {
+      "name": "answers GET with 503",
+      "get": { "status": 503, "body": null },
+      "expected": { "meets": "unknown" }
+    }
+  ]
+}

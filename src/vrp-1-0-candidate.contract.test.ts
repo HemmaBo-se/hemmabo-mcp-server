@@ -130,7 +130,13 @@ describe("VRP 1.0 candidate: the two version names and the two signature names",
     assert.match(source.commit, /^[0-9a-f]{40}$/);
     assert.deepEqual(
       Object.keys(source.files).sort(),
-      [...offerFiles.map((f) => `offer/${f}`), "discovery-version/vectors.v1.0.json"].sort()
+      [
+        ...offerFiles.map((f) => `offer/${f}`),
+        "discovery-version/vectors.v1.0.json",
+        // Read by src/vrp-1-0-candidate-extensibility.contract.test.ts.
+        "extensibility/vectors.v1.0.json",
+        "offer-request/vectors.v1.0.json",
+      ].sort()
     );
     assert.equal(offerFiles.length, 15);
     for (const [name, pin] of Object.entries(source.files)) {
