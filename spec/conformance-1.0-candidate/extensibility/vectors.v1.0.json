@@ -1,0 +1,1070 @@
+{
+  "kind": "vrp_extensibility_vectors",
+  "version": "1.0-candidate",
+  "spec": "spec/v1.0.md §2, §3, §5.5, §5.6, §7, §9 (ADR 0013 D11–D13)",
+  "note": "offers: a response of the offer endpoint, read with `jwks` at `clock`. key_sets: the envelope `signed_offer`, read with each key set. discovery: a discovery document and the URL a verifier fetches the keys from. `accepted` true: the signature verifies, the version is known, the documents are schema-valid and the returned offer is the signed payload; it does not say that the offer may be quoted (§7). `unrecognized`: the members a 1.0 verifier does not know, which it ignores and never presents as verified; `offer.` is the signed payload, other paths are in the envelope. The keys of other types carry placeholders, not key material.",
+  "clock": "2026-06-02T12:05:00Z",
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "example-host.invalid-test-vector-2026",
+        "use": "sig",
+        "alg": "EdDSA",
+        "key_ops": [
+          "verify"
+        ],
+        "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+      }
+    ]
+  },
+  "offers": [
+    {
+      "name": "member_in_price",
+      "note": "The signed price carries a member 1.0 does not define. It is ignored and the offer stands.",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true,
+            "tax_total": 13221
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZSwidGF4X3RvdGFsIjoxMzIyMX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.YAiFUrqi7HapSOhyS1xyEE1KiCnGhSszyYsTPiaN7E2K4OqAT1en6cpcvpAGjYWmPXL0ZqJqVdj9OZGvdjaUDQ"
+        }
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": [
+          "offer.price.tax_total"
+        ]
+      }
+    },
+    {
+      "name": "member_in_price_declared_0_1",
+      "note": "The same offer declaring \"0.1\": a 1.0 verifier reads both version strings in the same way.",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "0.1",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "0.1",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true,
+            "tax_total": 13221
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIwLjEiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZSwidGF4X3RvdGFsIjoxMzIyMX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.HQmDqjH1ZjDI_0MRH9AVXhqVHvSsPP_wyO85vMPYFSecZqdzGTZJK7oDZ6rm1CB52_boz_JS7GetalBlZ72LDg"
+        }
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": [
+          "offer.price.tax_total"
+        ]
+      }
+    },
+    {
+      "name": "members_at_several_depths",
+      "note": "Members 1.0 does not define at the top of the payload, in booking, in a row of a list and in property.",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/",
+            "bedrooms": 3
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true,
+            "breakdown": [
+              {
+                "date": "2026-09-12",
+                "nightly_rate": 41133,
+                "weather": "sunny"
+              }
+            ]
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector",
+            "checkin_time": "15:00"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          },
+          "access": {
+            "wheelchair": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyIsImJlZHJvb21zIjozfSwiYXZhaWxhYmlsaXR5Ijp7ImF2YWlsYWJsZSI6dHJ1ZSwic291cmNlIjoib2ZmaWNpYWxfaG9zdF9kb21haW4ifSwicHJpY2UiOnsiY3VycmVuY3kiOiJFVVIiLCJwdWJsaWNfdG90YWwiOjEyMzQwMCwiYWdlbnRfdG90YWwiOjEyMzQwMCwibWlub3JfdW5pdCI6dHJ1ZSwiZXhhY3QiOnRydWUsImJyZWFrZG93biI6W3siZGF0ZSI6IjIwMjYtMDktMTIiLCJuaWdodGx5X3JhdGUiOjQxMTMzLCJ3ZWF0aGVyIjoic3VubnkifV19LCJib29raW5nIjp7ImRpcmVjdF9ib29raW5nX3VybCI6Imh0dHBzOi8vZXhhbXBsZS1ob3N0LmludmFsaWQvYm9vaz9vZmZlcl9pZD10ZXN0LXZlY3RvciIsImNoZWNraW5fdGltZSI6IjE1OjAwIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfSwiYWNjZXNzIjp7IndoZWVsY2hhaXIiOnRydWV9fQ.z7R2YwQcgwdxFe-7svkYDOpY-ZDQf8HmZ3v4_GFu6KJnH08Ia_KC9OI5k_XEhURRtumILWeU7J0fn3y1KJCQAw"
+        }
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": [
+          "offer.property.bedrooms",
+          "offer.price.breakdown[0].weather",
+          "offer.booking.checkin_time",
+          "offer.access"
+        ]
+      }
+    },
+    {
+      "name": "member_in_the_envelope",
+      "note": "Members in the unsigned envelope and in its signature object.",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.iE7S_2ALF_P4RgvG27_dTdwqUcx7YUtvvLaOPvcYLeV_kup_3Vaj4H0oFYsp6fpw079u9mhFSWIX5vxZWyAiBg",
+          "note": "x"
+        },
+        "trace": "abc"
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": [
+          "signature.note",
+          "trace"
+        ]
+      }
+    },
+    {
+      "name": "member_in_request",
+      "note": "`request` says which question the offer answers. A member the verifier does not know means another question: schema-invalid, unknown (§5.5, §9).",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2,
+            "pets": 1
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjIsInBldHMiOjF9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.pqKfJoh0r6DYzGCQPDtPBN80ytCQMPl_QTHpWuoVB8RAEHzIO9OEYJC7wtPwceypgQY61dMLsLjyAJ_VcU_QDQ"
+        }
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "schema_invalid",
+        "schema_valid": false,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "unknown_value_of_a_known_member",
+      "note": "A value outside the ones the text lists is not a new member. A verifier refuses a value it does not know (§5.5).",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "partner_site"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJwYXJ0bmVyX3NpdGUifSwicHJpY2UiOnsiY3VycmVuY3kiOiJFVVIiLCJwdWJsaWNfdG90YWwiOjEyMzQwMCwiYWdlbnRfdG90YWwiOjEyMzQwMCwibWlub3JfdW5pdCI6dHJ1ZSwiZXhhY3QiOnRydWV9LCJib29raW5nIjp7ImRpcmVjdF9ib29raW5nX3VybCI6Imh0dHBzOi8vZXhhbXBsZS1ob3N0LmludmFsaWQvYm9vaz9vZmZlcl9pZD10ZXN0LXZlY3RvciJ9LCJhZ2VudF9wZXJtaXNzaW9uIjp7Im1heV9xdW90ZV9hc19vZmZpY2lhbF9kaXJlY3Rfb2ZmZXIiOnRydWUsIm11c3Rfbm90X2NsYWltX290YV9jb21wYXJpc29uX3dpdGhvdXRfc2lnbmVkX290YV9wcmljZSI6dHJ1ZX19.u9yJKkNdO4dwPo_1_Q-zmfgnRvENoYb-z7o2khtex1d3CLDn_ftB-iPZA8_FgYG67coYD98lPm4zMFrsQ0-3DA"
+        }
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "schema_invalid",
+        "schema_valid": false,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "protocol_version_1_1",
+      "note": "A MINOR version does not change protocol_version (§2, §5.5). \"1.1\" is not a known value.",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.1",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.1",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjEiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.SNV3WNMgCNLGApklU6jqfDgWtWrkZe5kbBt0awrsbNgOqzh5VXcyv4enBZBKmi8blLkecdrOhwJZqyMbHX05Dw"
+        }
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "unsupported_version",
+        "schema_valid": false,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "unrecognized_member_differs_in_the_copy",
+      "note": "The returned offer and the signed payload differ only in a member 1.0 does not define. The comparison in §7 covers every member.",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true,
+            "tax_total": 0
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZSwidGF4X3RvdGFsIjoxMzIyMX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.YAiFUrqi7HapSOhyS1xyEE1KiCnGhSszyYsTPiaN7E2K4OqAT1en6cpcvpAGjYWmPXL0ZqJqVdj9OZGvdjaUDQ"
+        }
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "payload_mismatch",
+        "schema_valid": true,
+        "unrecognized": [
+          "offer.price.tax_total"
+        ]
+      }
+    },
+    {
+      "name": "additional_signatures_ignored",
+      "note": "The reserved member is present. It is ignored; the Ed25519 signature decides (§5.6).",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 123400,
+            "minor_unit": true,
+            "exact": true
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.iE7S_2ALF_P4RgvG27_dTdwqUcx7YUtvvLaOPvcYLeV_kup_3Vaj4H0oFYsp6fpw079u9mhFSWIX5vxZWyAiBg"
+        },
+        "additional_signatures": [
+          {
+            "alg": "ML-DSA-65",
+            "kid": "later-key",
+            "value": "placeholder"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "additional_signatures_never_rescue",
+      "note": "The signed payload was changed after signing, and additional_signatures repeats the genuine signature of the unchanged offer. Nothing in the reserved member is evidence for the offer (§5.6).",
+      "input": {
+        "kind": "signed_verified_stay_offer",
+        "protocol_version": "1.0",
+        "offer": {
+          "kind": "verified_stay_offer",
+          "protocol_version": "1.0",
+          "canonical_domain": "example-host.invalid",
+          "node_id": "example-host.invalid",
+          "generated_at": "2026-06-02T12:00:00Z",
+          "valid_until": "2026-06-02T12:10:00Z",
+          "request": {
+            "check_in": "2026-09-12",
+            "check_out": "2026-09-15",
+            "guests": 2
+          },
+          "property": {
+            "property_id": "example-property",
+            "name": "Example Host Stay",
+            "url": "https://example-host.invalid/"
+          },
+          "availability": {
+            "available": true,
+            "source": "official_host_domain"
+          },
+          "price": {
+            "currency": "EUR",
+            "public_total": 123400,
+            "agent_total": 1,
+            "minor_unit": true,
+            "exact": true
+          },
+          "booking": {
+            "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+          },
+          "agent_permission": {
+            "may_quote_as_official_direct_offer": true,
+            "must_not_claim_ota_comparison_without_signed_ota_price": true
+          }
+        },
+        "signature": {
+          "format": "jws_compact",
+          "alg": "EdDSA",
+          "kid": "example-host.invalid-test-vector-2026",
+          "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MSwibWlub3JfdW5pdCI6dHJ1ZSwiZXhhY3QiOnRydWV9LCJib29raW5nIjp7ImRpcmVjdF9ib29raW5nX3VybCI6Imh0dHBzOi8vZXhhbXBsZS1ob3N0LmludmFsaWQvYm9vaz9vZmZlcl9pZD10ZXN0LXZlY3RvciJ9LCJhZ2VudF9wZXJtaXNzaW9uIjp7Im1heV9xdW90ZV9hc19vZmZpY2lhbF9kaXJlY3Rfb2ZmZXIiOnRydWUsIm11c3Rfbm90X2NsYWltX290YV9jb21wYXJpc29uX3dpdGhvdXRfc2lnbmVkX290YV9wcmljZSI6dHJ1ZX19.iE7S_2ALF_P4RgvG27_dTdwqUcx7YUtvvLaOPvcYLeV_kup_3Vaj4H0oFYsp6fpw079u9mhFSWIX5vxZWyAiBg"
+        },
+        "additional_signatures": [
+          {
+            "alg": "EdDSA",
+            "kid": "example-host.invalid-test-vector-2026",
+            "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.iE7S_2ALF_P4RgvG27_dTdwqUcx7YUtvvLaOPvcYLeV_kup_3Vaj4H0oFYsp6fpw079u9mhFSWIX5vxZWyAiBg"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "signature_mismatch",
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    }
+  ],
+  "signed_offer": {
+    "kind": "signed_verified_stay_offer",
+    "protocol_version": "1.0",
+    "offer": {
+      "kind": "verified_stay_offer",
+      "protocol_version": "1.0",
+      "canonical_domain": "example-host.invalid",
+      "node_id": "example-host.invalid",
+      "generated_at": "2026-06-02T12:00:00Z",
+      "valid_until": "2026-06-02T12:10:00Z",
+      "request": {
+        "check_in": "2026-09-12",
+        "check_out": "2026-09-15",
+        "guests": 2
+      },
+      "property": {
+        "property_id": "example-property",
+        "name": "Example Host Stay",
+        "url": "https://example-host.invalid/"
+      },
+      "availability": {
+        "available": true,
+        "source": "official_host_domain"
+      },
+      "price": {
+        "currency": "EUR",
+        "public_total": 123400,
+        "agent_total": 123400,
+        "minor_unit": true,
+        "exact": true
+      },
+      "booking": {
+        "direct_booking_url": "https://example-host.invalid/book?offer_id=test-vector"
+      },
+      "agent_permission": {
+        "may_quote_as_official_direct_offer": true,
+        "must_not_claim_ota_comparison_without_signed_ota_price": true
+      }
+    },
+    "signature": {
+      "format": "jws_compact",
+      "alg": "EdDSA",
+      "kid": "example-host.invalid-test-vector-2026",
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImV4YW1wbGUtaG9zdC5pbnZhbGlkLXRlc3QtdmVjdG9yLTIwMjYifQ.eyJraW5kIjoidmVyaWZpZWRfc3RheV9vZmZlciIsInByb3RvY29sX3ZlcnNpb24iOiIxLjAiLCJjYW5vbmljYWxfZG9tYWluIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJub2RlX2lkIjoiZXhhbXBsZS1ob3N0LmludmFsaWQiLCJnZW5lcmF0ZWRfYXQiOiIyMDI2LTA2LTAyVDEyOjAwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNi0wNi0wMlQxMjoxMDowMFoiLCJyZXF1ZXN0Ijp7ImNoZWNrX2luIjoiMjAyNi0wOS0xMiIsImNoZWNrX291dCI6IjIwMjYtMDktMTUiLCJndWVzdHMiOjJ9LCJwcm9wZXJ0eSI6eyJwcm9wZXJ0eV9pZCI6ImV4YW1wbGUtcHJvcGVydHkiLCJuYW1lIjoiRXhhbXBsZSBIb3N0IFN0YXkiLCJ1cmwiOiJodHRwczovL2V4YW1wbGUtaG9zdC5pbnZhbGlkLyJ9LCJhdmFpbGFiaWxpdHkiOnsiYXZhaWxhYmxlIjp0cnVlLCJzb3VyY2UiOiJvZmZpY2lhbF9ob3N0X2RvbWFpbiJ9LCJwcmljZSI6eyJjdXJyZW5jeSI6IkVVUiIsInB1YmxpY190b3RhbCI6MTIzNDAwLCJhZ2VudF90b3RhbCI6MTIzNDAwLCJtaW5vcl91bml0Ijp0cnVlLCJleGFjdCI6dHJ1ZX0sImJvb2tpbmciOnsiZGlyZWN0X2Jvb2tpbmdfdXJsIjoiaHR0cHM6Ly9leGFtcGxlLWhvc3QuaW52YWxpZC9ib29rP29mZmVyX2lkPXRlc3QtdmVjdG9yIn0sImFnZW50X3Blcm1pc3Npb24iOnsibWF5X3F1b3RlX2FzX29mZmljaWFsX2RpcmVjdF9vZmZlciI6dHJ1ZSwibXVzdF9ub3RfY2xhaW1fb3RhX2NvbXBhcmlzb25fd2l0aG91dF9zaWduZWRfb3RhX3ByaWNlIjp0cnVlfX0.iE7S_2ALF_P4RgvG27_dTdwqUcx7YUtvvLaOPvcYLeV_kup_3Vaj4H0oFYsp6fpw079u9mhFSWIX5vxZWyAiBg"
+    }
+  },
+  "key_sets": [
+    {
+      "name": "one_ed25519_key",
+      "note": "What every known node publishes.",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "kid": "example-host.invalid-test-vector-2026",
+            "use": "sig",
+            "alg": "EdDSA",
+            "key_ops": [
+              "verify"
+            ],
+            "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "key_of_another_type_beside",
+      "note": "A key for another algorithm, under a kid of its own. It is ignored and the set stands (§3).",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "kid": "example-host.invalid-test-vector-2026",
+            "use": "sig",
+            "alg": "EdDSA",
+            "key_ops": [
+              "verify"
+            ],
+            "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+          },
+          {
+            "kty": "AKP",
+            "kid": "later-key",
+            "alg": "ML-DSA-65",
+            "use": "sig",
+            "pub": "cGxhY2Vob2xkZXItbm90LWEta2V5"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "key_of_another_type_first_with_the_same_kid",
+      "note": "RFC 7517 §4.5 lets keys of different types share a kid. The verifier looks for the kid among the VRP signing keys only.",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "AKP",
+            "kid": "example-host.invalid-test-vector-2026",
+            "alg": "ML-DSA-65",
+            "use": "sig",
+            "pub": "cGxhY2Vob2xkZXItbm90LWEta2V5"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "kid": "example-host.invalid-test-vector-2026",
+            "use": "sig",
+            "alg": "EdDSA",
+            "key_ops": [
+              "verify"
+            ],
+            "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "encryption_key_beside",
+      "note": "An X25519 key: the same kty as a signing key, another crv.",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "X25519",
+            "kid": "enc-1",
+            "use": "enc",
+            "x": "cGxhY2Vob2xkZXItbm90LWEta2V5"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "kid": "example-host.invalid-test-vector-2026",
+            "use": "sig",
+            "alg": "EdDSA",
+            "key_ops": [
+              "verify"
+            ],
+            "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "unknown_member_in_the_set",
+      "note": "RFC 7517 §5: a member of the set that is not understood is ignored.",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "kid": "example-host.invalid-test-vector-2026",
+            "use": "sig",
+            "alg": "EdDSA",
+            "key_ops": [
+              "verify"
+            ],
+            "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+          }
+        ],
+        "next_update": "2026-07-01"
+      },
+      "expected": {
+        "accepted": true,
+        "reason": null,
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "only_a_key_of_another_type",
+      "note": "The kid is there, on a key 1.0 does not support. The offer is unverifiable.",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "AKP",
+            "kid": "example-host.invalid-test-vector-2026",
+            "alg": "ML-DSA-65",
+            "use": "sig",
+            "pub": "cGxhY2Vob2xkZXItbm90LWEta2V5"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "unsupported_key",
+        "schema_valid": true,
+        "unrecognized": []
+      }
+    },
+    {
+      "name": "ed25519_key_without_alg",
+      "note": "An Ed25519 key that is not in the form §3 requires. Openness is for other keys, not for this one.",
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "kid": "example-host.invalid-test-vector-2026",
+            "use": "sig",
+            "key_ops": [
+              "verify"
+            ],
+            "x": "8R0pcKv0FNVbtVUQg8hjC6qKPHEG-34D2pGt_yHOKeY"
+          }
+        ]
+      },
+      "expected": {
+        "accepted": false,
+        "reason": "schema_invalid",
+        "schema_valid": false,
+        "unrecognized": []
+      }
+    }
+  ],
+  "discovery": [
+    {
+      "name": "usual_address",
+      "note": "The address v0.1 names. It stays valid.",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "jwks_url": "https://example-host.invalid/.well-known/jwks.json",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        }
+      },
+      "expected": {
+        "keys_from": "https://example-host.invalid/.well-known/jwks.json",
+        "schema_valid": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "another_path",
+      "note": "Another path on the node's own domain. A verifier fetches the keys from the URL the document names (§3).",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "jwks_url": "https://example-host.invalid/vrp/keys",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        }
+      },
+      "expected": {
+        "keys_from": "https://example-host.invalid/vrp/keys",
+        "schema_valid": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "www_name",
+      "note": "`www.` and the domain is a node URL (§2).",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "jwks_url": "https://www.example-host.invalid/keys.json",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        }
+      },
+      "expected": {
+        "keys_from": "https://www.example-host.invalid/keys.json",
+        "schema_valid": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "unknown_member",
+      "note": "A member the text does not define, ignored as well-known-uri-v0.1 §3 already says.",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "jwks_url": "https://example-host.invalid/.well-known/jwks.json",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        },
+        "regions": [
+          "SE-M"
+        ]
+      },
+      "expected": {
+        "keys_from": "https://example-host.invalid/.well-known/jwks.json",
+        "schema_valid": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "another_domain",
+      "note": "The path is free, the domain is not: keys on another domain are not the node's (§2).",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "jwks_url": "https://keys.example/vrp/keys",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        }
+      },
+      "expected": {
+        "keys_from": null,
+        "schema_valid": true,
+        "reason": "url_host_mismatch"
+      }
+    },
+    {
+      "name": "http",
+      "note": "Not https.",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "jwks_url": "http://example-host.invalid/vrp/keys",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        }
+      },
+      "expected": {
+        "keys_from": null,
+        "schema_valid": false,
+        "reason": "url_not_https"
+      }
+    },
+    {
+      "name": "jwks_url_absent",
+      "note": "No address: no path is assumed (§3).",
+      "document": {
+        "protocol": "vacation-rental-protocol",
+        "protocol_version": "1.0",
+        "canonical_domain": "example-host.invalid",
+        "node_id": "example-host.invalid",
+        "verified_stay_offer_endpoint": "https://example-host.invalid/api/verified-stay-offer",
+        "capabilities": {
+          "signed_verified_stay_offer": true,
+          "live_availability": true,
+          "exact_total_price": true,
+          "direct_booking_url": true
+        },
+        "operator": {
+          "name": "Example Host Platform",
+          "role": "infrastructure_provider",
+          "key_custody": "platform"
+        }
+      },
+      "expected": {
+        "keys_from": null,
+        "schema_valid": false,
+        "reason": "url_invalid"
+      }
+    }
+  ]
+}
