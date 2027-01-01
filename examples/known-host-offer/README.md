@@ -13,7 +13,9 @@ The four arguments are the host's canonical domain (lowercase, without `https://
 
 The example starts at `/.well-known/vacation-rental.json` on the host's domain. It reads the offer and signing-key URLs there, checks the domain against the Public Suffix List and ICANN's gTLD list, and keeps host requests on the canonical domain or its `www.` alias over HTTPS. The pinned [VRP verifier](https://github.com/vacationrentalprotocol/vrp-verify) checks the Ed25519 signature, lifetime, exact dates and guest count, and whether the offer can be quoted under the [VRP Safe-to-Quote rules](https://vacationrentalprotocol.com/spec/v0.1#7-safe-to-quote-rules).
 
-On success, the example writes JSON with the signed direct total as a decimal string, its currency, the signed rules and terms, and the signed booking URL on the host's domain. `null` rules or terms mean they were not supplied. `valid_until` tells the app when it needs a fresh offer. A rejected or unavailable offer exits with an error and produces no quote. The example uses read-only requests and prints the booking URL for the guest to open.
+On success, the example writes JSON with the signed direct total as a decimal string, its currency, the signed rules and terms, and the signed booking URL on the host's domain. `null` rules or terms mean they were not supplied. `valid_until` tells the app when it needs a fresh offer. A rejected or unavailable offer exits with an error and produces no quote. The example prints the booking URL for the guest to open.
+
+The example sends only `GET` requests. It does not reserve dates, create a booking or take payment. Asking a live host for an offer can still store data on the host's system: when the stay is bookable, it may keep a copy of the quoted price under the offer's own `offer_id` and honour it at checkout until `valid_until`, and it may log the request. The tests below contact no host.
 
 ## Reproduce the changed-price test locally
 
