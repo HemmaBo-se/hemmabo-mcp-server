@@ -89,7 +89,7 @@ Dates must be ISO 8601 format (YYYY-MM-DD). All monetary values are integers in 
 
 // ── ChatGPT (OpenAI Apps) surface ────────────────────────────────
 //
-// The /mcp/chatgpt surface exposes ONLY the read-only discovery +
+// The /mcp/chatgpt surface exposes ONLY the discovery +
 // verification allowlist (CHATGPT_TOOL_NAMES in api/mcp.ts), so its
 // initialize response must tell the same 3-tool story. OpenAI App
 // Review's MCP client receives serverInfo.description and
@@ -101,7 +101,7 @@ Dates must be ISO 8601 format (YYYY-MM-DD). All monetary values are integers in 
 export const CHATGPT_SERVER_DESCRIPTION =
   "HemmaBo helps you discover host-owned vacation rental websites and cryptographically verify that a stay offer is genuinely signed by the host. Find host-owned homes by place and dates, confirm the host's Vacation Rental Protocol (VRP) signature, and get a verified offer summary with a link to book directly with the host, on the host's own website. Vacation Rental Protocol (VRP) is an open standard for host-domain signed stay offers. Anything transactional — reserving and paying — happens directly with the host, outside ChatGPT. HemmaBo is not a marketplace and takes no booking commission. Not an OTA. Not a website builder.";
 
-export const CHATGPT_SERVER_INSTRUCTIONS = `HemmaBo in ChatGPT discovers and verifies host-owned vacation rentals. Three read-only tools: hemmabo_search_properties finds host-owned homes by place, dates, and guests; vrp_verify_node confirms a host domain is a valid Vacation Rental Protocol (VRP) node; vrp_get_verified_stay_offer fetches the host-signed offer, verifies the Ed25519 signature against the host domain's published JWKS, and renders the stay-offer widget.
+export const CHATGPT_SERVER_INSTRUCTIONS = `HemmaBo in ChatGPT discovers and verifies host-owned vacation rentals. Three tools: hemmabo_search_properties finds host-owned homes by place, dates, and guests; vrp_verify_node confirms a host domain is a valid Vacation Rental Protocol (VRP) node; vrp_get_verified_stay_offer fetches the host-signed offer, verifies the Ed25519 signature against the host domain's published JWKS, and renders the stay-offer widget. The first two only read; the host's system may store the price of a signed offer and keep it for a booking on the host's own site until the offer expires, without reserving the dates.
 
 Discovery flow: hemmabo_search_properties -> vrp_get_verified_stay_offer with the returned host domain and the same dates and guest count. When a host domain arrives from outside search (user-typed or third-party), call vrp_verify_node first.
 

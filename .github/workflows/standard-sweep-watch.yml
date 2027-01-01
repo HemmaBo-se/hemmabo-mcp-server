@@ -1,0 +1,44 @@
+name: Test deployed sweep freshness
+on:
+  schedule:
+    - cron: '3/5 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  freshness:
+    if: >-
+      github.repository == 'HemmaBo-se/hemmabo-mcp-server' &&
+      github.repository_id == '1208386946' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Check the latest sweep and any recovered outage
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const probe = 'https://hemmabo-mcp-server.vercel.app/api/standard-sweep-health';
+          const request = (url, token, method = 'GET') => fetch(url, {
+            method, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
+            headers: { Authorization: 'Bearer ' + token },
+          });
+          try {
+            const issuer = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            issuer.searchParams.set('audience', probe);
+            const identity = await request(issuer, process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+            if (identity.status !== 200) throw Error();
+            const { value } = await identity.json();
+            if (typeof value !== 'string' || !value) throw Error();
+            const scheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
+            if (!scheduled && process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') throw Error();
+            const response = await request(probe, value, scheduled ? 'POST' : 'GET');
+            if (response.status !== 204) throw Error();
+            console.log('The deployed sweep is fresh.');
+          } catch {
+            console.error('::error::Sweep missing, late, recovered after a gap, or unverifiable. Check the scheduled run and monitor connectivity.');
+            process.exitCode = 1;
+          }
+          JS

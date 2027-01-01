@@ -72,6 +72,25 @@ export function canonicalAmenityClaimKey(key: string): string {
   return CANONICAL_AMENITY_CLAIM_ALIASES[key] ?? key;
 }
 
+/**
+ * Aliases that say MORE than their canonical key. «free_parking_onsite» is
+ * parking, but parking is not free parking: a host's yes to free parking on
+ * site also answers «parking», while a guest who asks for free parking is
+ * answered only by the host's yes to free parking itself (VD review
+ * 2026-12-18: the search folded free_parking_onsite into parking, so a match
+ * did not prove the parking was free).
+ */
+const NARROWER_ALIASES: ReadonlySet<string> = new Set(["free_parking_onsite"]);
+
+/**
+ * Every key a ledger row answers: its canonical key, plus the row's own key
+ * when that key is narrower than the canonical one.
+ */
+export function claimKeysAnswered(key: string): string[] {
+  const canonical = canonicalAmenityClaimKey(key);
+  return NARROWER_ALIASES.has(key) && canonical !== key ? [canonical, key] : [canonical];
+}
+
 /** The canonical claim key a requirement names, or null when it names nothing usable. */
 export function normalizeAmenityRequirement(input: unknown): string | null {
   if (typeof input !== "string") return null;
@@ -83,6 +102,7 @@ export function normalizeAmenityRequirement(input: unknown): string | null {
     .replace(/^_+|_+$/g, "");
   if (!CLAIM_KEY_RE.test(key)) return null;
   const spelled = REQUIREMENT_SPELLINGS[key] ?? key;
+  if (NARROWER_ALIASES.has(spelled)) return spelled;
   return CANONICAL_AMENITY_CLAIM_ALIASES[spelled] ?? spelled;
 }
 

@@ -134,7 +134,8 @@ export async function checkAvailability(
   checkOut: string,
   excludeBookingId?: string,
   excludeLockId?: string,
-  buffers?: BufferNights
+  buffers?: BufferNights,
+  mode: "standard" | "muse" = "standard",
 ): Promise<AvailabilityResult> {
   // 0. Resolve the turnaround buffer. Callers that already hold the property
   // row pass it in; otherwise one properties read. Fail-closed on error —
@@ -171,7 +172,7 @@ export async function checkAvailability(
     .gte("end_date", windowStart);
 
   // Fail-closed: DB error → treat as unavailable to avoid double-booking
-  if (blockedErr) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (blocked dates query error)" };
+  if (blockedErr || (mode === "muse" && !Array.isArray(blocked))) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (blocked dates query error)" };
 
   // Channel-manager rows (source='channex') are guest stays mirrored from an
   // OTA and get the turnaround buffer; manual and legacy-iCal rows stay exact
@@ -209,9 +210,13 @@ export async function checkAvailability(
   // test suite (the mocks stub `.or()` out), and a filter that silently parses
   // wrong here would quietly resell occupied dates. Overlapping rows for one
   // property in one date range are few, so reading them costs nothing.
-  let bookingsQuery = supabase
-    .from("bookings")
-    .select("check_in_date, check_out_date, status, created_at, stripe_payment_intent_id")
+  // Muse follows the host calendar's explicit pending expiry, including
+  // older requests without an expiry. Keep the existing TTL for other callers.
+  const table = supabase.from("bookings");
+  const selection = mode === "muse"
+    ? table.select("check_in_date, check_out_date, status, expires_at, stripe_payment_intent_id")
+    : table.select("check_in_date, check_out_date, status, created_at, stripe_payment_intent_id");
+  let bookingsQuery = selection
     .eq("property_id", propertyId)
     .or(`status.eq.confirmed,status.eq.pending`)
     .lt("check_in_date", windowEnd)
@@ -224,12 +229,15 @@ export async function checkAvailability(
   const { data: bookingRows, error: bookingsErr } = await bookingsQuery;
 
   // Fail-closed: DB error → treat as unavailable to avoid double-booking
-  if (bookingsErr) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (bookings query error)" };
+  if (bookingsErr || (mode === "muse" && !Array.isArray(bookingRows))) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (bookings query error)" };
 
   // A booking occupies [check_in − before, check_out + after): the turnaround
   // buffer is part of the stay's effective span, exactly like the truth path.
   const bookings = (bookingRows ?? []).filter((row) => {
-    if (!blocksAvailability(row as PendingBookingRow, pendingCutoff)) return false;
+    if (mode === "muse" && row.status === "pending") {
+      // An in-flight payment still holds the dates even after expiry.
+      if ("expires_at" in row && !row.stripe_payment_intent_id && row.expires_at != null && Date.parse(row.expires_at) <= Date.now()) return false;
+    } else if (!blocksAvailability(row as PendingBookingRow, pendingCutoff)) return false;
     const r = row as { check_in_date: string; check_out_date: string };
     const bufferedStart = bufBefore !== 0 ? addUtcDays(r.check_in_date, -bufBefore) : r.check_in_date;
     const bufferedEnd = bufAfter !== 0 ? addUtcDays(r.check_out_date, bufAfter) : r.check_out_date;
@@ -266,7 +274,7 @@ export async function checkAvailability(
   const { data: locks, error: locksErr } = await locksQuery;
 
   // Fail-closed: DB error → treat as unavailable to avoid double-booking
-  if (locksErr) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (locks query error)" };
+  if (locksErr || (mode === "muse" && !Array.isArray(locks))) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (locks query error)" };
 
   if (locks?.length) {
     return {

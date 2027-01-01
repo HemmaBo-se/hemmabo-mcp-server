@@ -274,7 +274,7 @@ const VRP_TOOL_SPECS: readonly ToolSpecType[] = [
   {
     name: "vrp_get_verified_stay_offer",
     description:
-      "Use this tool for the final, host-signed price and booking link for exact dates — the only numbers an agent may quote. For a bare availability yes/no on a propertyId, hemmabo_check_availability is lighter and sufficient. Fetch, verify, and render a live host-domain signed VRP stay offer for exact dates and guest count. Verifies Ed25519 JWS against domain JWKS. Call after hemmabo_search_properties returns a host domain, or after vrp_verify_node confirms a domain from outside search, always before quoting final price or a booking link. Read-only: must not lock a quote, create a booking or collect guest details. Route booking only to the signed direct_booking_url. The parameters work as a set: pass the same domain, checkIn, checkOut and guests the guest used at search; checkIn must be strictly before checkOut, and the resulting night count — not the dates themselves — drives the signed price and the host capacity check, so changing either date re-prices the offer. Always pass language as the guest's actual conversation language so the rendered widget matches the guest; it never affects the signed price or availability, only formatting. Booking and payment happen only on the host's own domain, at the signed direct_booking_url. The agent never books, pays, cancels or changes a booking.",
+      "Use this tool for the final, host-signed price and booking link for exact dates — the only numbers an agent may quote. For a bare availability yes/no on a propertyId, hemmabo_check_availability is lighter and sufficient. Fetch, verify, and render a live host-domain signed VRP stay offer for exact dates and guest count. Verifies Ed25519 JWS against domain JWKS. Call after hemmabo_search_properties returns a host domain, or after vrp_verify_node confirms a domain from outside search, always before quoting final price or a booking link. The host's system may store the quoted price and keep it for a booking on the host's own site until the offer's valid_until; this does not reserve the dates, create a booking or take payment, and the agent must not collect guest details. Route booking only to the signed direct_booking_url. The parameters work as a set: pass the same domain, checkIn, checkOut and guests the guest used at search; checkIn must be strictly before checkOut, and the resulting night count — not the dates themselves — drives the signed price and the host capacity check, so changing either date re-prices the offer. Always pass language as the guest's actual conversation language so the rendered widget matches the guest; it never affects the signed price or availability, only formatting. Booking and payment happen only on the host's own domain, at the signed direct_booking_url. The agent never books, pays, cancels or changes a booking.",
     inputSchema: {
       type: "object",
       properties: {
@@ -342,10 +342,18 @@ const VRP_TOOL_SPECS: readonly ToolSpecType[] = [
       required: ["domain", "verified"],
       additionalProperties: true,
     },
+    // Not read-only since hemmabo-smart-stays #4039 (ADR 2026-12-15
+    // checkout-holds-the-signed-offer): the host node may store a copy of the
+    // signed price (property_quote_snapshots, keyed by the offer's own
+    // offer_id, valid until valid_until) that its checkout then charges.
+    // Additive only (a new row per offer, never an overwrite or delete), so
+    // not destructive. Each call is a new offer with a new offer_id, so not
+    // idempotent. Dates are never reserved.
     annotations: {
       title: "Get Verified Stay Offer",
-      readOnlyHint: true,
+      readOnlyHint: false,
       destructiveHint: false,
+      idempotentHint: false,
       openWorldHint: true,
     },
     _meta: {

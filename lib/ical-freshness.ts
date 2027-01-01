@@ -46,6 +46,7 @@ export async function checkIcalImportFreshness(
   supabase: SupabaseClient,
   propertyId: string,
   checkedAt: Date,
+  mode: "standard" | "muse" = "standard",
 ): Promise<CalendarFreshnessResult> {
   const checkedAtIso = checkedAt.toISOString();
   const base = {
@@ -76,7 +77,7 @@ export async function checkIcalImportFreshness(
     .eq("id", propertyId)
     .maybeSingle();
 
-  if (propertyError) {
+  if (propertyError || (mode === "muse" && (!propertyRow || !("channex_property_id" in propertyRow)))) {
     errorSources.push(`${CHANNEL_MANAGER_SOURCE_LABEL}:mapping_query_failed`);
   } else if (propertyRow?.channex_property_id) {
     const { data: stateRow, error: stateError } = await supabase
@@ -102,13 +103,13 @@ export async function checkIcalImportFreshness(
       if (!stateRow) {
         // Mapped but never synced (no state row yet) — connected ≠ verified.
         staleSources.push(`${CHANNEL_MANAGER_SOURCE_LABEL}:never_synced`);
-      } else if (status && status !== "success") {
+      } else if ((status || mode === "muse") && status !== "success") {
         errorSources.push(`${CHANNEL_MANAGER_SOURCE_LABEL}:${status}`);
       } else if (!syncedAt) {
         staleSources.push(`${CHANNEL_MANAGER_SOURCE_LABEL}:never_synced`);
       } else {
         const ageMinutes = (checkedAt.getTime() - new Date(syncedAt).getTime()) / 60000;
-        if (!Number.isFinite(ageMinutes) || ageMinutes > CHANNEX_FRESHNESS_MAX_MINUTES) {
+        if (!Number.isFinite(ageMinutes) || ageMinutes > CHANNEX_FRESHNESS_MAX_MINUTES || (mode === "muse" && ageMinutes < -1)) {
           staleSources.push(`${CHANNEL_MANAGER_SOURCE_LABEL}:${Math.round(ageMinutes)}m_old`);
         }
       }

@@ -21,6 +21,7 @@ import { executeTool, isHostOnboardingToolName, normalizeDateAliases, normalizeT
 import { validateAuth } from "../src/auth.js";
 import { anonIdentifier, bearerIdentifier, checkRateLimit } from "../lib/rate-limit.js";
 import { sanitizeParams, redactMessage } from "../lib/log-redact.js";
+import { countAppUsers } from "../lib/app-user-meter.js";
 import { registerToolSchemas, validateToolArgs } from "../lib/validate-args.js";
 import { OFFER_CHECK_AVAILABILITY_SENTENCE, TOOL_SPECS } from "../lib/tool-definitions.js";
 import { baseUrl } from "../lib/base-url.js";
@@ -42,6 +43,7 @@ import {
   HEMMABO_CANONICAL_MCP_ENDPOINT,
   HEMMABO_NATIVE_WIDGET_TOOL_META,
   HEMMABO_NATIVE_WIDGET_URI,
+  HEMMABO_NATIVE_WIDGET_URIS,
   HEMMABO_WIDGET_MIME_TYPE,
   buildNativeWidgetResource,
   buildWidgetResource,
@@ -50,6 +52,19 @@ import {
 } from "../lib/apps-widget.js";
 import { VERIFIED_STAY_OFFER_HTML, VERIFIED_STAY_OFFER_NATIVE_HTML } from "../lib/apps-widget-html.js";
 import { chatgptToolDefinition, shapeChatgptToolResult } from "../lib/chatgpt-surface.js";
+import {
+  MUSE_OFF_SURFACE_ERROR,
+  MUSE_SERVER_DESCRIPTION,
+  MUSE_SERVER_INSTRUCTIONS,
+  MUSE_TOOL_NAMES,
+  museToolDefinition,
+  shapeMuseToolResult,
+} from "../lib/muse-surface.js";
+import {
+  requestConfirmationEmail,
+  type MuseBookingDeps,
+} from "../lib/muse-booking.js";
+import { museReviewDeps } from "../lib/muse-review.js";
 import {
   MCP_ASSUMED_PROTOCOL_VERSION,
   MCP_PROTOCOL_VERSIONS,
@@ -132,7 +147,9 @@ export const TOOLS = TOOL_SPECS.map((t) => {
 // OpenAI App Review requires the app surface to contain NO in-chat commerce
 // and NO digital-service/subscription onboarding (physical-goods-only rule).
 // The dedicated /mcp/chatgpt endpoint (api/mcp-chatgpt.ts) therefore exposes
-// ONLY the read-only discovery + cryptographic-verification tools listed below.
+// ONLY the discovery + cryptographic-verification tools listed below (none
+// books or pays; vrp_get_verified_stay_offer's host may store the quoted
+// price until the offer expires, hemmabo-smart-stays #4039).
 // Any booking/checkout/host-onboarding tool is invisible in tools/list and
 // rejected in tools/call on this surface; all booking/payment happens on the
 // host's own website (via vrp_get_verified_stay_offer's returned URL).
@@ -140,7 +157,11 @@ export const TOOLS = TOOL_SPECS.map((t) => {
 // SCOPED + ADDITIVE: the default "full" surface (/mcp) — and therefore npm /
 // MCP registry / Smithery / Glama / every other client — stays byte-for-byte
 // unchanged. Do NOT reuse this set to gate any other surface.
-export type McpSurface = "full" | "chatgpt";
+// /mcp/muse (api/mcp-muse.ts, lib/muse-surface.ts) is the Meta Muse surface:
+// only search and availability with factual descriptions and results without
+// agent-directed text. Additive like the ChatGPT surface; /mcp and
+// /mcp/chatgpt are unchanged.
+export type McpSurface = "full" | "chatgpt" | "muse";
 
 export const CHATGPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "hemmabo_search_properties",
@@ -212,10 +233,10 @@ export function readResource(
   uri: string,
   mcpEndpointUrl: string = HEMMABO_CANONICAL_MCP_ENDPOINT,
   widgetDescription?: string,
-  claudeStableOrigin: boolean = false
+  chatgptSurface: boolean = false
 ): { contents: { uri: string; mimeType: string; text: string; _meta?: Record<string, unknown> }[] } | null {
   if (HEMMABO_ALL_WIDGET_URIS.includes(uri)) {
-    const meta = buildWidgetResourceMeta(mcpEndpointUrl, widgetDescription, { claudeStableOrigin });
+    const meta = buildWidgetResourceMeta(mcpEndpointUrl, widgetDescription, { chatgptSurface });
     return {
       contents: [
         {
@@ -224,7 +245,7 @@ export function readResource(
           // can fail strict clients even when the bytes are right.
           uri,
           mimeType: HEMMABO_WIDGET_MIME_TYPE,
-          text: uri === HEMMABO_NATIVE_WIDGET_URI
+          text: HEMMABO_NATIVE_WIDGET_URIS.includes(uri)
             ? VERIFIED_STAY_OFFER_NATIVE_HTML
             : VERIFIED_STAY_OFFER_HTML,
           _meta: meta as unknown as Record<string, unknown>,
@@ -277,6 +298,73 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for published property/snapshot reads.
+/** Dependencies of the Muse booking tools and of the late-payment sweep (lib/muse-booking.ts, api/muse-late-payments.ts). */
+/** The host domain's public signed offer (read over HTTPS, no database). */
+export const museOfferReader: MuseBookingDeps["getOffer"] = (stay) => executeTool("vrp_get_verified_stay_offer", {
+  domain: stay.domain, checkIn: stay.check_in, checkOut: stay.check_out, guests: stay.guests,
+}, { supabase: null as never, reader: null as never });
+
+/** Meta's test account: its own test environment only (lib/muse-review.ts). */
+export function museReviewBookingDeps(): MuseBookingDeps {
+  const deps = museReviewDeps(process.env, {
+    createClient: (url, key) => createClient(url, key),
+    fetch: (input, init) => fetch(input, init),
+    getOffer: museOfferReader,
+  });
+  if (!deps) throw new Error("The Muse test environment is not configured.");
+  return deps;
+}
+
+export function museBookingDeps(): MuseBookingDeps {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const channexToken = process.env.CHANNEX_PUSH_TOKEN;
+  return {
+    db: getSupabase(),
+    stripeKey: process.env.STRIPE_SECRET_KEY ?? "",
+    fetch: (input, init) => fetch(input, init),
+    getOffer: museOfferReader,
+    supabaseUrl,
+    supabaseAnonKey: process.env.SUPABASE_ANON_KEY,
+    // The guest's confirmation e-mail (the node's send-agent-booking-confirmation, the same receipt
+    // stripe-webhook sends, once per booking) and the node's channex-ari-push, as its own booking
+    // paths ping it; the nightly sweep is the floor.
+    afterConfirmed: async (propertyId, bookingId, tell) => {
+      if (!supabaseUrl) return;
+      const base = supabaseUrl.replace(/\/+$/, "");
+      const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const calls: Promise<unknown>[] = [];
+      if (tell?.receipt === false) {
+        // Held until the payment has been checked for refunds (lib/muse-booking.ts, checkConfirmed).
+      } else if (serviceKey) {
+        // The answer is read: 503, a timeout or a network error is asked again (the node claims the
+        // send before it goes out, so a second ask never sends a second e-mail); what is still open
+        // after three tries is sent by the node's hourly sweep.
+        calls.push(requestConfirmationEmail(
+          (input, init) => fetch(input, init),
+          `${base}/functions/v1/send-agent-booking-confirmation`,
+          serviceKey,
+          bookingId,
+        ).then((result) => {
+          if (!result.done) console.warn("[muse-booking] confirmation e-mail not settled", { bookingId, ...result });
+        }));
+      } else {
+        console.warn("[muse-booking] no SUPABASE_SERVICE_ROLE_KEY: the confirmation e-mail is left to the node's hourly sweep", { bookingId });
+      }
+      if (channexToken) {
+        calls.push(fetch(`${base}/functions/v1/channex-ari-push?token=${encodeURIComponent(channexToken)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "push", property_id: propertyId, triggered_by: "MUSE-BOOKING" }),
+          signal: AbortSignal.timeout(8000),
+        }));
+      }
+      // Awaited so the serverless function does not end before the calls leave; a failure never
+      // touches the booking, which is confirmed and paid.
+      await Promise.allSettled(calls);
+    },
+  };
+}
+
 function getSupabaseReader() {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_ANON_KEY;
@@ -317,13 +405,17 @@ export async function handleJsonRpc(
           serverInfo: {
             name: SERVER_NAME,
             // /mcp/chatgpt keeps the serverInfo OpenAI reviewed, byte for byte.
-            ...(surface === "chatgpt" ? {} : { title: SERVER_TITLE }),
+            ...(surface === "chatgpt" ? {} : { title: surface === "muse" ? "HemmaBo" : SERVER_TITLE }),
             version: SERVER_VERSION,
-            description: surface === "chatgpt" ? CHATGPT_SERVER_DESCRIPTION : SERVER_DESCRIPTION,
+            description: surface === "chatgpt"
+              ? CHATGPT_SERVER_DESCRIPTION
+              : surface === "muse" ? MUSE_SERVER_DESCRIPTION : SERVER_DESCRIPTION,
             ...(surface === "chatgpt" ? {} : { icons: SERVER_ICONS, websiteUrl: SERVER_WEBSITE_URL }),
           },
-          configSchema: CONFIG_SCHEMA,
-          instructions: surface === "chatgpt" ? CHATGPT_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
+          ...(surface === "muse" ? {} : { configSchema: CONFIG_SCHEMA }),
+          instructions: surface === "chatgpt"
+            ? CHATGPT_SERVER_INSTRUCTIONS
+            : surface === "muse" ? MUSE_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS,
         },
       };
 
@@ -334,7 +426,9 @@ export async function handleJsonRpc(
       return {
         jsonrpc: "2.0", id,
         result: {
-          tools: surface === "chatgpt"
+          tools: surface === "muse"
+            ? TOOLS.filter((t) => MUSE_TOOL_NAMES.has(t.name)).map(museToolDefinition)
+            : surface === "chatgpt"
             ? TOOLS.filter((t) => CHATGPT_TOOL_NAMES.has(t.name)).map((t) =>
                 // ChatGPT renders the design-guidelines-native template
                 // variant; every other surface keeps the premium v9 template.
@@ -354,6 +448,13 @@ export async function handleJsonRpc(
 
     case "tools/call": {
       const rawToolName = (params as { name: string })?.name;
+      // Same allowlist for every caller, before alias resolution, validation or dispatch.
+      if (surface === "muse" && (typeof rawToolName !== "string" || !MUSE_TOOL_NAMES.has(rawToolName))) {
+        return {
+          jsonrpc: "2.0", id,
+          result: { content: [{ type: "text", text: JSON.stringify(MUSE_OFF_SURFACE_ERROR) }], isError: true },
+        };
+      }
       const toolName = typeof rawToolName === "string" ? normalizeToolName(rawToolName) : rawToolName;
       // Map legacy snake_case date params to canonical camelCase before
       // validation, so the live endpoint accepts both forms during the
@@ -398,7 +499,7 @@ export async function handleJsonRpc(
                 type: "text",
                 text: JSON.stringify({
                   error: errMsg,
-                  details: validation.errors ?? [],
+                  details: surface === "muse" ? undefined : validation.errors ?? [],
                 }),
               }],
               isError: true,
@@ -414,9 +515,12 @@ export async function handleJsonRpc(
           : await executeTool(toolName, toolArgs, {
               supabase: getSupabase(),
               reader: getSupabaseReader(),
+              discoveryOnly: surface === "muse",
             });
         // ADR 0020: on /mcp/chatgpt the model reads a short summary; the
         // widget reads the full result from _meta.
+        // /mcp/muse: facts only, no agent-directed keys (lib/muse-surface.ts).
+        if (surface === "muse") return { jsonrpc: "2.0", id, result: shapeMuseToolResult(toolName, rawResult) };
         const result = surface === "chatgpt" ? shapeChatgptToolResult(toolName, rawResult) : rawResult;
         if (
           surface === "chatgpt" &&
@@ -444,17 +548,18 @@ export async function handleJsonRpc(
         return { jsonrpc: "2.0", id, result };
       } catch (err: unknown) {
         ok = false;
-        errMsg = err instanceof Error ? err.message : "Internal error";
+        errMsg = surface === "muse" ? "Discovery temporarily unavailable."
+          : err instanceof Error ? err.message : "Internal error";
         return { jsonrpc: "2.0", id, error: { code: -32603, message: errMsg } };
       } finally {
         console.log(JSON.stringify({
           ts: new Date().toISOString(),
           tool: toolName,
-          params: sanitizeParams(toolArgs),
+          params: surface === "muse" ? undefined : sanitizeParams(toolArgs),
           duration_ms: Date.now() - start,
           result: ok ? "ok" : "error",
           error_msg: redactMessage(errMsg),
-          agent: ctx.agent,
+          agent: surface === "muse" ? undefined : ctx.agent,
         }));
       }
     }
@@ -463,7 +568,10 @@ export async function handleJsonRpc(
       return {
         jsonrpc: "2.0", id,
         result: {
-          prompts: surface === "chatgpt"
+          // /mcp/muse serves no prompts: they are instructions, not facts.
+          prompts: surface === "muse"
+            ? []
+            : surface === "chatgpt"
             ? PROMPTS.filter((p) => p.name !== "host_start")
             : PROMPTS,
         },
@@ -474,7 +582,8 @@ export async function handleJsonRpc(
         jsonrpc: "2.0",
         id,
         result: {
-          resources: [
+          // /mcp/muse renders no widget.
+          resources: surface === "muse" ? [] : [
             surface === "chatgpt"
               ? buildNativeWidgetResource(ctx.mcpEndpointUrl)
               : buildWidgetResource(ctx.mcpEndpointUrl),
@@ -484,6 +593,9 @@ export async function handleJsonRpc(
 
     case "resources/read": {
       const uri = (params as { uri?: string })?.uri ?? "";
+      if (surface === "muse") {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "No resources available." } };
+      }
       const result = readResource(
         uri,
         ctx.mcpEndpointUrl,
@@ -501,6 +613,9 @@ export async function handleJsonRpc(
 
     case "prompts/get": {
       const promptName = (params as { name: string })?.name;
+      if (surface === "muse") {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "No prompts available." } };
+      }
       const promptArgs = (params as { arguments?: Record<string, string> })?.arguments ?? {};
       const result = getPromptMessages(promptName, promptArgs);
       if (!result) {
@@ -513,7 +628,7 @@ export async function handleJsonRpc(
       return { jsonrpc: "2.0", id, result: {} };
 
     default:
-      return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
+      return { jsonrpc: "2.0", id, error: { code: -32601, message: surface === "muse" ? "Method not found" : `Method not found: ${method}` } };
   }
 }
 
@@ -525,9 +640,13 @@ export async function handleJsonRpc(
 registerToolSchemas(TOOLS);
 
 //
-// Tools that may be invoked without a Bearer token. These are pure read-only
-// discovery and pricing helpers; they perform no writes, no Stripe calls, and
-// return no PII. Canonical snake_case names are exposed via tools/list; the
+// Tools that may be invoked without a Bearer token. These are discovery,
+// verification and pricing helpers; they make no Stripe calls, create no
+// booking or payment, and return no PII. One is not read-only:
+// vrp_get_verified_stay_offer reaches the host's own public offer endpoint,
+// which may store a copy of the signed price until the offer expires
+// (hemmabo-smart-stays #4039). That endpoint is itself anonymous, so a token
+// here would protect nothing. Canonical snake_case names are exposed via tools/list; the
 // aliases in lib/tools.ts TOOL_NAME_ALIASES (dotted names, and the names before
 // the 6.0.0 rename) stay accepted inbound.
 //
@@ -614,7 +733,7 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
       id: null,
       error: {
         code: -32600,
-        message: `Unsupported MCP-Protocol-Version "${String(declaredVersion).slice(0, 64)}". Supported: ${MCP_PROTOCOL_VERSIONS.join(", ")}.`,
+        message: surface === "muse" ? "Unsupported MCP-Protocol-Version" : `Unsupported MCP-Protocol-Version "${String(declaredVersion).slice(0, 64)}". Supported: ${MCP_PROTOCOL_VERSIONS.join(", ")}.`,
       },
     });
   }
@@ -651,20 +770,21 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     return res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: envelope.code, message: envelope.message } });
   }
 
-  // Auth model: public read; every listed tool is read-only (ADR 0019).
+  // Auth model: public read (ADR 0019). Every listed tool is anonymous; all
+  // but vrp_get_verified_stay_offer are read-only (see ANON_TOOLS).
   // - initialize / tools/list / prompts/* / ping: anonymous (registry discovery).
-  // - tools/call for ANON_TOOLS: anonymous. These are pure read-only discovery
-  //   and pricing helpers. Same data is published on the host's public website,
+  // - tools/call for ANON_TOOLS: anonymous. These are discovery, verification
+  //   and pricing helpers that create no booking or payment. Same data is published on the host's public website,
   //   and Supabase RLS restricts properties/snapshot reads to published rows.
   //   Bookings reads from these tools (availability gap detection) only return
   //   boolean availability + blocked-date ranges, never PII.
   // - tools/call for any name not in ANON_TOOLS (unknown or removed tools):
   //   requires a Bearer token (MCP_API_KEY or OAuth access token) — fail closed.
   const requestMessages = envelope.requests;
-  // ChatGPT surface: the only callable tools are the three anonymous read-only
-  // ones; every other tool is rejected in handleJsonRpc before any execution,
+  // ChatGPT surface: the only callable tools are the three anonymous ones; every other tool is rejected in handleJsonRpc before any execution,
   // so the Bearer gate is unnecessary here (the allowlist replaces it).
-  const requiresAuth = surface === "chatgpt" ? false : requestMessages.some(isAuthRequiredMessage);
+  // The same holds for /mcp/muse: both read-only tools are anonymous.
+  const requiresAuth = surface === "chatgpt" || surface === "muse" ? false : requestMessages.some(isAuthRequiredMessage);
   if (requiresAuth) {
     const authorization = Array.isArray(req.headers["authorization"])
       ? req.headers["authorization"][0]
@@ -734,6 +854,10 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
     surface,
   };
 
+  // How many different people ask in ChatGPT: a count, never an id (ADR 0022).
+  // Runs beside the tool and is awaited so the function does not end first.
+  const metered = surface === "chatgpt" ? countAppUsers(envelope.requests, ctx.agent) : undefined;
+
   try {
     // Requests are answered; notifications and client responses are not
     // ("the server MUST return HTTP status code 202 Accepted with no body").
@@ -743,12 +867,14 @@ export async function serve(req: VercelRequest, res: VercelResponse, surface: Mc
       const result = await handleJsonRpc(msg, ctx);
       if (result !== null && msg.id !== undefined) results.push(result);
     }
+    await metered;
     if (results.length === 0) return res.status(202).end();
 
     res.setHeader("Content-Type", "application/json");
     return res.json(envelope.batch ? results : results[0]);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Internal error";
+    const message = surface === "muse" ? "Discovery temporarily unavailable."
+      : err instanceof Error ? err.message : "Internal error";
     console.error("MCP handler error:", message);
     return res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message } });
   }

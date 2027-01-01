@@ -41,12 +41,26 @@ export const HEMMABO_CHATGPT_WIDGET_DOMAIN = chatgptWidgetOriginFromMcpEndpoint(
 // extra" + cancellation line on the compact card; What's included / Good to
 // know / Terms groups in the unfolded view. URI bump = cache bust, same
 // pattern as every prior widget revision.
-export const HEMMABO_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v11.html";
-// ChatGPT-native styling variant (Apps design guidelines: system fonts/colors,
-// brand gold only on the CTA). Served ONLY on the /mcp/chatgpt surface; the
-// Claude/MCP-Apps surface keeps v9 byte-identical.
-export const HEMMABO_NATIVE_WIDGET_URI = "ui://hemmabo/verified-stay-offer-native-v1.html";
-export const HEMMABO_PREVIOUS_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v10.html";
+// v12 and native v3 retire the price and booking action on refusal or expiry.
+// v13 and native v4 display the normalized ISO 4217 amount.
+// v14 and native v5 localize the entire German offer card.
+// v15 and native v6 localize the whole offer card in all twelve languages,
+// Arabic right to left.
+// v16 and native v7 keep cached card data scoped to the signed property.
+export const HEMMABO_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v16.html";
+// ChatGPT caches the HTML by resource URI. Advertise a new key for the fixed
+// startup handshake, and keep the published v1 URI readable for older scans.
+export const HEMMABO_NATIVE_WIDGET_URI = "ui://hemmabo/verified-stay-offer-native-v7.html";
+export const HEMMABO_NATIVE_WIDGET_URIS: readonly string[] = [
+  HEMMABO_NATIVE_WIDGET_URI,
+  "ui://hemmabo/verified-stay-offer-native-v6.html",
+  "ui://hemmabo/verified-stay-offer-native-v5.html",
+  "ui://hemmabo/verified-stay-offer-native-v4.html",
+  "ui://hemmabo/verified-stay-offer-native-v3.html",
+  "ui://hemmabo/verified-stay-offer-native-v2.html",
+  "ui://hemmabo/verified-stay-offer-native-v1.html",
+];
+export const HEMMABO_PREVIOUS_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v15.html";
 export const HEMMABO_V9_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v9.html";
 export const HEMMABO_V8_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v8.html";
 export const HEMMABO_V7_WIDGET_URI = "ui://hemmabo/verified-stay-offer-v7.html";
@@ -68,8 +82,13 @@ export const HEMMABO_WIDGET_MIME_TYPE = "text/html;profile=mcp-app";
 // honors them all with the current HTML.
 export const HEMMABO_ALL_WIDGET_URIS: readonly string[] = [
   HEMMABO_WIDGET_URI,
-  HEMMABO_NATIVE_WIDGET_URI,
+  ...HEMMABO_NATIVE_WIDGET_URIS,
   HEMMABO_PREVIOUS_WIDGET_URI,
+  "ui://hemmabo/verified-stay-offer-v14.html",
+  "ui://hemmabo/verified-stay-offer-v13.html",
+  "ui://hemmabo/verified-stay-offer-v12.html",
+  "ui://hemmabo/verified-stay-offer-v11.html",
+  "ui://hemmabo/verified-stay-offer-v10.html",
   HEMMABO_V9_WIDGET_URI,
   HEMMABO_V8_WIDGET_URI,
   HEMMABO_V7_WIDGET_URI,
@@ -99,26 +118,16 @@ const WIDGET_DESCRIPTION =
 // line, and the widget resource describes itself with the same words, so the
 // model hears one voice: the widget presents the offer, the model does not.
 export const CHATGPT_WIDGET_MODEL_LINE =
-  "HemmaBo's widget shows this verified offer: the host's own photos, dates, guests, signed total and the booking button. Write at most two sentences. Do not repeat these details, and do not add images or a card of your own.";
+  "HemmaBo’s widget shows the host’s photos, signed total and booking button only for a current bookable offer. Otherwise it shows why a current offer is unavailable. For a bookable offer, start your reply with guest_message: it states, in the guest’s language, that the stay is available and the same signed total as the widget. Add at most one sentence of your own. Do not repeat other details, do not mention when the offer expires, and do not add images or a card of your own. Never say that a booking has been made or that the home is held for the guest: the guest books on the host’s own page.";
 
-/**
- * `ui.domain` (the MCP Apps stable sandbox origin) is sent only to the
- * ChatGPT surface, where it is inert, and left out on /mcp. Claude validates
- * the field against the SHA-256 of the exact connector URL the user typed,
- * scheme, path and trailing slash included, and shows «ui.domain mismatch»
- * instead of the card when it differs (claude.com/docs/connectors/building/
- * mcp-apps/troubleshooting, read 2026-10-30). This server cannot know that
- * string; a card that needs no OAuth flow and makes no fetch of its own
- * needs no stable origin, and the host's default per-conversation sandbox
- * renders it for every URL spelling.
- */
+// ChatGPT expects the same HTTPS origin in the standard field and its
+// compatibility alias. Claude uses its default sandbox when ui.domain is absent.
 export function buildWidgetResourceMeta(
   mcpEndpointUrl: string,
   widgetDescription: string = WIDGET_DESCRIPTION,
-  options: { claudeStableOrigin?: boolean } = {}
+  options: { chatgptSurface?: boolean } = {}
 ) {
   const widgetOrigin = chatgptWidgetOriginFromMcpEndpoint(mcpEndpointUrl);
-  const claudeDomain = claudeMcpAppDomain(mcpEndpointUrl);
 
   return {
     "openai/widgetDescription": widgetDescription,
@@ -131,7 +140,7 @@ export function buildWidgetResourceMeta(
     },
     ui: {
       prefersBorder: true,
-      ...(options.claudeStableOrigin ? { domain: claudeDomain } : {}),
+      ...(options.chatgptSurface ? { domain: widgetOrigin } : {}),
       csp: {
         connectDomains: [...WIDGET_CONNECT_DOMAINS],
         resourceDomains: [...WIDGET_RESOURCE_DOMAINS],
@@ -160,7 +169,7 @@ export const HEMMABO_WIDGET_TOOL_META = {
   "ui/resourceUri": HEMMABO_WIDGET_URI,
   "openai/outputTemplate": HEMMABO_WIDGET_URI,
   "openai/toolInvocation/invoking": "Verifying the host-domain stay offer...",
-  "openai/toolInvocation/invoked": "Verified stay offer ready.",
+  "openai/toolInvocation/invoked": "Stay offer check complete.",
 } as const;
 
 export function buildNativeWidgetResource(mcpEndpointUrl: string) {
@@ -170,8 +179,7 @@ export function buildNativeWidgetResource(mcpEndpointUrl: string) {
     description:
       "ChatGPT Apps SDK widget that renders a host-domain verified stay offer with live availability, final price, and the signed direct host-domain booking URL, styled to ChatGPT's system look per the Apps design guidelines.",
     mimeType: HEMMABO_WIDGET_MIME_TYPE,
-    // /mcp/chatgpt keeps the bytes OpenAI reviewed, `ui.domain` included.
-    _meta: buildWidgetResourceMeta(mcpEndpointUrl, CHATGPT_WIDGET_MODEL_LINE, { claudeStableOrigin: true }),
+    _meta: buildWidgetResourceMeta(mcpEndpointUrl, CHATGPT_WIDGET_MODEL_LINE, { chatgptSurface: true }),
   };
 }
 

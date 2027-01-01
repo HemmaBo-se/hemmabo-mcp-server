@@ -43,14 +43,14 @@ const REMOVED_TOOL_NAMES = [
 ] as const;
 
 describe("anonymous tool allowlist contract", () => {
-  it("ANON_TOOLS contains exactly the 6 read-only canonical names plus 7 aliases", () => {
+  it("ANON_TOOLS contains exactly the 6 canonical names plus 7 aliases", () => {
     assert.equal(ANON_TOOLS.size, 13);
     for (const n of [...ANON_CANONICAL_NAMES, ...ANON_ALIASES]) {
       assert.ok(ANON_TOOLS.has(n), `expected ANON_TOOLS to contain ${n}`);
     }
   });
 
-  it("every alias resolves to a canonical read-only tool and is never listed in tools/list", () => {
+  it("every alias resolves to a canonical tool and is never listed in tools/list", () => {
     const listed = TOOLS.map((t) => t.name);
     for (const alias of ANON_ALIASES) {
       const canonical = normalizeToolName(alias);
@@ -59,12 +59,24 @@ describe("anonymous tool allowlist contract", () => {
     }
   });
 
-  it("every anon canonical tool is annotated readOnlyHint:true in TOOLS metadata", () => {
+  // Every anonymous tool is read-only, with one named exception:
+  // vrp_get_verified_stay_offer. Since hemmabo-smart-stays #4039 the host node
+  // may store a copy of the signed price until the offer expires, so it is not
+  // read-only. It stays anonymous: the host's own offer endpoint that stores
+  // the copy is itself a public GET, so a token here would protect nothing.
+  // It books nothing and moves no money, and it must stay non-destructive.
+  // Any other anonymous tool that stops being read-only fails here.
+  const ANON_NOT_READ_ONLY = new Set<string>(["vrp_get_verified_stay_offer"]);
+
+  it("every anon canonical tool is read-only, except the named offer tool, and none is destructive", () => {
     for (const name of ANON_CANONICAL_NAMES) {
       const tool = TOOLS.find((t) => t.name === name);
       assert.ok(tool, `tool ${name} not found in TOOLS`);
-      assert.equal(tool!.annotations?.readOnlyHint, true, `tool ${name} must have readOnlyHint:true`);
+      assert.equal(tool!.annotations?.readOnlyHint, !ANON_NOT_READ_ONLY.has(name), `tool ${name} readOnlyHint`);
       assert.equal(tool!.annotations?.destructiveHint, false, `tool ${name} must have destructiveHint:false`);
+    }
+    for (const name of ANON_NOT_READ_ONLY) {
+      assert.ok((ANON_CANONICAL_NAMES as readonly string[]).includes(name), `${name} must be a canonical anon tool`);
     }
   });
 

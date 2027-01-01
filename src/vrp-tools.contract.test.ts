@@ -201,6 +201,7 @@ describe("VRP MCP tools", () => {
         guests: 4,
       },
       property: {
+        property_id: "prop-test",
         id: "prop-test",
         name: "Villa Åkerlyckan",
         domain: "villaakerlyckan.se",
@@ -483,7 +484,7 @@ describe("VRP MCP tools", () => {
     // labeled via the same formatter as the amenity row.
     assert.deepEqual(parsed.official_offer_summary.property.starred_amenities, [
       "Hot tub",
-      "EV charging",
+      "EV charger",
     ]);
     assert.ok(parsed.agent_guardrails.verifiability.attested.includes("policy_claims"));
 
@@ -525,7 +526,7 @@ describe("VRP MCP tools", () => {
       valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       // Core §5, §7: the signed stay is the stay asked for below.
       request: { check_in: "2027-11-03", check_out: "2027-11-04", guests: 6 },
-      property: { id: "prop-test", name: "Villa Åkerlyckan", domain: "villaakerlyckan.se" },
+      property: { property_id: "prop-test", id: "prop-test", name: "Villa Åkerlyckan", domain: "villaakerlyckan.se" },
       availability: { available: true, source: "official_host_domain", reason: null },
       price: { currency: "SEK", total: 3060, public_total: 3060, agent_total: 3060, exact: true, no_add_on_fees: true, package_applied: null, breakdown: [], adjustments: [], reconciliation: { nightly_subtotal: 3060, adjustments_total: 0, computed_total: 3060, matches_quoted_total: true } },
       source_authority: { model: "host_verified_direct_source", is_official_source_for_property: true, intermediary: "none", payment_recipient: "host", booking_model: "direct_with_host", booking_commission_pct: 0 },
@@ -580,11 +581,11 @@ describe("VRP MCP tools", () => {
     assert.equal(requestedLanguages[0], "sv", "the host offer endpoint must still see the requested language");
     assert.equal(parsed.language, "sv", "the requested language must be echoed back for the widget to read");
     assert.deepEqual(parsed.official_offer_summary.property.starred_amenities, [
-      "Frukost ingår",
-      "Elbilsladdning",
+      "Frukost",
+      "Laddare för elbil",
       "Trädgård",
     ]);
-    assert.deepEqual(parsed.official_offer_summary.property.amenities, ["WiFi", "Spabad", "Grill"]);
+    assert.deepEqual(parsed.official_offer_summary.property.amenities, ["WiFi", "Spabad / Badtunna", "Grillplats"]);
 
     // Omitting language keeps today's English behaviour byte-for-byte —
     // this fix must never change output for existing callers.
@@ -599,8 +600,8 @@ describe("VRP MCP tools", () => {
     assert.equal(requestedLanguages[1], null, "omitting language must not send one to the host either");
     assert.equal(englishParsed.language, undefined);
     assert.deepEqual(englishParsed.official_offer_summary.property.starred_amenities, [
-      "Breakfast included",
-      "EV charging",
+      "Breakfast",
+      "EV charger",
       "Garden",
     ]);
   });
@@ -625,7 +626,7 @@ describe("VRP MCP tools", () => {
       valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       // Core §5, §7: the signed stay is the stay asked for below.
       request: { check_in: "2027-11-03", check_out: "2027-11-04", guests: 6 },
-      property: { id: "prop-test", name: "Villa Åkerlyckan", domain: "villaakerlyckan.se" },
+      property: { property_id: "prop-test", id: "prop-test", name: "Villa Åkerlyckan", domain: "villaakerlyckan.se" },
       availability: { available: true, source: "official_host_domain", reason: null },
       price: { currency: "SEK", total: 3060, public_total: 3060, agent_total: 3060, exact: true, no_add_on_fees: true, package_applied: null, breakdown: [], adjustments: [], reconciliation: { nightly_subtotal: 3060, adjustments_total: 0, computed_total: 3060, matches_quoted_total: true } },
       source_authority: { model: "host_verified_direct_source", is_official_source_for_property: true, intermediary: "none", payment_recipient: "host", booking_model: "direct_with_host", booking_commission_pct: 0 },
@@ -718,7 +719,7 @@ describe("VRP MCP tools", () => {
         generated_at: new Date().toISOString(),
         valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
         request: { check_in: "2027-03-10", check_out: "2027-03-13", guests: 2, nights: 3 },
-        property: { name: "Apartma A1 – terasa", domain: "apartmamatevz.si" },
+        property: { property_id: "example-1", name: "Apartma A1 – terasa", domain: "apartmamatevz.si" },
         availability: { available: true, source: "official_host_domain" },
         price: {
           currency: "EUR",
@@ -810,6 +811,7 @@ describe("VRP MCP tools", () => {
       valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       // Core §5, §7: the signed stay is the stay asked for below.
       request: { check_in: "2027-05-22", check_out: "2027-05-24", guests: 6 },
+      property: { property_id: "prop-test" },
       availability: {
         available: false,
         source: "official_host_domain",

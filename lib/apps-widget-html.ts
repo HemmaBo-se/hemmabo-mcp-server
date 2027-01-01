@@ -1,3 +1,5 @@
+import { currencyMinorDigits } from "./currency-minor-digits.js";
+import { offerStatusMessages } from "./offer-status.js";
 import { WIDGET_PAYLOAD_META_KEY } from "./chatgpt-surface.js";
 
 export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
@@ -292,17 +294,21 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     .photo { width: 100%; min-width: 0; height: 150px; }
     .lname { white-space: normal; }
     .hbcoin { right: 16px; bottom: 16px; width: 46px; height: 46px; }
+    #root[dir="rtl"] .hbcoin { right: auto; left: 16px; }
   }
+  [dir="rtl"] .hbcoin { right: auto; left: 26px; }
+  [dir="rtl"] .price { unicode-bidi: isolate; direction: ltr; }
 </style>
 </head>
 <body>
-<div id="root" class="loading">Loading the offer…</div>
+<div id="root" class="loading"></div>
 <script>
   var rpcNextId = 1;
   var hostInitialized = false;
+  var initializeId;
   var TOOL_LABELS = [
     "Search", "Availability", "Similar", "Compare",
-    "Host price", "Direct URL", "Host domain", "Stripe host",
+    "Host price", "Direct URL", "Host domain",
     "Policy", "Status", "VRP", "Verify node", "Stay offer"
   ];
 
@@ -313,6 +319,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       if (w.openai && w.openai.toolResponseMetadata) {
         var meta = w.openai.toolResponseMetadata;
         var full = meta.mcp_tool_result || meta.call_tool_result || meta;
+        if (full && full.isError) return errorPayload(full);
         if (full && full.structuredContent) return enrichData(full.structuredContent, full._meta || meta);
         if (full && full.content) return enrichData(parseContent(full.content), full._meta || meta);
       }
@@ -328,15 +335,26 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     // ADR 0020: on /mcp/chatgpt the model reads a short summary and the full
     // result reaches the widget only in _meta, also when a host message
     // carries the summary without it.
-    var sourceMeta = objectValue(meta) || objectValue(window.openai && window.openai.toolResponseMetadata);
-    var base = objectValue(sourceMeta && sourceMeta["${WIDGET_PAYLOAD_META_KEY}"]) || objectValue(data);
-    if (!base || !sourceMeta) return base || data;
-    var enriched = Object.assign({}, base);
-    if (!enriched.offer && sourceMeta.offer) enriched.offer = sourceMeta.offer;
-    if (!enriched.signed_verified_stay_offer && sourceMeta.signed_verified_stay_offer) {
-      enriched.signed_verified_stay_offer = sourceMeta.signed_verified_stay_offer;
-    }
-    return enriched;
+    var sourceMeta = objectValue(meta);
+    // The result being delivered decides. Metadata from an earlier offer
+    // must never turn an error or a blocked summary into a bookable stay.
+    var envelope = sourceMeta && (sourceMeta.mcp_tool_result || sourceMeta.call_tool_result || sourceMeta);
+    if (envelope && envelope.isError) return errorPayload(envelope);
+    if (!data || data.error || data.bookable === false || data.verified !== true || data.fresh !== true) return data;
+    var full = objectValue(sourceMeta && sourceMeta["${WIDGET_PAYLOAD_META_KEY}"]);
+    var fullSummary = full && full.official_offer_summary;
+    // Two rooms can share every other value below. Only use the richer
+    // card for this exact signed property. A full response stands alone.
+    var selected = data.property && data.property.property_id;
+    return fullSummary && fullSummary.bookable === true && data.bookable === true &&
+      full.verified === true && full.fresh === true && !full.error &&
+      typeof data.domain === "string" && data.domain.length > 0 && full.domain === data.domain &&
+      typeof selected === "string" && selected.length > 0 &&
+      fullSummary.property && fullSummary.property.property_id === selected &&
+      full.checkIn === data.checkIn && full.checkOut === data.checkOut && full.guests === data.guests &&
+      fullSummary.valid_until === data.valid_until && fullSummary.direct_booking_url === data.direct_booking_url &&
+      fullSummary.price && data.price && fullSummary.price.total === data.price.total &&
+      fullSummary.price.currency === data.price.currency ? full : data;
   }
 
   function parseContent(content) {
@@ -357,11 +375,6 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
 
   function asArray(value) {
     return Array.isArray(value) ? value : [];
-  }
-
-  function hostUrl(domain) {
-    if (!domain) return "";
-    return /^https?:\\/\\//.test(domain) ? domain : "https://" + domain;
   }
 
   function cleanDomain(value) {
@@ -430,31 +443,16 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
   }
 
   function formatRange(checkIn, checkOut, lang) {
-    if (!checkIn && !checkOut) return "Dates to confirm";
+    if (!checkIn && !checkOut) return widgetStrings(lang).datesTbc;
     if (!checkOut) return formatDate(checkIn, lang);
     return formatDate(checkIn, lang) + " - " + formatDate(checkOut, lang);
   }
 
-  function pickAmount(values) {
-    for (var i = 0; i < values.length; i += 1) {
-      var n = Number(values[i]);
-      if (Number.isFinite(n) && n > 0) return n;
-    }
-    return null;
-  }
-
-  // A signed amount is in minor units only when the price record says so
-  // (price.minor_unit: true, e.g. 29100 = 291.00). The server's summary is
-  // always in whole units (minor_unit: false); the raw offer's price keeps
-  // the node's own flag. No guessing from the size of the number.
-  function normalizeAmount(n, minorUnit) {
-    if (n == null) return null;
-    return minorUnit === true ? Math.round(n) / 100 : n;
-  }
+  var currencyMinorDigits = ${JSON.stringify(currencyMinorDigits)};
 
   function money(amount, currency, lang) {
-    if (amount == null) return "Final price pending";
-    var digits = Math.round(amount) === amount ? 0 : 2;
+    if (amount == null) return widgetStrings(lang).pricePending;
+    var digits = Number.isInteger(amount) ? 0 : (currencyMinorDigits[String(currency).toUpperCase()] ?? 2);
     var locale = localeForLanguage(lang);
     try {
       return new Intl.NumberFormat(locale, {
@@ -519,42 +517,16 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     var listing = bestListing(data);
     var offer = data.offer || {};
     var summary = data.official_offer_summary || {};
-    var price = summary.price || offer.price || data.price || {};
+    // Both MCP surfaces expose the server-normalized total in major units.
+    var price = summary.price || data.price || {};
     var property = summary.property || offer.property || data.property || listing || {};
-    var domain = cleanDomain(property.domain || listing.domain || data.propertyDomain || data.domain || offer.canonical_domain || offer.node_id || "");
+    var domain = cleanDomain(data.domain || offer.canonical_domain || property.domain || listing.domain || data.propertyDomain || offer.node_id || "");
     var checkIn = data.checkIn || data.check_in || offer.check_in || (offer.request && offer.request.check_in) || listing.checkIn || listing.check_in;
     var checkOut = data.checkOut || data.check_out || offer.check_out || (offer.request && offer.request.check_out) || listing.checkOut || listing.check_out;
     var guests = data.guests || offer.guests || (offer.request && offer.request.guests) || listing.guests;
     var currency = price.currency || data.currency || listing.currency || "SEK";
-    var signedAmount = normalizeAmount(pickAmount([price.agent_total, price.total]), price.minor_unit);
-    var finalAmount = signedAmount != null ? signedAmount : pickAmount([
-      data.finalTotal,
-      data.totalPrice,
-      data.gapTotal,
-      data.directBookingTotal,
-      data.federationTotal,
-      listing.finalTotal,
-      listing.totalPrice,
-      listing.gapTotal,
-      listing.directBookingTotal,
-      listing.federationTotal,
-      data.publicTotal,
-      listing.publicTotal
-    ]);
-    var available = summary.available;
-    if (available === undefined) available = data.available;
-    if (available === undefined) available = listing.available;
-    if (available === undefined) available = true;
-    // A verified offer's link is the summary's only: the server sets it when
-    // the signed URL is on the host's domain or its www. name, else null, and
-    // the card then opens the host's own domain. The raw offer's URL is never
-    // a fallback here.
-    var directUrl = data.official_offer_summary
-      ? (summary.direct_booking_url || hostUrl(cleanDomain(data.domain) || domain))
-      : ((offer.booking && (offer.booking.direct_booking_url || offer.booking.booking_url)) ||
-        data.paymentUrl ||
-        data.direct_booking_url ||
-        (domain ? hostUrl(domain) : ""));
+    var finalAmount = Number.isFinite(price.total) ? price.total : null;
+    var directUrl = (data.official_offer_summary || data).direct_booking_url;
     var images = [
       data.widget_media && data.widget_media.images,
       data.media && data.media.images,
@@ -568,18 +540,13 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       collectImagesFrom(images[i], imageList);
     }
     imageList = imageList.slice(0, 8);
-    var alternatives = asArray(data.alternativeDates);
-    if (!alternatives.length) alternatives = asArray(listing.alternativeDates);
-    if (!alternatives.length && asArray(data.unavailableMatches).length) {
-      alternatives = asArray(data.unavailableMatches[0].alternativeDates);
-    }
     return {
       name: property.name || listing.name || data.propertyName || titleFromDomain(domain),
       domain: domain,
       city: property.city || listing.city || "",
       region: property.region || listing.region || "",
       country: property.country || listing.country || "",
-      propertyType: property.propertyType || property.type || listing.propertyType || "Vacation rental",
+      propertyType: property.propertyType || property.type || listing.propertyType || "",
       maxGuests: property.maxGuests || property.max_guests || listing.maxGuests || "",
       checkIn: checkIn,
       checkOut: checkOut,
@@ -587,13 +554,11 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       nights: data.nights || listing.nights || (offer.request && offer.request.nights) || nightsBetween(checkIn, checkOut),
       currency: currency,
       finalAmount: finalAmount,
-      available: available !== false,
       directUrl: directUrl,
       logo: property.logo_url || property.logo || listing.logo_url || (summary.property && summary.property.logo_url) || "",
       amenities: asArray(property.amenities).filter(function (a) { return typeof a === "string" && !!a; }).map(function (a) { return String(a).indexOf("_") === -1 ? a : a.split("_").join(" ").replace(/^./, function (c) { return c.toUpperCase(); }); }).slice(0, 4),
       image: imageList[0] || "",
       images: imageList,
-      alternatives: alternatives,
       // W5c villkorssymmetrin: the host's starred "Det lilla extra", the
       // SIGNED terms + minimum age (class verifiable, from the offer JWS via
       // the summary), the verbatim refund ladder, and stay times. All
@@ -613,9 +578,6 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       refund: Array.isArray(summary.refund_schedule) ? summary.refund_schedule : null,
       checkInTime: (summary.stay_details && typeof summary.stay_details.check_in_time === "string") ? summary.stay_details.check_in_time : "",
       checkOutTime: (summary.stay_details && typeof summary.stay_details.check_out_time === "string") ? summary.stay_details.check_out_time : "",
-      verified: data.verified === true || data.fresh === true || (data.signature && data.signature.verified === true),
-      bookable: summary.bookable !== false && available !== false,
-      requestedUnavailable: data.available === false || (asArray(data.unavailableMatches).length && !asArray(data.properties).length),
       // Display-only ≈ translation of the total into the guest's currency
       // (ADR 2026-08-06): an annotation beside the node-currency price —
       // never a replacement for it, never presented as exact. Absent field
@@ -665,17 +627,21 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
   function setLoading(message) {
     var root = document.getElementById("root");
     root.className = "loading";
-    root.textContent = message || "Laddar verifierat erbjudande…";
+    root.textContent = message || widgetStrings(hostLocaleSignal()).loading;
   }
 
   function postToHost(payload) {
     try { window.parent.postMessage(payload, "*"); } catch (e) {}
   }
 
+  function errorPayload(result) {
+    var body = objectValue(result.structuredContent) || parseContent(result.content) || {};
+    return { error: true, code: body.code, language: body.language };
+  }
+
   function applyToolPayload(params) {
     if (!params) return false;
-    var payload = params.structuredContent || parseContent(params.content);
-    if (!payload) return false;
+    var payload = params.isError ? errorPayload(params) : params.structuredContent || parseContent(params.content) || { error: true };
     render(enrichData(payload, params._meta));
     return true;
   }
@@ -699,11 +665,13 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     var message = event.data;
     if (!message || message.jsonrpc !== "2.0") return;
 
-    if (message.id && message.result && !hostInitialized) {
+    if (message.id === initializeId && message.result && !hostInitialized) {
       hostInitialized = true;
       postToHost({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
-      var cached = getData();
-      if (cached) render(cached);
+      if (!hbLastData) {
+        var cached = getData();
+        if (cached) render(cached);
+      }
       return;
     }
 
@@ -715,22 +683,24 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     if (message.method === "ui/notifications/tool-input") {
       var args = (message.params && message.params.arguments) || {};
       if (args.domain && !document.querySelector(".shell")) {
-        setLoading("Verifierar " + cleanDomain(args.domain) + "…");
+        setLoading(widgetStrings(args.language || hostLocaleSignal()).verifying.replace("{domain}", cleanDomain(args.domain)));
       }
     }
   }
 
   function bootWidget() {
+    initializeId = sendUiInitialize();
     var cached = getData();
     if (cached) {
       render(cached);
       return;
     }
     setLoading();
-    sendUiInitialize();
   }
 
   var hbLastData = null;
+  var expiryTimer;
+  var statusMessages = ${JSON.stringify(offerStatusMessages)};
   function currentDisplayMode() {
     try {
       if (window.openai && window.openai.displayMode) return window.openai.displayMode;
@@ -752,18 +722,18 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
   // (SoT: hemmabo-smart-stays docs/CANONICAL_TRUST_LAYER_COPY.md \u00a74b).
   // Rendered verbatim in the guest's language; en is the explicit fallback.
   var GUEST_COPY = {
-    sv: "V\u00e4lkommen till {nameGenitive} egen officiella bokningssida. H\u00e4r bokar du direkt hos v\u00e4rden \u2013 utan mellanh\u00e4nder. Priset du ser kommer direkt fr\u00e5n v\u00e4rden och betalningen g\u00e5r direkt till v\u00e4rden. All information p\u00e5 denna sida kan verifieras \u2013 \u00e4ven av AI-assistenter.",
-    en: "Welcome to {nameGenitive} own official booking page. Here you book directly with the host \u2013 no middlemen. The price you see comes directly from the host and your payment goes directly to the host. Everything on this page can be verified \u2013 including by AI assistants.",
-    de: "Willkommen auf der eigenen offiziellen Buchungsseite von {name}. Hier buchen Sie direkt beim Gastgeber \u2013 ohne Zwischenh\u00e4ndler. Der Preis, den Sie sehen, kommt direkt vom Gastgeber und Ihre Zahlung geht direkt an den Gastgeber. Alles auf dieser Seite kann \u00fcberpr\u00fcft werden \u2013 auch von KI-Assistenten.",
-    fr: "Bienvenue sur la page de r\u00e9servation officielle de {name}. Ici, vous r\u00e9servez directement aupr\u00e8s de l'h\u00f4te \u2013 sans interm\u00e9diaires. Le prix affich\u00e9 vient directement de l'h\u00f4te et votre paiement va directement \u00e0 l'h\u00f4te. Tout sur cette page peut \u00eatre v\u00e9rifi\u00e9 \u2013 y compris par des assistants IA.",
-    da: "Velkommen til {nameGenitive} egen officielle bookingside. Her booker du direkte hos v\u00e6rten \u2013 uden mellemled. Prisen, du ser, kommer direkte fra v\u00e6rten, og din betaling g\u00e5r direkte til v\u00e6rten. Alt p\u00e5 denne side kan verificeres \u2013 ogs\u00e5 af AI-assistenter.",
-    no: "Velkommen til {nameGenitive} egen offisielle bookingside. Her booker du direkte hos verten \u2013 uten mellomledd. Prisen du ser, kommer direkte fra verten, og betalingen g\u00e5r direkte til verten. Alt p\u00e5 denne siden kan verifiseres \u2013 ogs\u00e5 av AI-assistenter.",
-    fi: "Tervetuloa kohteen {name} omalle viralliselle varaussivulle. T\u00e4\u00e4ll\u00e4 varaat suoraan is\u00e4nn\u00e4lt\u00e4 \u2013 ilman v\u00e4lik\u00e4si\u00e4. N\u00e4kem\u00e4si hinta tulee suoraan is\u00e4nn\u00e4lt\u00e4 ja maksusi menee suoraan is\u00e4nn\u00e4lle. Kaikki t\u00e4ll\u00e4 sivulla voidaan todentaa \u2013 my\u00f6s teko\u00e4lyavustajien toimesta.",
-    nl: "Welkom op de eigen offici\u00eble boekingspagina van {name}. Hier boek je rechtstreeks bij de gastheer \u2013 zonder tussenpersonen. De prijs die je ziet komt rechtstreeks van de gastheer en je betaling gaat rechtstreeks naar de gastheer. Alles op deze pagina kan worden geverifieerd \u2013 ook door AI-assistenten.",
-    es: "Bienvenido a la p\u00e1gina de reservas oficial de {name}. Aqu\u00ed reservas directamente con el anfitri\u00f3n \u2013 sin intermediarios. El precio que ves viene directamente del anfitri\u00f3n y tu pago va directamente al anfitri\u00f3n. Todo en esta p\u00e1gina puede verificarse \u2013 tambi\u00e9n por asistentes de IA.",
-    it: "Benvenuto nella pagina di prenotazione ufficiale di {name}. Qui prenoti direttamente con l'host \u2013 senza intermediari. Il prezzo che vedi arriva direttamente dall'host e il tuo pagamento va direttamente all'host. Tutto su questa pagina pu\u00f2 essere verificato \u2013 anche dagli assistenti IA.",
-    pl: "Witamy na oficjalnej stronie rezerwacji obiektu {name}. Tutaj rezerwujesz bezpo\u015brednio u gospodarza \u2013 bez po\u015bredni\u00f3w. Cena, kt\u00f3r\u0105 widzisz, pochodzi bezpo\u015brednio od gospodarza, a p\u0142atno\u015b\u0107 trafia bezpo\u015brednio do gospodarza. Wszystko na tej stronie mo\u017cna zweryfikowa\u0107 \u2013 tak\u017ce przez asystent\u00f3w AI.",
-    ar: "\u0645\u0631\u062d\u0628\u064b\u0627 \u0628\u0643 \u0641\u064a \u0635\u0641\u062d\u0629 \u0627\u0644\u062d\u062c\u0632 \u0627\u0644\u0631\u0633\u0645\u064a\u0629 \u0627\u0644\u062e\u0627\u0635\u0629 \u0628\u0640{name}. \u0647\u0646\u0627 \u062a\u062d\u062c\u0632 \u0645\u0628\u0627\u0634\u0631\u0629 \u0644\u062f\u0649 \u0627\u0644\u0645\u0636\u064a\u0641 \u2013 \u062f\u0648\u0646 \u0648\u0633\u0637\u0627\u0621. \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0630\u064a \u062a\u0631\u0627\u0647 \u064a\u0623\u062a\u064a \u0645\u0628\u0627\u0634\u0631\u0629 \u0645\u0646 \u0627\u0644\u0645\u0636\u064a\u0641\u060c \u0648\u062f\u0641\u0639\u062a\u0643 \u062a\u0630\u0647\u0628 \u0645\u0628\u0627\u0634\u0631\u0629 \u0625\u0644\u0649 \u0627\u0644\u0645\u0636\u064a\u0641. \u0643\u0644 \u0645\u0627 \u0641\u064a \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629 \u0642\u0627\u0628\u0644 \u0644\u0644\u062a\u062d\u0642\u0642 \u2013 \u062d\u062a\u0649 \u0645\u0646 \u0642\u0650\u0628\u0644 \u0645\u0633\u0627\u0639\u062f\u064a \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a.",
+    sv: "V\u00e4lkommen till {nameGenitive} egen officiella bokningssida. H\u00e4r bokar du direkt hos v\u00e4rden. Priset du ser kommer direkt fr\u00e5n v\u00e4rden och betalningen g\u00e5r direkt till v\u00e4rden. All information p\u00e5 denna sida kan verifieras \u2013 \u00e4ven av AI-assistenter.",
+    en: "Welcome to {nameGenitive} own official booking page. Here you book directly with the host. The price you see comes directly from the host and your payment goes directly to the host. Everything on this page can be verified \u2013 including by AI assistants.",
+    de: "Willkommen auf der eigenen offiziellen Buchungsseite von {name}. Hier buchen Sie direkt beim Gastgeber. Der Preis, den Sie sehen, kommt direkt vom Gastgeber und Ihre Zahlung geht direkt an den Gastgeber. Alles auf dieser Seite kann \u00fcberpr\u00fcft werden \u2013 auch von KI-Assistenten.",
+    fr: "Bienvenue sur la page de r\u00e9servation officielle de {name}. Ici, vous r\u00e9servez directement aupr\u00e8s de l'h\u00f4te. Le prix affich\u00e9 vient directement de l'h\u00f4te et votre paiement va directement \u00e0 l'h\u00f4te. Tout sur cette page peut \u00eatre v\u00e9rifi\u00e9 \u2013 y compris par des assistants IA.",
+    da: "Velkommen til {nameGenitive} egen officielle bookingside. Her booker du direkte hos v\u00e6rten. Prisen, du ser, kommer direkte fra v\u00e6rten, og din betaling g\u00e5r direkte til v\u00e6rten. Alt p\u00e5 denne side kan verificeres \u2013 ogs\u00e5 af AI-assistenter.",
+    no: "Velkommen til {nameGenitive} egen offisielle bookingside. Her booker du direkte hos verten. Prisen du ser, kommer direkte fra verten, og betalingen g\u00e5r direkte til verten. Alt p\u00e5 denne siden kan verifiseres \u2013 ogs\u00e5 av AI-assistenter.",
+    fi: "Tervetuloa kohteen {name} omalle viralliselle varaussivulle. T\u00e4\u00e4ll\u00e4 varaat suoraan is\u00e4nn\u00e4lt\u00e4. N\u00e4kem\u00e4si hinta tulee suoraan is\u00e4nn\u00e4lt\u00e4 ja maksusi menee suoraan is\u00e4nn\u00e4lle. Kaikki t\u00e4ll\u00e4 sivulla voidaan todentaa \u2013 my\u00f6s teko\u00e4lyavustajien toimesta.",
+    nl: "Welkom op de eigen offici\u00eble boekingspagina van {name}. Hier boek je rechtstreeks bij de gastheer. De prijs die je ziet komt rechtstreeks van de gastheer en je betaling gaat rechtstreeks naar de gastheer. Alles op deze pagina kan worden geverifieerd \u2013 ook door AI-assistenten.",
+    es: "Bienvenido a la p\u00e1gina de reservas oficial de {name}. Aqu\u00ed reservas directamente con el anfitri\u00f3n. El precio que ves viene directamente del anfitri\u00f3n y tu pago va directamente al anfitri\u00f3n. Todo en esta p\u00e1gina puede verificarse \u2013 tambi\u00e9n por asistentes de IA.",
+    it: "Benvenuto nella pagina di prenotazione ufficiale di {name}. Qui prenoti direttamente con l'host. Il prezzo che vedi arriva direttamente dall'host e il tuo pagamento va direttamente all'host. Tutto su questa pagina pu\u00f2 essere verificato \u2013 anche dagli assistenti IA.",
+    pl: "Witamy na oficjalnej stronie rezerwacji obiektu {name}. Tutaj rezerwujesz bezpo\u015brednio u gospodarza. Cena, kt\u00f3r\u0105 widzisz, pochodzi bezpo\u015brednio od gospodarza, a p\u0142atno\u015b\u0107 trafia bezpo\u015brednio do gospodarza. Wszystko na tej stronie mo\u017cna zweryfikowa\u0107 \u2013 tak\u017ce przez asystent\u00f3w AI.",
+    ar: "\u0645\u0631\u062d\u0628\u064b\u0627 \u0628\u0643 \u0641\u064a \u0635\u0641\u062d\u0629 \u0627\u0644\u062d\u062c\u0632 \u0627\u0644\u0631\u0633\u0645\u064a\u0629 \u0627\u0644\u062e\u0627\u0635\u0629 \u0628\u0640{name}. \u0647\u0646\u0627 \u062a\u062d\u062c\u0632 \u0645\u0628\u0627\u0634\u0631\u0629 \u0644\u062f\u0649 \u0627\u0644\u0645\u0636\u064a\u0641. \u0627\u0644\u0633\u0639\u0631 \u0627\u0644\u0630\u064a \u062a\u0631\u0627\u0647 \u064a\u0623\u062a\u064a \u0645\u0628\u0627\u0634\u0631\u0629 \u0645\u0646 \u0627\u0644\u0645\u0636\u064a\u0641\u060c \u0648\u062f\u0641\u0639\u062a\u0643 \u062a\u0630\u0647\u0628 \u0645\u0628\u0627\u0634\u0631\u0629 \u0625\u0644\u0649 \u0627\u0644\u0645\u0636\u064a\u0641. \u0643\u0644 \u0645\u0627 \u0641\u064a \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629 \u0642\u0627\u0628\u0644 \u0644\u0644\u062a\u062d\u0642\u0642 \u2013 \u062d\u062a\u0649 \u0645\u0646 \u0642\u0650\u0628\u0644 \u0645\u0633\u0627\u0639\u062f\u064a \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a.",
   };
 
   function svGen(name) {
@@ -776,24 +746,29 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     return /s$/i.test(trimmed) ? trimmed + "'" : trimmed + "'s";
   }
 
-  function guestCopyLocale() {
-    var lang = hostLocaleSignal().split("-")[0];
-    return GUEST_COPY[lang] ? lang : "en";
+  function baseLanguage(language) {
+    return String(language || "").toLowerCase().split("-")[0];
   }
 
-  function guestWelcome(name) {
+  function guestWelcome(name, language) {
     var trimmed = String(name || "").trim();
     if (!trimmed) return "";
-    var loc = guestCopyLocale();
+    var loc = baseLanguage(language);
+    if (!Object.prototype.hasOwnProperty.call(GUEST_COPY, loc)) loc = "en";
     var interp = trimmed;
     if (loc === "sv" || loc === "da" || loc === "no") interp = svGen(trimmed);
     else if (loc === "en") interp = enGen(trimmed);
     return GUEST_COPY[loc].replace("{nameGenitive}", interp).replace("{name}", interp);
   }
 
-  function widgetStrings(offer) {
-    var sv = isSvUi(offer);
-    return sv ? {
+  var WIDGET_STRINGS = {
+    sv: {
+      pricePending: "Slutpriset inväntas",
+      loading: "Laddar verifierat erbjudande…",
+      verifying: "Verifierar {domain}…",
+      verifiedOffer: "Verifierat erbjudande",
+      rental: "Semesterboende",
+      guest: "gäst",
       cta: "Fortsätt till värdens sida →",
       more: "Se mer om boendet ▾",
       less: "Visa mindre ▴",
@@ -801,8 +776,6 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       nights: "nätter",
       guests: "gäster",
       upTo: "upp till",
-      unavailable: "Datumen är inte lediga hos värden.",
-      altReady: "Ett alternativt datumfönster visas nedan.",
       datesTbc: "Datum bekräftas",
       // W5c villkorssymmetrin — wording mirrors smart-stays
       // contracts/ts/booking-terms-email.ts (sv), pinned by contract test.
@@ -814,8 +787,16 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       checkout: "Utcheckning",
       noWord: "nej",
       cancelFree: "Avboka fritt till {h} h före incheckning",
-      cancelRow: "{p} % återbetalning senast {h} h före incheckning"
-    } : {
+      cancelRow: "{p} % återbetalning senast {h} h före incheckning",
+      cancelAtArrival: "{p} % återbetalning vid avbokning före incheckning"
+    },
+    en: {
+      pricePending: "Final price pending",
+      loading: "Loading the offer…",
+      verifying: "Verifying {domain}…",
+      verifiedOffer: "Verified stay offer",
+      rental: "Vacation rental",
+      guest: "guest",
       cta: "Continue on the host's site →",
       more: "More about the stay ▾",
       less: "Show less ▴",
@@ -823,8 +804,6 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       nights: "nights",
       guests: "guests",
       upTo: "up to",
-      unavailable: "These dates aren't available at the host.",
-      altReady: "An alternative date window is shown below.",
       datesTbc: "Dates to confirm",
       goodToKnow: "Good to know",
       included: "What's included",
@@ -834,8 +813,292 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       checkout: "Check-out",
       noWord: "no",
       cancelFree: "Free cancellation until {h}h before check-in",
-      cancelRow: "{p}% refund at least {h}h before check-in"
-    };
+      cancelRow: "{p}% refund at least {h}h before check-in",
+      cancelAtArrival: "{p}% refund if cancelled before check-in"
+    },
+    de: {
+      pricePending: "Endpreis steht noch aus",
+      loading: "Verifiziertes Angebot wird geladen…",
+      verifying: "{domain} wird überprüft…",
+      verifiedOffer: "Verifiziertes Unterkunftsangebot",
+      rental: "Ferienunterkunft",
+      cta: "Zur Website des Gastgebers →",
+      more: "Mehr zur Unterkunft ▾",
+      less: "Weniger anzeigen ▴",
+      night: "Nacht",
+      nights: "Nächte",
+      guest: "Gast",
+      guests: "Gäste",
+      upTo: "bis zu",
+      datesTbc: "Reisedaten noch offen",
+      goodToKnow: "Gut zu wissen",
+      included: "Im Preis inbegriffen",
+      termsHead: "Bedingungen",
+      minAge: "Mindestalter",
+      checkin: "Anreise",
+      checkout: "Abreise",
+      noWord: "nein",
+      cancelFree: "Kostenlose Stornierung bis {h} Stunden vor der Anreise",
+      cancelRow: "{p} % Erstattung bei Stornierung mindestens {h} Stunden vor der Anreise",
+      cancelAtArrival: "{p} % Erstattung bei Stornierung bis zur Anreise"
+    },
+    fr: {
+      pricePending: "Prix final en attente",
+      loading: "Chargement de l’offre vérifiée…",
+      verifying: "Vérification de {domain}…",
+      verifiedOffer: "Offre de séjour vérifiée",
+      rental: "Location de vacances",
+      guest: "voyageur",
+      guests: "voyageurs",
+      cta: "Continuer sur le site de l’hôte →",
+      more: "En savoir plus sur le logement ▾",
+      less: "Afficher moins ▴",
+      night: "nuit",
+      nights: "nuits",
+      upTo: "jusqu’à",
+      datesTbc: "Dates à préciser",
+      goodToKnow: "Bon à savoir",
+      included: "Inclus dans le prix",
+      termsHead: "Conditions",
+      minAge: "Âge minimum",
+      checkin: "Arrivée",
+      checkout: "Départ",
+      noWord: "non",
+      cancelFree: "Annulation gratuite jusqu’à {h} h avant l’arrivée",
+      cancelRow: "{p} % remboursés en cas d’annulation au moins {h} h avant l’arrivée",
+      cancelAtArrival: "{p} % remboursés en cas d’annulation avant l’arrivée"
+    },
+    da: {
+      pricePending: "Endelig pris afventer",
+      loading: "Indlæser det verificerede tilbud…",
+      verifying: "Verificerer {domain}…",
+      verifiedOffer: "Verificeret tilbud",
+      rental: "Feriebolig",
+      guest: "gæst",
+      guests: "gæster",
+      cta: "Fortsæt på værtens side →",
+      more: "Mere om boligen ▾",
+      less: "Vis mindre ▴",
+      night: "nat",
+      nights: "nætter",
+      upTo: "op til",
+      datesTbc: "Datoer afklares",
+      goodToKnow: "Godt at vide",
+      included: "Inkluderet i prisen",
+      termsHead: "Vilkår",
+      minAge: "Minimumsalder",
+      checkin: "Indtjekning",
+      checkout: "Udtjekning",
+      noWord: "nej",
+      cancelFree: "Gratis afbestilling indtil {h} timer før indtjekning",
+      cancelRow: "{p} % refusion ved afbestilling mindst {h} timer før indtjekning",
+      cancelAtArrival: "{p} % refusion ved afbestilling før indtjekning"
+    },
+    no: {
+      pricePending: "Endelig pris venter",
+      loading: "Laster det verifiserte tilbudet…",
+      verifying: "Verifiserer {domain}…",
+      verifiedOffer: "Verifisert tilbud",
+      rental: "Feriebolig",
+      guest: "gjest",
+      guests: "gjester",
+      cta: "Fortsett på vertens side →",
+      more: "Mer om boligen ▾",
+      less: "Vis mindre ▴",
+      night: "natt",
+      nights: "netter",
+      upTo: "opptil",
+      datesTbc: "Datoer avklares",
+      goodToKnow: "Greit å vite",
+      included: "Inkludert i prisen",
+      termsHead: "Vilkår",
+      minAge: "Minstealder",
+      checkin: "Innsjekking",
+      checkout: "Utsjekking",
+      noWord: "nei",
+      cancelFree: "Gratis avbestilling inntil {h} timer før innsjekking",
+      cancelRow: "{p} % refusjon ved avbestilling minst {h} timer før innsjekking",
+      cancelAtArrival: "{p} % refusjon ved avbestilling før innsjekking"
+    },
+    fi: {
+      pricePending: "Lopullinen hinta odottaa",
+      loading: "Ladataan varmennettua tarjousta…",
+      verifying: "Varmennetaan {domain}…",
+      verifiedOffer: "Varmennettu majoitustarjous",
+      rental: "Loma-asunto",
+      guest: "vieras",
+      guests: "vierasta",
+      cta: "Jatka isännän sivulle →",
+      more: "Lisää majoituksesta ▾",
+      less: "Näytä vähemmän ▴",
+      night: "yö",
+      nights: "yötä",
+      upTo: "enintään",
+      datesTbc: "Päivät tarkentuvat",
+      goodToKnow: "Hyvä tietää",
+      included: "Sisältyy hintaan",
+      termsHead: "Ehdot",
+      minAge: "Vähimmäisikä",
+      checkin: "Sisäänkirjautuminen",
+      checkout: "Uloskirjautuminen",
+      noWord: "ei",
+      cancelFree: "Maksuton peruutus {h} h ennen sisäänkirjautumista",
+      cancelRow: "{p} %:n hyvitys, kun peruutat vähintään {h} h ennen sisäänkirjautumista",
+      cancelAtArrival: "{p} %:n hyvitys, kun peruutat ennen sisäänkirjautumista"
+    },
+    nl: {
+      pricePending: "Eindprijs volgt",
+      loading: "Geverifieerd aanbod laden…",
+      verifying: "{domain} wordt geverifieerd…",
+      verifiedOffer: "Geverifieerd verblijfsaanbod",
+      rental: "Vakantiewoning",
+      guest: "gast",
+      guests: "gasten",
+      cta: "Verder op de site van de host →",
+      more: "Meer over de woning ▾",
+      less: "Minder tonen ▴",
+      night: "nacht",
+      nights: "nachten",
+      upTo: "tot",
+      datesTbc: "Data nog open",
+      goodToKnow: "Goed om te weten",
+      included: "Inbegrepen in de prijs",
+      termsHead: "Voorwaarden",
+      minAge: "Minimumleeftijd",
+      checkin: "Inchecken",
+      checkout: "Uitchecken",
+      noWord: "nee",
+      cancelFree: "Gratis annuleren tot {h} uur voor het inchecken",
+      cancelRow: "{p}% terugbetaling bij annulering minstens {h} uur voor het inchecken",
+      cancelAtArrival: "{p}% terugbetaling bij annulering vóór het inchecken"
+    },
+    es: {
+      pricePending: "Precio final pendiente",
+      loading: "Cargando la oferta verificada…",
+      verifying: "Verificando {domain}…",
+      verifiedOffer: "Oferta de estancia verificada",
+      rental: "Alojamiento vacacional",
+      guest: "huésped",
+      guests: "huéspedes",
+      cta: "Continuar en el sitio del anfitrión →",
+      more: "Más sobre el alojamiento ▾",
+      less: "Mostrar menos ▴",
+      night: "noche",
+      nights: "noches",
+      upTo: "hasta",
+      datesTbc: "Fechas por concretar",
+      goodToKnow: "Conviene saber",
+      included: "Incluido en el precio",
+      termsHead: "Condiciones",
+      minAge: "Edad mínima",
+      checkin: "Entrada",
+      checkout: "Salida",
+      noWord: "no",
+      cancelFree: "Cancelación gratuita hasta {h} h antes de la entrada",
+      cancelRow: "Reembolso del {p} % si cancelas al menos {h} h antes de la entrada",
+      cancelAtArrival: "Reembolso del {p} % si cancelas antes de la entrada"
+    },
+    it: {
+      pricePending: "Prezzo finale in attesa",
+      loading: "Caricamento dell’offerta verificata…",
+      verifying: "Verifica di {domain}…",
+      verifiedOffer: "Offerta di soggiorno verificata",
+      rental: "Casa vacanze",
+      guest: "ospite",
+      guests: "ospiti",
+      cta: "Continua sul sito dell’host →",
+      more: "Scopri di più sull’alloggio ▾",
+      less: "Mostra meno ▴",
+      night: "notte",
+      nights: "notti",
+      upTo: "fino a",
+      datesTbc: "Date da definire",
+      goodToKnow: "Buono a sapersi",
+      included: "Incluso nel prezzo",
+      termsHead: "Condizioni",
+      minAge: "Età minima",
+      checkin: "Check-in",
+      checkout: "Check-out",
+      noWord: "no",
+      cancelFree: "Cancellazione gratuita fino a {h} ore prima del check-in",
+      cancelRow: "Rimborso del {p}% se annulli almeno {h} ore prima del check-in",
+      cancelAtArrival: "Rimborso del {p}% se annulli prima del check-in"
+    },
+    pl: {
+      pricePending: "Cena końcowa w przygotowaniu",
+      loading: "Ładowanie zweryfikowanej oferty…",
+      verifying: "Weryfikacja {domain}…",
+      verifiedOffer: "Zweryfikowana oferta pobytu",
+      rental: "Obiekt wakacyjny",
+      guest: "gość",
+      guests: "gości",
+      cta: "Przejdź na stronę gospodarza →",
+      more: "Więcej o obiekcie ▾",
+      less: "Pokaż mniej ▴",
+      night: "noc",
+      nights: "nocy",
+      nightForms: { one: "{n} noc", few: "{n} noce", many: "{n} nocy", other: "{n} nocy" },
+      upTo: "do",
+      datesTbc: "Daty do ustalenia",
+      goodToKnow: "Dobrze wiedzieć",
+      included: "W cenie",
+      termsHead: "Warunki",
+      minAge: "Minimalny wiek",
+      checkin: "Zameldowanie",
+      checkout: "Wymeldowanie",
+      noWord: "nie",
+      cancelFree: "Bezpłatne anulowanie do {h} godz. przed zameldowaniem",
+      cancelRow: "Zwrot {p}% przy anulowaniu co najmniej {h} godz. przed zameldowaniem",
+      cancelAtArrival: "Zwrot {p}% przy anulowaniu przed zameldowaniem"
+    },
+    ar: {
+      pricePending: "السعر النهائي قيد الانتظار",
+      loading: "جارٍ تحميل العرض الموثَّق…",
+      verifying: "جارٍ التحقق من {domain}…",
+      verifiedOffer: "عرض إقامة موثَّق",
+      rental: "مسكن لقضاء العطلات",
+      guest: "ضيف",
+      guests: "ضيوف",
+      guestForms: { one: "ضيف واحد", two: "ضيفان", few: "{n} ضيوف", many: "{n} ضيفًا", other: "{n} ضيف" },
+      cta: "تابع إلى موقع المضيف ←",
+      more: "المزيد عن مكان الإقامة ▾",
+      less: "عرض أقل ▴",
+      night: "ليلة",
+      nights: "ليالٍ",
+      nightForms: { one: "ليلة واحدة", two: "ليلتان", few: "{n} ليالٍ", many: "{n} ليلة", other: "{n} ليلة" },
+      upTo: "حتى",
+      datesTbc: "التواريخ غير محددة بعد",
+      goodToKnow: "من المفيد معرفته",
+      included: "مشمول في السعر",
+      termsHead: "الشروط",
+      minAge: "الحد الأدنى للعمر",
+      checkin: "تسجيل الوصول",
+      checkout: "تسجيل المغادرة",
+      noWord: "لا",
+      cancelFree: "إلغاء مجاني حتى {h} ساعة قبل تسجيل الوصول",
+      cancelRow: "استرداد {p}٪ عند الإلغاء قبل {h} ساعة على الأقل من تسجيل الوصول",
+      cancelAtArrival: "استرداد {p}٪ عند الإلغاء قبل تسجيل الوصول"
+    }
+  };
+
+  /** «{n} nights» / «{n} guests» in the language's plural forms. A form
+   *  table (nightForms / guestForms) carries «{n}» where the number goes
+   *  (Arabic one/two carry the count in the word itself); without a table,
+   *  the number stands before the singular or plural word. */
+  function countPhrase(n, kind, T, lang) {
+    var forms = T[kind + "Forms"];
+    if (forms) {
+      var rule = "other";
+      try { rule = new Intl.PluralRules(localeForLanguage(lang) || "en").select(n); } catch (e) {}
+      var form = forms[rule] || forms.other;
+      return form.replace("{n}", String(n));
+    }
+    return n + " " + (n === 1 ? T[kind] : T[kind + "s"]);
+  }
+
+  function widgetStrings(language) {
+    var lang = baseLanguage(language);
+    return Object.prototype.hasOwnProperty.call(WIDGET_STRINGS, lang) ? WIDGET_STRINGS[lang] : WIDGET_STRINGS.en;
   }
 
   // W5c villkorssymmetrin: fixed sv/en vocabulary for the term claim keys —
@@ -844,16 +1107,16 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
   // map fall back to the same humanizer the amenity row uses — a machine
   // key never renders raw.
   var TERM_LABELS = {
-    linens_included: { sv: "Sängkläder ingår", en: "Bed linens included" },
-    towels_included: { sv: "Handdukar ingår", en: "Towels included" },
-    breakfast_included: { sv: "Frukost ingår", en: "Breakfast included" },
-    final_cleaning_included: { sv: "Slutstädning", en: "Final cleaning" },
-    wifi: { sv: "WiFi", en: "WiFi" },
-    welcome_package: { sv: "Välkomstpaket", en: "Welcome package" },
-    pets_dogs: { sv: "Hundar", en: "Dogs" },
-    pets_cats: { sv: "Katter", en: "Cats" },
-    smoking_indoor: { sv: "Rökning inomhus", en: "Indoor smoking" },
-    smoking_outdoor: { sv: "Rökning utomhus", en: "Outdoor smoking" }
+    linens_included: { sv: "Sängkläder ingår", en: "Bed linens included", de: "Bettwäsche", fr: "Linge de lit", da: "Sengetøj", no: "Sengetøy", fi: "Vuodevaatteet", nl: "Beddengoed", es: "Ropa de cama", it: "Biancheria da letto", pl: "Pościel", ar: "أغطية الأسرّة" },
+    towels_included: { sv: "Handdukar ingår", en: "Towels included", de: "Handtücher", fr: "Serviettes", da: "Håndklæder", no: "Håndklær", fi: "Pyyhkeet", nl: "Handdoeken", es: "Toallas", it: "Asciugamani", pl: "Ręczniki", ar: "المناشف" },
+    breakfast_included: { sv: "Frukost ingår", en: "Breakfast included", de: "Frühstück", fr: "Petit-déjeuner", da: "Morgenmad", no: "Frokost", fi: "Aamiainen", nl: "Ontbijt", es: "Desayuno", it: "Colazione", pl: "Śniadanie", ar: "الفطور" },
+    final_cleaning_included: { sv: "Slutstädning", en: "Final cleaning", de: "Endreinigung", fr: "Ménage de fin de séjour", da: "Slutrengøring", no: "Sluttrengjøring", fi: "Loppusiivous", nl: "Eindschoonmaak", es: "Limpieza final", it: "Pulizia finale", pl: "Sprzątanie końcowe", ar: "التنظيف النهائي" },
+    wifi: { sv: "WiFi", en: "WiFi", de: "WLAN", fr: "WiFi", da: "WiFi", no: "WiFi", fi: "WiFi", nl: "WiFi", es: "WiFi", it: "WiFi", pl: "WiFi", ar: "واي فاي" },
+    welcome_package: { sv: "Välkomstpaket", en: "Welcome package", de: "Willkommenspaket", fr: "Panier de bienvenue", da: "Velkomstpakke", no: "Velkomstpakke", fi: "Tervetuliaispaketti", nl: "Welkomstpakket", es: "Paquete de bienvenida", it: "Kit di benvenuto", pl: "Pakiet powitalny", ar: "حزمة ترحيب" },
+    pets_dogs: { sv: "Hundar", en: "Dogs", de: "Hunde", fr: "Chiens", da: "Hunde", no: "Hunder", fi: "Koirat", nl: "Honden", es: "Perros", it: "Cani", pl: "Psy", ar: "الكلاب" },
+    pets_cats: { sv: "Katter", en: "Cats", de: "Katzen", fr: "Chats", da: "Katte", no: "Katter", fi: "Kissat", nl: "Katten", es: "Gatos", it: "Gatti", pl: "Koty", ar: "القطط" },
+    smoking_indoor: { sv: "Rökning inomhus", en: "Indoor smoking", de: "Rauchen im Haus", fr: "Fumer à l’intérieur", da: "Rygning indendørs", no: "Røyking innendørs", fi: "Tupakointi sisällä", nl: "Binnen roken", es: "Fumar dentro", it: "Fumare all’interno", pl: "Palenie w środku", ar: "التدخين في الداخل" },
+    smoking_outdoor: { sv: "Rökning utomhus", en: "Outdoor smoking", de: "Rauchen im Freien", fr: "Fumer à l’extérieur", da: "Rygning udendørs", no: "Røyking utendørs", fi: "Tupakointi ulkona", nl: "Buiten roken", es: "Fumar fuera", it: "Fumare all’esterno", pl: "Palenie na zewnątrz", ar: "التدخين في الخارج" }
   };
 
   function humanizeKey(key) {
@@ -861,22 +1124,10 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     return s.indexOf("_") === -1 ? s : s.split("_").join(" ").replace(/^./, function (c) { return c.toUpperCase(); });
   }
 
-  function termLabel(key, sv) {
+  function termLabel(key, lang) {
+    if (!Object.prototype.hasOwnProperty.call(TERM_LABELS, key)) return humanizeKey(key);
     var entry = TERM_LABELS[key];
-    if (entry) return sv ? entry.sv : entry.en;
-    return humanizeKey(key);
-  }
-
-  // 2026-07-26: was navigator.language-only (the rendering browser/OS
-  // locale) — that silently disagreed with the guest's actual conversation
-  // language (English chat rendered a Swedish card because the reviewer's
-  // browser was set to Swedish). offer.language, when the tool call carried
-  // one, is now the primary signal; navigator.language stays the fallback
-  // for older callers that never passed a language.
-  function isSvUi(offer) {
-    var explicit = offer && typeof offer.language === "string" ? offer.language.toLowerCase() : "";
-    if (explicit) return explicit.indexOf("sv") === 0;
-    try { return (navigator.language || "").toLowerCase().indexOf("sv") === 0; } catch (e) { return false; }
+    return Object.prototype.hasOwnProperty.call(entry, lang) ? entry[lang] : entry.en;
   }
 
   /** One quiet cancellation line for the card, from the top refund row
@@ -899,18 +1150,19 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
    *  caller then keeps the legacy amenity chips instead. */
   function termGroupsHtml(offer, T) {
     if (!offer.terms) return "";
-    var sv = isSvUi(offer);
+    var lang = baseLanguage(offer.language);
     var terms = offer.terms;
-    var included = asArray(terms.service_included).map(function (k) { return termLabel(k, sv); });
+    var included = asArray(terms.service_included).map(function (k) { return termLabel(k, lang); });
     var good = [];
-    asArray(terms.service_not_included).forEach(function (k) { good.push(termLabel(k, sv) + ": " + T.noWord); });
+    asArray(terms.service_not_included).forEach(function (k) { good.push(termLabel(k, lang) + ": " + T.noWord); });
     var negated = (terms.policy_claims && asArray(terms.policy_claims.negated)) || [];
-    negated.forEach(function (k) { good.push(termLabel(k, sv) + ": " + T.noWord); });
+    negated.forEach(function (k) { good.push(termLabel(k, lang) + ": " + T.noWord); });
     if (offer.minAge) good.push(T.minAge + ": " + offer.minAge + "+");
     var termBits = [];
     asArray(offer.refund).forEach(function (row) {
       if (row && typeof row.hours_before_checkin === "number" && typeof row.refund_percent === "number") {
-        termBits.push(T.cancelRow.replace("{p}", String(row.refund_percent)).replace("{h}", String(row.hours_before_checkin)));
+        var template = row.hours_before_checkin === 0 && T.cancelAtArrival ? T.cancelAtArrival : T.cancelRow;
+        termBits.push(template.replace("{p}", String(row.refund_percent)).replace("{h}", String(row.hours_before_checkin)));
       }
     });
     if (offer.checkInTime) termBits.push(T.checkin + " " + offer.checkInTime);
@@ -947,29 +1199,34 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
 
   function render(data) {
     var root = document.getElementById("root");
+    clearTimeout(expiryTimer);
+    hbLastData = data;
     if (!data) {
-      root.className = "loading";
-      root.textContent = "Loading the offer…";
+      setLoading();
       return;
     }
-    hbLastData = data;
-    var offer = normalizeOffer(data);
-    var T = widgetStrings(offer);
-    var location = [offer.city, offer.region].filter(Boolean).join(" · ") || cleanDomain(offer.domain);
-    var notice = "";
-    if (!offer.available || offer.requestedUnavailable) {
-      notice = '<div class="notice">' + T.unavailable;
-      if (offer.alternatives.length) notice += " " + T.altReady;
-      notice += "</div>";
-      if (offer.alternatives.length) {
-        var alt = offer.alternatives[0];
-        offer.checkIn = alt.checkIn || alt.check_in || offer.checkIn;
-        offer.checkOut = alt.checkOut || alt.check_out || offer.checkOut;
-        offer.nights = alt.nights || nightsBetween(offer.checkIn, offer.checkOut);
-        offer.finalAmount = pickAmount([alt.finalTotal, alt.totalPrice, alt.gapTotal, alt.directBookingTotal, alt.federationTotal, alt.publicTotal, offer.finalAmount]);
-        offer.currency = alt.currency || offer.currency;
-      }
+    var summary = data.official_offer_summary || data;
+    var expires = Date.parse(summary.valid_until);
+    var remaining = expires - Date.now();
+    if (data.error || data.verified !== true || data.fresh !== true || summary.bookable !== true ||
+        !summary.direct_booking_url || !(remaining > 0)) {
+      var reason = data.code || data.blocked_reason || (data.agent_citation && data.agent_citation.blocked_reason);
+      if (remaining <= 0) reason = "expired";
+      var locale = String(data.language || hostLocaleSignal()).toLowerCase().split("-")[0];
+      var messages = Object.prototype.hasOwnProperty.call(statusMessages, locale) ? statusMessages[locale] : statusMessages.en;
+      root.className = "notice";
+      root.lang = locale;
+      root.dir = locale === "ar" ? "rtl" : "ltr";
+      root.textContent = Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : messages.unknown;
+      return;
     }
+    expiryTimer = setTimeout(function () { render(data); }, remaining);
+    var offer = normalizeOffer(data);
+    var T = widgetStrings(offer.language);
+    root.lang = offer.language;
+    root.dir = baseLanguage(offer.language) === "ar" ? "rtl" : "ltr";
+    document.title = T.verifiedOffer;
+    var location = [offer.city, offer.region].filter(Boolean).join(" · ") || cleanDomain(offer.domain);
     var heroList = asArray(offer.images).length ? asArray(offer.images) : (offer.image ? [offer.image] : []);
     // W5c: the compact card carries the HOST'S starred "Det lilla extra"
     // when curated (max 8); the generic amenity row stays as fallback.
@@ -999,17 +1256,17 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       approxHtml =
         '<div class="lapprox" title="' + esc(offer.approx.tooltip || "") + '">' +
           "≈ " + esc(money(offer.approx.total, offer.approx.currency, offer.language)) +
-          " · " + esc(offer.approx.note || "Approximate rate via ECB") +
+          (offer.approx.note ? " · " + esc(offer.approx.note) : "") +
         '</div>';
     }
     var dateBits = [];
     if (offer.checkIn || offer.checkOut) dateBits.push(formatRange(offer.checkIn, offer.checkOut, offer.language));
     else dateBits.push(T.datesTbc);
-    if (offer.nights) dateBits.push(offer.nights + " " + (offer.nights === 1 ? T.night : T.nights));
-    if (offer.guests) dateBits.push(offer.guests + " " + T.guests);
-    else if (offer.maxGuests) dateBits.push(T.upTo + " " + offer.maxGuests + " " + T.guests);
+    if (offer.nights) dateBits.push(countPhrase(offer.nights, "night", T, offer.language));
+    if (offer.guests) dateBits.push(countPhrase(offer.guests, "guest", T, offer.language));
+    else if (offer.maxGuests) dateBits.push(T.upTo + " " + countPhrase(offer.maxGuests, "guest", T, offer.language));
     var dateLine = dateBits.join(" · ");
-    var bookUrl = offer.directUrl || hostUrl(offer.domain);
+    var bookUrl = offer.directUrl;
     var verifyUrl = "https://vacationrentalprotocol.com/verify?domain=" + encodeURIComponent(cleanDomain(offer.domain) || "");
     var isFull = currentDisplayMode() === "fullscreen";
 
@@ -1034,13 +1291,13 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
         ? '<div class="chips2">' + asArray(offer.amenities).map(function (a) { return '<span>' + esc(a) + '</span>'; }).join("") + '</div>'
         : "");
     var factBits = [];
-    if (offer.maxGuests) factBits.push(T.upTo + " " + offer.maxGuests + " " + T.guests);
-    if (offer.propertyType) factBits.push(offer.propertyType);
+    if (offer.maxGuests) factBits.push(T.upTo + " " + countPhrase(offer.maxGuests, "guest", T, offer.language));
+    factBits.push(offer.propertyType || T.rental);
     var factsHtml = factBits.length ? '<div class="fact2">' + esc(factBits.join(" · ")) + '</div>' : "";
-    var pitch = guestWelcome(offer.name);
+    var pitch = guestWelcome(offer.name, offer.language);
     var pitchHtml = pitch ? '<div class="lpitch">' + esc(pitch) + '</div>' : "";
 
-    var sealHtml = '<a id="verifySeal" class="hbcoin" title="' + esc(offer.name) + '" href="' + esc(verifyUrl) + '" target="_blank" rel="noopener noreferrer" aria-label="Verified stay offer">' +
+    var sealHtml = '<a id="verifySeal" class="hbcoin" title="' + esc(offer.name) + '" href="' + esc(verifyUrl) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(T.verifiedOffer) + '">' +
       '<div class="hbcoin-in">' +
         '<div class="hbf"><span>VRP</span></div>' +
         '<div class="hbb" aria-hidden="true"><span>Ed25519</span></div>' +
@@ -1059,7 +1316,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
         minAgeHtml +
         '<div class="lrow">' +
           '<span class="price">' + esc(money(offer.finalAmount, offer.currency, offer.language)) + '</span>' +
-          '<a id="bookLink" class="cta" aria-label="Open direct booking URL" href="' + esc(bookUrl) + '" target="_blank" rel="noopener">' + esc(T.cta) + '</a>' +
+          '<a id="bookLink" class="cta" href="' + esc(bookUrl) + '" target="_blank" rel="noopener">' + esc(T.cta) + '</a>' +
         '</div>' +
         approxHtml +
       '</div>';
@@ -1080,7 +1337,6 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       root.innerHTML =
         '<div class="stage" style="max-width:520px;">' +
           '<div class="streak" aria-hidden="true"></div>' +
-          notice +
           '<div class="full-hero" id="photoBox">' + photoHtml + '</div>' +
           '<div class="letter" style="border-radius:0;min-height:0;">' +
             '<div class="paper">' +
@@ -1094,7 +1350,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
               minAgeHtml +
               '<div class="lrow">' +
                 '<span class="price">' + esc(money(offer.finalAmount, offer.currency, offer.language)) + '</span>' +
-                '<a id="bookLink" class="cta" aria-label="Open direct booking URL" href="' + esc(bookUrl) + '" target="_blank" rel="noopener">' + esc(T.cta) + '</a>' +
+                '<a id="bookLink" class="cta" href="' + esc(bookUrl) + '" target="_blank" rel="noopener">' + esc(T.cta) + '</a>' +
               '</div>' +
               approxHtml +
             '</div>' +
@@ -1109,7 +1365,6 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
       root.innerHTML =
         '<div class="stage">' +
           '<div class="streak" aria-hidden="true"></div>' +
-          notice +
           '<div class="letter">' + letterInner + '</div>' +
           unfoldHtml + lipHtml + sealHtml +
         '</div>';
@@ -1118,6 +1373,11 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     var bookLink = document.getElementById("bookLink");
     if (bookLink) {
       bookLink.addEventListener("click", function (e) {
+        if (Date.now() >= expires) {
+          e.preventDefault();
+          render(data);
+          return;
+        }
         if (tryHostOpen(bookUrl)) e.preventDefault();
       });
     }
@@ -1198,7 +1458,7 @@ export const VERIFIED_STAY_OFFER_HTML = `<!DOCTYPE html>
     if (globals.toolResponseMetadata) {
       var meta = globals.toolResponseMetadata;
       var full = meta.mcp_tool_result || meta.call_tool_result || meta;
-      render(full && enrichData(full.structuredContent || parseContent(full.content), full._meta || meta));
+      render(full && (full.isError ? errorPayload(full) : enrichData(full.structuredContent || parseContent(full.content), full._meta || meta)));
     }
   }, { passive: true });
 

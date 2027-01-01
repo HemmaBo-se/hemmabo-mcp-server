@@ -93,7 +93,10 @@ describe("1. vendored core — parity anchors with the smart-stays canon", () =>
   it("holds the red line: no ranking / score / commerce vocabulary in the data", () => {
     const blob = JSON.stringify(DIRECTIONAL_REGIONS).toLowerCase();
     for (const banned of ["score", "rank", "confidence", "cheaper", "savings", "best", "compare", "vs_", "closer_than"]) {
-      assert.equal(blob.includes(banned), false, `directional data must not contain "${banned}"`);
+      // Word-start match: the labels now name every country in twelve
+      // languages, and «Frankrike» / «Frankreich» carry "rank" mid-word.
+      const atWordStart = new RegExp(`(^|[^\\p{L}])${banned}`, "u");
+      assert.equal(atWordStart.test(blob), false, `directional data must not contain "${banned}"`);
     }
   });
 });
@@ -109,7 +112,7 @@ describe("2. query resolution — one band or null, never a guess", () => {
 
   it("resolves direction + country as separate tokens, any language pairing", () => {
     assert.equal(resolveDirectionalTarget("södra Spanien", undefined)?.id, "es_south");
-    assert.equal(resolveDirectionalTarget("norra Italien", undefined), null); // "Italien" not a canon alias yet — honest null, canon-first
+    assert.equal(resolveDirectionalTarget("norra Italien", undefined)?.id, "it_north"); // "Italien" is a canon name since smart-stays COUNTRY_EXONYMS (re-vendored 611ecae)
     assert.equal(resolveDirectionalTarget("norra Italia", undefined)?.id, "it_north");
     assert.equal(resolveDirectionalTarget("southern Sverige", undefined)?.id, "se_south");
   });

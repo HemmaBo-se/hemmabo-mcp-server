@@ -11,6 +11,8 @@ const INTENTIONAL_API_FUNCTIONS = [
   "api/acp.ts",
   "api/health.ts",
   "api/mcp-chatgpt.ts",
+  "api/mcp-muse.ts",
+  "api/muse-late-payments.ts",
   "api/mcp-manifest.ts",
   "api/mcp.ts",
   "api/oauth-authorization-server.ts",
@@ -20,6 +22,7 @@ const INTENTIONAL_API_FUNCTIONS = [
   "api/oauth.ts",
   "api/openai-apps-challenge.ts",
   "api/server-card.ts",
+  "api/standard-sweep-health.ts", // OIDC on main, manual reads and scheduled observations only
   "api/stripe-webhook.ts",
 ].sort();
 

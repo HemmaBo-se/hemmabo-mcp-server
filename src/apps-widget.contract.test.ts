@@ -51,11 +51,12 @@ describe("ChatGPT Apps verified stay widget", () => {
     assert.ok(resource._meta["openai/widgetDescription"]);
   });
 
-  it("the ChatGPT surface keeps `ui.domain` byte for byte; /mcp reads omit it", () => {
+  it("the ChatGPT list and read agree on the HTTPS widget origin; /mcp omits ui.domain", () => {
     const native = buildNativeWidgetResource(HEMMABO_CANONICAL_MCP_ENDPOINT);
-    assert.equal(native._meta.ui.domain, HEMMABO_CLAUDE_WIDGET_DOMAIN, "/mcp/chatgpt resource keeps the reviewed bytes");
+    assert.equal(native._meta.ui.domain, HEMMABO_CHATGPT_WIDGET_DOMAIN);
+    assert.equal(native._meta.ui.domain, native._meta["openai/widgetDomain"]);
     const chatgptRead = readResource(HEMMABO_NATIVE_WIDGET_URI, HEMMABO_CANONICAL_MCP_ENDPOINT, CHATGPT_WIDGET_MODEL_LINE, true)!;
-    assert.equal((chatgptRead.contents[0]._meta as any).ui.domain, HEMMABO_CLAUDE_WIDGET_DOMAIN);
+    assert.equal((chatgptRead.contents[0]._meta as any).ui.domain, HEMMABO_CHATGPT_WIDGET_DOMAIN);
     for (const uri of HEMMABO_ALL_WIDGET_URIS) {
       const full = readResource(uri)!;
       assert.equal("domain" in (full.contents[0]._meta as any).ui, false, `${uri}: /mcp read must not pin a Claude sandbox domain`);
@@ -96,14 +97,17 @@ describe("ChatGPT Apps verified stay widget", () => {
   });
 
   it("serves EVERY historical widget URI (frozen app snapshots depend on it)", () => {
-    // v1..v11 without holes plus the legacy alias: a published ChatGPT app is
+    // v1..v15 without holes plus the legacy alias: a published ChatGPT app is
     // frozen on the URI it was approved with — a missing version = red
     // "Failed to fetch template" for real users (observed live 2026-07-25).
-    for (let v = 1; v <= 11; v += 1) {
+    for (let v = 1; v <= 15; v += 1) {
       assert.ok(
         HEMMABO_ALL_WIDGET_URIS.includes(`ui://hemmabo/verified-stay-offer-v${v}.html`),
         `v${v} must stay readable forever`
       );
+    }
+    for (let v = 1; v <= 6; v += 1) {
+      assert.ok(HEMMABO_ALL_WIDGET_URIS.includes(`ui://hemmabo/verified-stay-offer-native-v${v}.html`));
     }
     assert.ok(HEMMABO_ALL_WIDGET_URIS.includes(HEMMABO_LEGACY_WIDGET_URI));
     assert.equal(readResource("ui://hemmabo/verified-stay-offer-v999.html"), null);
@@ -173,8 +177,12 @@ describe("ChatGPT Apps verified stay widget", () => {
   it("keeps widget requests away from quote-lock tools", () => {
     const renderTool = TOOLS.find((t) => t.name === "vrp_get_verified_stay_offer");
     assert.ok(renderTool, "vrp_get_verified_stay_offer must exist");
-    assert.match(renderTool.description, /read-only/i);
-    assert.match(renderTool.description, /must not lock a quote/i);
+    // Since hemmabo-smart-stays #4039 the host may hold the signed price until
+    // valid_until; the description says so, and says the dates are not held.
+    assert.doesNotMatch(renderTool.description, /read-only|must not lock a quote/i);
+    assert.match(renderTool.description, /may store the quoted price and keep it for a booking on the host's own site until the offer's valid_until/);
+    assert.match(renderTool.description, /does not reserve the dates, create a booking or take payment/);
+    assert.match(renderTool.description, /must not collect guest details/);
     assert.doesNotMatch(renderTool.description, /book a node\/stay offer/i);
 
     // The quote-lock tool is gone from the platform connector (ADR 0019).
@@ -183,10 +191,13 @@ describe("ChatGPT Apps verified stay widget", () => {
 
     const widgetHtml = readFileSync(new URL("../lib/apps-widget-html.ts", import.meta.url), "utf8");
     assert.doesNotMatch(widgetHtml, /search, quote, or verified stay offer tool/);
-    assert.match(widgetHtml, /Open direct booking URL/);
+    assert.match(widgetHtml, /id="bookLink"[^>]+href="/);
     assert.doesNotMatch(widgetHtml, /Stripe ACP checkout/);
     assert.doesNotMatch(widgetHtml, /Agent-ready checkout/i);
     assert.doesNotMatch(widgetHtml, /booking lifecycle/i);
+    // Claude directory review, 2026-12-16: the card holds no payment code. The
+    // only payment word it carried was an unused "Stripe host" label.
+    assert.doesNotMatch(widgetHtml, /stripe/i);
   });
 
   it("hydrates from both MCP Apps notifications and ChatGPT globals", () => {

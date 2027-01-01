@@ -15,10 +15,13 @@
  *
  * Tool execution (tools/call) reads Supabase credentials lazily from env at
  * call time. `initialize` and `tools/list` work without any env, which is what
- * the Glama / mcp-proxy healthcheck exercises.
+ * the Glama / mcp-proxy healthcheck exercises. Without database credentials,
+ * the two database tools are sent on to the public https://www.hemmabo.com/mcp
+ * (src/stdio-forward.ts), so Glama's sandbox never needs a secret.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { handleJsonRpc } from "../api/mcp.js";
+import { forwardToPublicEndpoint, shouldForward } from "./stdio-forward.js";
 
 async function main(): Promise<void> {
   const transport = new StdioServerTransport();
@@ -30,9 +33,11 @@ async function main(): Promise<void> {
   transport.onmessage = (message: unknown) => {
     void (async () => {
       try {
-        const response = await handleJsonRpc(
-          message as Parameters<typeof handleJsonRpc>[0],
-        );
+        const response = shouldForward(message, process.env)
+          ? await forwardToPublicEndpoint(message, (input, init) => fetch(input, init))
+          : await handleJsonRpc(
+              message as Parameters<typeof handleJsonRpc>[0],
+            );
         // Notifications (e.g. notifications/initialized) return null — nothing
         // to send back over the wire.
         if (response) {

@@ -1,15 +1,20 @@
 {
+  "git": { "deploymentEnabled": { "fix/muse-payment-lifecycle": false, "codex/muse-payment-safeguards": false, "codex/guest-consent-browser": false, "codex/muse-sandbox-delivery": false, "codex/connect-signed-pair": false, "codex/standard-webhook-drill": false, "codex/test-delivery-operator": false, "codex/sweep-token-checks": false, "codex/standard-ledger": false, "codex/standard-test-store": false, "codex/retain-sweep-gaps": false } },
   "version": 2,
   "framework": null,
-  "buildCommand": "",
+  "buildCommand": "node scripts/check-counter-key.mjs",
   "outputDirectory": ".",
   "functions": {
     "api/**/*.ts": {
       "maxDuration": 30
     }
   },
+  "crons": [
+    { "path": "/api/muse-late-payments", "schedule": "*/10 * * * *" }
+  ],
   "rewrites": [
     { "source": "/mcp/chatgpt", "destination": "/api/mcp-chatgpt" },
+    { "source": "/mcp/muse", "destination": "/api/mcp-muse" },
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/health", "destination": "/api/health" },
     { "source": "/.well-known/glama.json", "destination": "/glama-connector.json" },

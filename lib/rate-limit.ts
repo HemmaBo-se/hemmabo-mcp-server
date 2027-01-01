@@ -5,9 +5,8 @@
  *   - It runs cleanly on Vercel serverless without bundler tweaks.
  *   - Upstash's REST surface is small and stable.
  *
- * Algorithm: fixed window. INCR a counter keyed by `prefix:bucket:windowStart`
- * and set EXPIRE on first increment. Cheap, accurate within ±1 window, and
- * Upstash bills per command — INCR is a single command.
+ * Algorithm: fixed window. Each pipeline increments one counter and requests
+ * a 65-second expiry. Anonymous callers share a per-IP budget across routes.
  *
  * Fail-open policy: if UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is
  * unset (local dev, tests, preview deploys without secrets), the limiter
@@ -17,6 +16,8 @@
  * Configuration (all env, all optional):
  *   UPSTASH_REDIS_REST_URL    e.g. https://us1-foo-12345.upstash.io
  *   UPSTASH_REDIS_REST_TOKEN  bearer token
+ *   RATE_LIMIT_COUNTER_KEY     32 random bytes, hex encoded, shared by anonymous routes
+ *   RATE_LIMIT_PSEUDONYM_KEY  optional independent server secret shared by all instances
  *   RATE_LIMIT_ANON_PER_MIN   default 60
  *   RATE_LIMIT_BEARER_PER_MIN default 200
  *   RATE_LIMIT_STRICT_PER_MIN default 5    (credential endpoints)
@@ -27,6 +28,7 @@
  * fallback so the limiter works without manual env-var aliasing.
  */
 
+import { createCipheriv, createHmac, hkdfSync } from "node:crypto";
 import { upstashBackend, warnIfUpstashMissingInProduction } from "./upstash-config.js";
 
 // Boot-check (policy A): keep fail-open, but if this is a production deployment
@@ -85,6 +87,29 @@ function safeIdentifier(id: string): string {
   return id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80);
 }
 
+// Anonymous requests across routes and server instances need the same opaque
+// Redis key within one minute. Wrap the 32-byte pseudonym with the standard
+// deterministic AES-256-KW primitive (RFC 3394 §2.2, default IV §2.2.3.1).
+// Only the counter and equality within this minute are visible to the store.
+// Never use a Redis credential for either key.
+function anonymousCounterKey(env: NodeJS.ProcessEnv, windowStart: number, bucket: string): string {
+  const secret = env.RATE_LIMIT_COUNTER_KEY?.trim();
+  if (!secret || !/^[a-f0-9]{64}$/i.test(secret)) throw new Error("Missing counter key");
+  const root = Buffer.from(secret, "hex");
+  const derive = (use: string) => Buffer.from(hkdfSync(
+    "sha256", root, "", `hemmabo:mcp:rl:v2:${use}`, 32,
+  ));
+  const macKey = env.RATE_LIMIT_PSEUDONYM_KEY?.trim() || derive("pseudonym");
+  const pseudonym = createHmac("sha256", macKey)
+    .update(`hemmabo:mcp:rl:anon:v1:${windowStart}:${bucket}`)
+    .digest();
+  const cipher = createCipheriv("id-aes256-wrap", derive("wrap"), Buffer.alloc(8, 0xa6));
+  const wrapped = Buffer.concat([cipher.update(pseudonym), cipher.final()]);
+  return `mcp:rl:anon:w1:${wrapped.toString("hex")}`;
+}
+
+let warnedCounterKey = false;
+
 /**
  * Check (and increment) the rate limit for `kind`+`identifier`.
  * Returns { ok: true } if the request is allowed, { ok: false, retryAfterSec }
@@ -108,8 +133,22 @@ export async function checkRateLimit(
   const limit = readLimit(env, kind);
   const now = (deps.now ?? Date.now)();
   const windowStart = Math.floor(now / WINDOW_MS) * WINDOW_MS;
-  const id = safeIdentifier(identifier) || "unknown";
-  const key = `mcp:rl:${kind}:${id}:${windowStart}`;
+  const bucket = safeIdentifier(identifier) || "unknown";
+  let key: string;
+  if (kind === "anon") {
+    try {
+      key = anonymousCounterKey(env, windowStart, bucket);
+    } catch {
+      // Preserve the existing outage policy. Never send an unwrapped fallback.
+      if (env.VERCEL_ENV === "production" && !warnedCounterKey) {
+        warnedCounterKey = true;
+        console.error('{"event":"anonymous_counter_key_unavailable","severity":"error","impact":"anonymous rate limit disabled"}');
+      }
+      return { ok: true };
+    }
+  } else {
+    key = `mcp:rl:${kind}:${bucket}:${windowStart}`;
+  }
 
   // Pipeline INCR + EXPIRE in a single round-trip. EXPIRE is idempotent —
   // setting it on every increment is fine (TTL just gets re-affirmed).
@@ -145,7 +184,7 @@ export async function checkRateLimit(
 }
 
 /**
- * Stable, low-PII identifier for an anonymous caller. Falls back to "unknown"
+ * Raw IP for local bucketing only. Falls back to "unknown"
  * when no IP-bearing header is present (e.g. local stdin tests).
  *
  * Vercel sets x-forwarded-for; the first comma-separated value is the client.

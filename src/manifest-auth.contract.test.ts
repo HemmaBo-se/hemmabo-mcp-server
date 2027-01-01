@@ -7,7 +7,7 @@ import serverCardHandler from "../api/server-card.js";
 import { SERVER_ICON_URL } from "../lib/server-metadata.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string };
-type Tool = { name: string; auth?: "none" | "bearer"; annotations?: { readOnlyHint?: boolean } };
+type Tool = { name: string; auth?: "none" | "bearer"; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
 type ServerCard = {
   serverInfo: {
     name: string;
@@ -36,7 +36,7 @@ function captureJson(handler: (req: any, res: any) => unknown): Promise<unknown>
 }
 
 describe("manifest per-tool auth contract", () => {
-  it("ANON_TOOLS contains the canonical 6 read-only tools", () => {
+  it("ANON_TOOLS contains the canonical 6 tools", () => {
     for (const name of [
       "hemmabo_search_properties",
       "hemmabo_check_availability",
@@ -104,11 +104,17 @@ describe("manifest per-tool auth contract", () => {
     assert.equal(serverJson.icons[0].mimeType, "image/png");
   });
 
+  // auth:none means read-only, with one named exception: since
+  // hemmabo-smart-stays #4039 vrp_get_verified_stay_offer's host node may store
+  // the signed price until the offer expires. Its own offer endpoint is a
+  // public GET, so the tool stays anonymous; it must stay non-destructive.
   it("anon manifest entries match readOnlyHint annotation", async () => {
     const body = (await captureJson(serverCardHandler as never)) as { tools: Tool[] };
     for (const t of body.tools) {
       if (t.auth === "none") {
-        assert.equal(t.annotations?.readOnlyHint, true, `tool ${t.name} declares auth:none but is not read-only`);
+        const expected = t.name !== "vrp_get_verified_stay_offer";
+        assert.equal(t.annotations?.readOnlyHint, expected, `tool ${t.name} declares auth:none; readOnlyHint must be ${expected}`);
+        assert.equal(t.annotations?.destructiveHint, false, `tool ${t.name} declares auth:none and must not be destructive`);
       }
     }
   });

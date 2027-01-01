@@ -5,7 +5,7 @@
     "kingen1"
   ],
   "name": "HemmaBo",
-  "version": "7.1.1",
+  "version": "7.1.9",
   "license": "Apache-2.0",
   "description": "Vacation rental software. A signed stay offer on the host's own domain. Use this when a vacation rental host wants booking software on the host's own domain, or when a stay offer must be verified against that domain. Returns an Ed25519-signed offer (VRP) and the host's direct booking URL. The guest books and pays the host. Do not use to compare hosts or prices. Compatible agents can discover a host domain, verify a signed stay offer, and send the guest to that domain to book. Host nodes own booking lifecycles; Stripe owns payment facts. HemmaBo implements Vacation Rental Protocol (VRP). The spec lives at https://vacationrentalprotocol.com — not here. HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools. Host-domain signed verified stay offers. Not an OTA. Not a marketplace.",
   "homepage": "https://www.hemmabo.com",
@@ -495,7 +495,7 @@
     },
     {
       "name": "vrp_get_verified_stay_offer",
-      "description": "Use this tool for the final, host-signed price and booking link for exact dates — the only numbers an agent may quote. For a bare availability yes/no on a propertyId, hemmabo_check_availability is lighter and sufficient. Fetch, verify, and render a live host-domain signed VRP stay offer for exact dates and guest count. Verifies the Ed25519 compact JWS against the domain JWKS and returns the ChatGPT widget data, live availability, exact host-source price, booking rules, freshness status, citation permission, and signed direct host-domain booking URL. This is read-only and must not lock a quote, create a booking or collect guest details. Booking and payment happen only on the host's own domain, at the signed direct_booking_url. The agent never books, pays, cancels or changes a booking.",
+      "description": "Use this tool for the final, host-signed price and booking link for exact dates — the only numbers an agent may quote. For a bare availability yes/no on a propertyId, hemmabo_check_availability is lighter and sufficient. Fetch, verify, and render a live host-domain signed VRP stay offer for exact dates and guest count. Verifies the Ed25519 compact JWS against the domain JWKS and returns the ChatGPT widget data, live availability, exact host-source price, booking rules, freshness status, citation permission, and signed direct host-domain booking URL. The host's system may store the quoted price and keep it for a booking on the host's own site until the offer's valid_until; this does not reserve the dates, create a booking or take payment, and the agent must not collect guest details. Booking and payment happen only on the host's own domain, at the signed direct_booking_url. The agent never books, pays, cancels or changes a booking.",
       "inputSchema": {
         "type": "object",
         "properties": {

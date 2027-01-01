@@ -223,6 +223,41 @@ describe("Core §7:520: the signed canonical_domain is the fetched domain, as wr
     assert.equal((parsed.official_offer_summary as Json).direct_booking_url, `https://${DOMAIN}/book?offer=t1`);
   });
 
+  it("keeps the signed property_id on a node without a local id alias", async () => {
+    const parsed = await assertQuoteable(serveNode());
+    const property = (parsed.official_offer_summary as Json).property as Json;
+    assert.equal(property.property_id, "p1");
+    assert.equal(property.id, null);
+  });
+
+  it("refuses a property on another domain even when its ID matches", async () => {
+    await assertRefused(serveNode(p => { p.property = { property_id: "p1", domain: "other.example" }; }));
+  });
+
+  it("uses the verified canonical domain for a property on the www host", async () => {
+    const parsed = await assertQuoteable(serveNode(p => { p.property = { property_id: "p1", domain: "www." + DOMAIN }; }));
+    const property = (parsed.official_offer_summary as Json).property as Json;
+    assert.equal(property.domain, DOMAIN);
+  });
+
+  it("preserves opaque property identifiers as signed, including a matching alias", async () => {
+    const id = " 01-Room/A ";
+    const parsed = await assertQuoteable(serveNode(p => { p.property = { property_id: id, id }; }));
+    const property = (parsed.official_offer_summary as Json).property as Json;
+    assert.equal(property.property_id, id);
+    assert.equal(property.id, id);
+  });
+
+  for (const property of [
+    undefined, {}, { id: "p1" }, { property_id: "" }, { property_id: 1 },
+    { property_id: "p1", id: "P1" }, { property_id: "p1", id: "p1 " },
+    { property_id: "p1", id: null }, { property_id: "p1", id: "p2" },
+  ]) {
+    it(`refuses a missing, malformed or conflicting property identity: ${JSON.stringify(property)}`, async () => {
+      await assertRefused(serveNode(p => { p.property = property; }));
+    });
+  }
+
   it("control: a booking URL on www. + the domain is still a node URL (§2, §5.1); the signed canonical_domain stays the bare domain", async () => {
     const url = `https://www.${DOMAIN}/book?offer=t1`;
     const parsed = await assertQuoteable(serveNode((payload) => { payload.booking = { direct_booking_url: url }; }));

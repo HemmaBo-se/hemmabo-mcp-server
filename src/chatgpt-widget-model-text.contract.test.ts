@@ -1,15 +1,17 @@
 import { afterEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { handleJsonRpc } from "../api/mcp.js";
+import { parseFragment } from "parse5";
+import { runInNewContext } from "node:vm";
+import { handleJsonRpc, readResource } from "../api/mcp.js";
 import { CHATGPT_WIDGET_MODEL_LINE, HEMMABO_ALL_WIDGET_URIS, HEMMABO_NATIVE_WIDGET_URI } from "../lib/apps-widget.js";
-import { CHATGPT_WIDGET_TOOL_NAMES, WIDGET_PAYLOAD_META_KEY } from "../lib/chatgpt-surface.js";
+import { CHATGPT_NO_HOLD_CLAIM, CHATGPT_WIDGET_TOOL_NAMES, WIDGET_PAYLOAD_META_KEY } from "../lib/chatgpt-surface.js";
+import { GUEST_MESSAGE_LANGUAGES, bookableGuestMessage, formatGuestTotal, guestMessageLanguage } from "../lib/chatgpt-guest-message.js";
 import { BLOCKED_AGENT_CLAIMS } from "../lib/vrp.js";
 import { primeHostOwnedLists } from "../lib/host-owned-lists.js";
 
 // VRP Core §2: the verifier reads the Public Suffix List and ICANN's gTLD list;
 // these fetch mocks answer 404 for them, so the lists are seeded here.
-primeHostOwnedLists({ icannRules: ["com", "se", "si"], specification13Tlds: [] });
 
 // ADR 0020. A tool result outranks the server instructions, so on
 // /mcp/chatgpt a widget tool's result must not order the model to present
@@ -48,7 +50,8 @@ function jsonResponse(value: unknown): Response {
 }
 
 /** A host node that signs one available two-night offer. */
-function mockHostNode(): void {
+function mockHostNode(overrides: Record<string, unknown> = {}): void {
+  primeHostOwnedLists({ icannRules: ["com", "se", "si"], specification13Tlds: [] });
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const jwk = { ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>), kid: "test-key", alg: "EdDSA", use: "sig" };
   const offer = {
@@ -59,7 +62,7 @@ function mockHostNode(): void {
     generated_at: new Date().toISOString(),
     valid_until: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     request: { check_in: "2027-02-14", check_out: "2027-02-16", nights: 2, guests: 2 },
-    property: { id: "prop-test", name: "Test Stay", domain: DOMAIN },
+    property: { property_id: "prop-test", name: "Test Stay", domain: DOMAIN },
     availability: { available: true, source: "official_host_domain", reason: null },
     price: {
       currency: "EUR",
@@ -80,6 +83,7 @@ function mockHostNode(): void {
     rules: { pets: "allowed", refund_schedule: [{ hours_before_checkin: 24, refund_percent: 100 }], minimum_guest_age: 21 },
     terms: { policy_claims: { affirmed: ["pets_dogs"], negated: ["pets_cats"] }, service_included: ["wifi"], service_not_included: [] },
     agent_permission: { may_quote_as_official_direct_offer: true },
+    ...overrides,
   };
   const jws = compactJws(offer, privateKey);
   mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
@@ -112,19 +116,24 @@ function mockHostNode(): void {
   });
 }
 
-async function callOffer(ctx: typeof CTX_CHATGPT | typeof CTX_FULL): Promise<CallResult> {
-  mockHostNode();
+async function requestOffer(ctx: typeof CTX_CHATGPT | typeof CTX_FULL, language?: string): Promise<CallResult> {
   const res = (await handleJsonRpc(
     {
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "vrp_get_verified_stay_offer", arguments: { domain: DOMAIN, checkIn: "2027-02-14", checkOut: "2027-02-16", guests: 2 } },
+      params: { name: "vrp_get_verified_stay_offer", arguments: { domain: DOMAIN, checkIn: "2027-02-14", checkOut: "2027-02-16", guests: 2, ...(language ? { language } : {}) } },
     },
     ctx,
   )) as unknown as { result: CallResult };
-  assert.notEqual(res.result.isError, true, res.result.content?.[0]?.text);
   return res.result;
+}
+
+async function callOffer(ctx: typeof CTX_CHATGPT | typeof CTX_FULL, language?: string): Promise<CallResult> {
+  mockHostNode();
+  const result = await requestOffer(ctx, language);
+  assert.notEqual(result.isError, true, result.content?.[0]?.text);
+  return result;
 }
 
 /** Every string the model reads: content text, structuredContent keys and values. */
@@ -148,13 +157,15 @@ function modelVisible(result: CallResult): Array<[path: string, text: string]> {
 function isBlockedClaim(path: string, text: string): boolean {
   return /^structuredContent\.blocked_claims\[\d+\]$/.test(path)
     && text.startsWith("Do not ")
-    && (BLOCKED_AGENT_CLAIMS as readonly string[]).includes(text);
+    && ([...BLOCKED_AGENT_CLAIMS, CHATGPT_NO_HOLD_CLAIM] as readonly string[]).includes(text);
 }
 
 describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
   it("the stay offer gives the model one line and a short summary: no presentation orders, no image URLs", async () => {
     const result = await callOffer(CTX_CHATGPT);
-    assert.deepEqual(result.content, [{ type: "text", text: CHATGPT_WIDGET_MODEL_LINE }]);
+    const message = bookableGuestMessage({ language: "en", name: "Test Stay", guests: 2, total: 900, currency: "EUR" });
+    assert.deepEqual(result.content, [{ type: "text", text: `${message}\n\n${CHATGPT_WIDGET_MODEL_LINE}` }]);
+    assert.equal(result.structuredContent?.guest_message, message);
     for (const [path, text] of modelVisible(result)) {
       if (!isBlockedClaim(path, text)) assert.doesNotMatch(text, PRESENTATION_ORDER, `${path} orders the model to present: ${text}`);
       assert.doesNotMatch(text, IMAGE_URL, `${path} hands the model an image URL: ${text}`);
@@ -164,11 +175,48 @@ describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
       assert.equal(key in summary, false, `${key} must not reach the model on /mcp/chatgpt`);
     }
     assert.equal(summary.verified, true);
-    assert.deepEqual(summary.property, { name: "Test Stay" });
+    assert.deepEqual(summary.property, { property_id: "prop-test", name: "Test Stay" });
     assert.deepEqual(summary.price, { currency: "EUR", exact: true, total: 900 });
     assert.equal(summary.direct_booking_url, `https://${DOMAIN}/book?offer=test`);
     assert.ok((summary.facts as Record<string, unknown>).policy_claims, "facts for follow-up questions stay");
-    assert.deepEqual(summary.blocked_claims, [...BLOCKED_AGENT_CLAIMS]);
+    assert.deepEqual(summary.blocked_claims, [...BLOCKED_AGENT_CLAIMS, CHATGPT_NO_HOLD_CLAIM]);
+  });
+
+  it("a bookable offer gives the guest a short message in each of the twelve languages, with the card's total", async () => {
+    for (const language of GUEST_MESSAGE_LANGUAGES) {
+      const result = await callOffer(CTX_CHATGPT, language);
+      const message = result.structuredContent?.guest_message;
+      assert.equal(typeof message, "string", `${language}: no guest_message`);
+      const text = message as string;
+      assert.ok(text.includes("Test Stay"), `${language}: the stay's name`);
+      assert.ok(text.includes(formatGuestTotal(900, "EUR", language)), `${language}: the card's total, formatted as the card formats it: ${text}`);
+      assert.equal(result.content[0]!.text.startsWith(text), true, `${language}: the message opens the model's text`);
+      assert.doesNotMatch(text, /confirm|bekräft|bestätig|bevestig|confirm|bekræft|bekreft|vahvist|conferm|potwierdz|reserv|held|hålls|book(ed|ing)? (has|is) made|\d{1,2}:\d{2}/i,
+        `${language}: no booking, hold or expiry time: ${text}`);
+      assert.doesNotMatch(text, PRESENTATION_ORDER, `${language}: ${text}`);
+    }
+    assert.equal(guestMessageLanguage("nb-NO"), "no");
+    assert.equal(guestMessageLanguage("xx"), "en");
+  });
+
+  it("the guest message follows the guest count in each language's plural forms", () => {
+    const de = (guests: number) => bookableGuestMessage({ language: "de", name: "Lakeview Home", guests, total: 5400, currency: "SEK" });
+    assert.equal(de(2), `Lakeview Home ist für diese Daten verfügbar. Der verifizierte Gesamtpreis für 2 Gäste beträgt ${formatGuestTotal(5400, "SEK", "de")}.`);
+    assert.match(de(1) ?? "", /für 1 Gast beträgt/);
+    const pl = (guests: number) => bookableGuestMessage({ language: "pl", name: "X", guests, total: 1, currency: "EUR" }) ?? "";
+    assert.match(pl(1), /dla 1 gościa/);
+    assert.match(pl(5), /dla 5 gości/);
+    const ar = (guests: number) => bookableGuestMessage({ language: "ar", name: "X", guests, total: 1, currency: "EUR" }) ?? "";
+    assert.match(ar(1), /ضيف واحد/);
+    assert.match(ar(2), /ضيفين/);
+    assert.equal(bookableGuestMessage({ language: "de", name: "", guests: 2, total: 1, currency: "SEK" }), null, "no name, no message");
+  });
+
+  it("an offer that is not bookable carries no guest message and no total", async () => {
+    mockHostNode({ availability: { available: false, source: "official_host_domain", reason: "not_available" } });
+    const result = await requestOffer(CTX_CHATGPT, "de");
+    assert.equal(result.structuredContent?.guest_message, undefined);
+    assert.doesNotMatch(result.content[0]!.text, /verfügbar\. Der verifizierte/);
   });
 
   it("the widget still gets the full offer, photos included, only in _meta", async () => {
@@ -177,6 +225,8 @@ describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
     assert.equal(full.widget_media.images[0].url.startsWith(PHOTO), true);
     assert.ok(full.guest_welcome, "the widget payload is the unshaped result");
     assert.equal(result._meta?.["openai/outputTemplate"], HEMMABO_NATIVE_WIDGET_URI);
+    assert.equal(result._meta?.["ui/resourceUri"], HEMMABO_NATIVE_WIDGET_URI);
+    assert.deepEqual(result._meta?.ui, { resourceUri: HEMMABO_NATIVE_WIDGET_URI });
   });
 
   it("/mcp is not shaped", async () => {
@@ -228,4 +278,155 @@ describe("ChatGPT widget surface: what the model reads (ADR 0020)", () => {
       assert.ok(html.includes(`"${WIDGET_PAYLOAD_META_KEY}"`), `${uri} must read the full offer from _meta`);
     }
   });
+});
+
+function openGuestCard(accepted: CallResult) {
+  const uri = String(accepted._meta?.["openai/outputTemplate"]);
+  const html = readResource(uri)!.contents[0].text;
+  const script = parseFragment(html).childNodes.find(node => node.nodeName === "script");
+  assert.ok(script && "childNodes" in script);
+  const source = script.childNodes[0];
+  assert.ok(source && "value" in source);
+  const window = Object.assign(new EventTarget(), {
+    openai: { toolResponseMetadata: accepted._meta },
+    parent: { postMessage() {} },
+  });
+  // textContent replaces child elements, including links, in a real DOM.
+  const root = { innerHTML: "", set textContent(s: string) { this.innerHTML = s; }, querySelectorAll: () => [] };
+  const document = { getElementById: (id: string) => id === "root" ? root : null };
+  runInNewContext(source.value, { window, document, URL, Date, setTimeout, clearTimeout });
+  const deliver = (result: Partial<CallResult>) => window.dispatchEvent(Object.assign(new Event("message"), {
+    data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: result }, source: window.parent,
+  }));
+  return { root, deliver };
+}
+
+it("keeps the selected room when a previous room has identical dates, price, link and expiry", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2027, 1, 1) });
+  mockHostNode({ property: { property_id: "B", name: "Room B" } });
+  const previous = await requestOffer(CTX_CHATGPT);
+  mockHostNode({ property: { property_id: "A", name: "Room A" } });
+  const current = await requestOffer(CTX_CHATGPT);
+  const { deliver, root } = openGuestCard(current);
+  deliver(previous);
+  assert.match(root.innerHTML, /Room B/);
+  deliver({ ...current, _meta: previous._meta });
+  assert.match(root.innerHTML, /Room A/);
+  assert.doesNotMatch(root.innerHTML, /Room B/);
+  assert.ok(!root.innerHTML.includes(PHOTO), "no photo from the previous room");
+  deliver(current);
+  assert.ok(root.innerHTML.includes(PHOTO), "same-room metadata is still shown");
+  assert.match(root.innerHTML, /id="bookLink"/);
+});
+
+for (const ctx of [CTX_CHATGPT, CTX_FULL]) {
+  it(ctx.surface + " only presents a current, bookable offer across consecutive results", async t => {
+    const now = Date.UTC(2027, 1, 1);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+    mockHostNode();
+    const accepted = await requestOffer(ctx);
+    assert.notEqual(accepted.isError, true, accepted.content[0].text);
+    const { deliver, root } = openGuestCard(accepted);
+    const assertBlocked = (reason: RegExp) => {
+      assert.match(root.innerHTML, reason);
+      assert.doesNotMatch(root.innerHTML, /id="bookLink"|id="verifySeal"|900|href=/);
+    };
+    deliver(accepted);
+    assert.match(root.innerHTML, /id="verifySeal"/);
+    assert.match(root.innerHTML, /class="price">[^<]*900/);
+    assert.ok(root.innerHTML.includes('href="https://' + DOMAIN + '/book?offer=test"'));
+    t.mock.timers.tick(600_000);
+    assertBlocked(/expired/i);
+
+    const expired = await requestOffer(ctx);
+    assert.equal(expired.isError, true);
+    deliver(expired);
+    assertBlocked(/expired/i);
+    assert.doesNotMatch(expired.content[0].text, /900 EUR|book\?offer=test/);
+
+    mockHostNode();
+    const renewed = await requestOffer(ctx);
+    deliver(renewed);
+    assert.match(root.innerHTML, /id="bookLink"/);
+
+    for (const [override, reason] of [
+      [{ agent_permission: { may_quote_as_official_direct_offer: false } }, /not allowed/i],
+      [{ booking: {} }, /booking link/i],
+    ] as const) {
+      mockHostNode(override);
+      const denied = await requestOffer(ctx);
+      assert.notEqual(denied.isError, true);
+      assert.doesNotMatch(JSON.stringify([denied.content, denied.structuredContent]), /"total":900|book\?offer=test/);
+      const summary = (denied.structuredContent?.official_offer_summary ?? denied.structuredContent) as Record<string, unknown>;
+      assert.equal(summary.bookable, false);
+      assert.ok(summary.direct_booking_url == null);
+      assert.ok((summary.price as Record<string, unknown> | undefined)?.total == null);
+      if (ctx.surface === "chatgpt") assert.match(denied.content[0].text, reason);
+      deliver(denied);
+      assertBlocked(reason);
+      // Cached success metadata must not replace a newer refusal.
+      deliver({ ...denied, _meta: renewed._meta });
+      assertBlocked(reason);
+    }
+    deliver({ structuredContent: { ...renewed.structuredContent, official_offer_summary: undefined,
+      bookable: undefined, valid_until: new Date(Date.now() + 600_000).toISOString() }, _meta: renewed._meta });
+    assertBlocked(/could not be confirmed/i);
+  });
+}
+
+for (const [currency, digits, signed, expected, minorUnit] of [
+  ["JPY", 0, 30000, 30000, true],
+  ["EUR", 2, 29150, 291.50, true],
+  ["KWD", 3, 12345, 12.345, true],
+  ["IQD", 3, 12345, 12.345, true],
+  ["CLF", 4, 12345, 1.2345, true],
+  ["SEK", 2, 250000, 250000, false],
+] as const) {
+  it(`both model views and served cards keep the signed ${currency} price`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2027, 1, 1) });
+    const divisor = minorUnit ? 10 ** digits : 1;
+    const price = {
+      currency, minor_unit: minorUnit, exact: true, agent_total: signed, total: signed, public_total: signed + 1,
+      breakdown: [{ nightly_rate: signed + 1 }],
+      adjustments: [{ amount: -1 }],
+      reconciliation: { nightly_subtotal: signed + 1, adjustments_total: -1, computed_total: signed, matches_quoted_total: true },
+    };
+    mockHostNode({ price });
+    const displayDigits = Number.isInteger(expected) ? 0 : digits;
+    const formatted = new Intl.NumberFormat("en-GB", {
+      style: "currency", currency, minimumFractionDigits: displayDigits, maximumFractionDigits: displayDigits,
+    }).format(expected);
+    for (const ctx of [CTX_CHATGPT, CTX_FULL]) {
+      const result = await requestOffer(ctx, "en");
+      assert.notEqual(result.isError, true, result.content[0].text);
+      assert.deepEqual((result._meta?.offer as { price: unknown }).price, price);
+      if (ctx.surface === "full") {
+        const full = JSON.parse(result.content[0].text);
+        const summary = full.official_offer_summary.price;
+        assert.equal(summary.total, expected);
+        assert.equal(summary.public_total, (signed + 1) / divisor);
+        assert.equal(summary.breakdown[0].nightly_rate, (signed + 1) / divisor);
+        assert.equal(summary.adjustments[0].amount, -1 / divisor);
+        assert.equal(summary.reconciliation.computed_total, expected);
+        assert.equal(summary.reconciliation.nightly_subtotal, (signed + 1) / divisor);
+        assert.equal(summary.reconciliation.adjustments_total, -1 / divisor);
+        assert.ok(full.agent_citation.agent_message.endsWith(formatted + "."));
+      } else {
+        assert.deepEqual(result.structuredContent?.price, { total: expected, currency, exact: true });
+      }
+      const { root, deliver } = openGuestCard(result);
+      deliver(result);
+      assert.ok(root.innerHTML.includes('class="price">' + formatted + '</span>'), formatted);
+    }
+  });
+}
+
+it("withholds the offer when a signed minor-unit amount has no defined denomination", async () => {
+  for (const currency of ["ZZZ", "XAU"]) {
+    mockHostNode({ price: { currency, minor_unit: true, total: 30000, exact: true } });
+    const result = await requestOffer(CTX_CHATGPT);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /no known ISO 4217 minor unit/);
+    assert.doesNotMatch(result.content[0].text, /30000|book\?offer=/);
+  }
 });

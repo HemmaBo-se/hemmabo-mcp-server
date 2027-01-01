@@ -22,18 +22,27 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildPropertySignals, formatAmenityLabel } from "../lib/tools-base.js";
 import { amenitiesFromDiscovery } from "../lib/vrp.js";
+import { NO_POLICY_FACTS, type PolicyFacts } from "../lib/search-requirements.js";
+
+/** Claims and policy answers for one node (2026-12-17: policy signals come from these, never the old checkbox). */
+const claimsOf = (affirmed: string[], negated: string[] = []) => ({
+  affirmed: new Set(affirmed),
+  negated: new Set(negated),
+  known: new Set([...affirmed, ...negated]),
+});
+const policyOf = (p: Partial<PolicyFacts>): PolicyFacts => ({ ...NO_POLICY_FACTS, ...p });
 
 describe("formatAmenityLabel — no raw snake_case token reaches a guest surface", () => {
   it("formats canonical tokens as human labels", () => {
     assert.equal(formatAmenityLabel("hot_tub"), "Hot tub");
-    assert.equal(formatAmenityLabel("crib_available"), "Crib available");
+    assert.equal(formatAmenityLabel("crib_available"), "Crib");
     assert.equal(formatAmenityLabel("fireplace"), "Fireplace");
   });
 
   it("keeps the initialism special-cases", () => {
     assert.equal(formatAmenityLabel("wifi"), "WiFi");
-    assert.equal(formatAmenityLabel("ev_charging"), "EV charging");
-    assert.equal(formatAmenityLabel("bbq"), "BBQ");
+    assert.equal(formatAmenityLabel("ev_charging"), "EV charger");
+    assert.equal(formatAmenityLabel("bbq"), "BBQ/Grill");
     assert.equal(formatAmenityLabel("tv"), "TV");
   });
 
@@ -52,20 +61,20 @@ describe("formatAmenityLabel — no raw snake_case token reaches a guest surface
 describe("formatAmenityLabel(token, language) — 2026-07-26 fix: widget amenity row was English-only", () => {
   it("REGRESSION: a guest recording showed 'Breakfast included · EV charging · … · WiFi' inside an otherwise-Swedish card — the formatter never saw the requested language", () => {
     assert.equal(formatAmenityLabel("wifi", "sv"), "WiFi");
-    assert.equal(formatAmenityLabel("hot_tub", "sv"), "Spabad");
-    assert.equal(formatAmenityLabel("breakfast_included", "sv"), "Frukost ingår");
-    assert.equal(formatAmenityLabel("ev_charging", "sv"), "Elbilsladdning");
+    assert.equal(formatAmenityLabel("hot_tub", "sv"), "Spabad / Badtunna");
+    assert.equal(formatAmenityLabel("breakfast_included", "sv"), "Frukost");
+    assert.equal(formatAmenityLabel("ev_charging", "sv"), "Laddare för elbil");
     assert.equal(formatAmenityLabel("garden", "sv"), "Trädgård");
     assert.equal(formatAmenityLabel("terrace", "sv"), "Terrass");
-    assert.equal(formatAmenityLabel("grill", "sv"), "Grill");
+    assert.equal(formatAmenityLabel("grill", "sv"), "Grillplats");
   });
 
   it("also translates to German/French/Danish/Dutch/Norwegian when a real translation exists", () => {
     assert.equal(formatAmenityLabel("hot_tub", "de"), "Whirlpool");
-    assert.equal(formatAmenityLabel("hot_tub", "fr"), "Jacuzzi");
-    assert.equal(formatAmenityLabel("hot_tub", "da"), "Boblebad");
-    assert.equal(formatAmenityLabel("hot_tub", "nl"), "Jacuzzi");
-    assert.equal(formatAmenityLabel("hot_tub", "no"), "Boblebad");
+    assert.equal(formatAmenityLabel("hot_tub", "fr"), "Bain à remous");
+    assert.equal(formatAmenityLabel("hot_tub", "da"), "Boblebad / Badekar");
+    assert.equal(formatAmenityLabel("hot_tub", "nl"), "Jacuzzi / Bubbelbad");
+    assert.equal(formatAmenityLabel("hot_tub", "no"), "Boblebad / Badekar");
   });
 
   it("omitting language, or passing 'en', keeps today's English behaviour byte-for-byte", () => {
@@ -76,11 +85,23 @@ describe("formatAmenityLabel(token, language) — 2026-07-26 fix: widget amenity
     }
   });
 
-  it("a token with no ported translation falls back to the English label — never a guess", () => {
-    // sound_system has no reviewed translation anywhere in the codebase yet;
-    // a fix here must never invent one.
-    assert.equal(formatAmenityLabel("sound_system", "sv"), "Sound system");
-    assert.equal(formatAmenityLabel("sound_system", "de"), "Sound system");
+  it("a token with no platform label falls back to the English humanizer — never a guess", () => {
+    // sound_system now has its platform label (smart-stays amenity-labels.ts);
+    // a token the platform table does not know still gets no invented translation.
+    assert.equal(formatAmenityLabel("sound_system", "sv"), "Ljudanläggning");
+    assert.equal(formatAmenityLabel("rooftop_cinema", "sv"), "Rooftop cinema");
+    assert.equal(formatAmenityLabel("rooftop_cinema", "de"), "Rooftop cinema");
+  });
+
+  it("every guest language gets the platform label (twelve languages)", () => {
+    for (const lang of ["sv", "en", "de", "fr", "da", "no", "fi", "nl", "es", "it", "pl", "ar"]) {
+      for (const key of ["hot_tub", "breakfast_included", "ev_charging", "sound_system", "garden", "grill", "terrace", "wifi", "towels_included", "parking"]) {
+        const label = formatAmenityLabel(key, lang);
+        assert.ok(label && !label.includes("_"), `${key} ${lang}`);
+      }
+    }
+    assert.equal(formatAmenityLabel("hot_tub", "ar"), "حوض استحمام ساخن");
+    assert.equal(formatAmenityLabel("hot_tub", "nb-NO"), formatAmenityLabel("hot_tub", "no"));
   });
 
   it("an unsupported language code falls back to English, not a crash", () => {
@@ -119,7 +140,7 @@ describe("amenitiesFromDiscovery — the widget/offer amenity list", () => {
       { amenities: ["wifi", "hot_tub", "garden", "ev_charging"] },
       "sv",
     );
-    assert.deepEqual(labels, ["WiFi", "Spabad", "Trädgård", "Elbilsladdning"]);
+    assert.deepEqual(labels, ["WiFi", "Spabad / Badtunna", "Trädgård", "Laddare för elbil"]);
   });
 });
 
@@ -147,18 +168,29 @@ describe("buildPropertySignals — canonical tokens, not DB column names", () =>
   });
 
   it("outdoor_smoking_only suppresses the contradictory smoking_allowed", () => {
+    // 2026-12-17: from the host's two smoking claims, not the old checkboxes.
     const signals = buildPropertySignals(
       { smoking_allowed: true, outdoor_smoking_only: true },
-      noClaims,
+      claimsOf(["smoking_outdoor"], ["smoking_indoor"]),
+      policyOf({ smokingPolicy: "outdoor_only" }),
     );
     assert.ok(signals);
     assert.deepEqual(signals.policies, ["outdoor_smoking_only"]);
   });
 
   it("smoking_allowed alone still emits (nothing to contradict)", () => {
-    const signals = buildPropertySignals({ smoking_allowed: true }, noClaims);
+    const signals = buildPropertySignals(
+      {},
+      claimsOf(["smoking_outdoor", "smoking_indoor"]),
+      policyOf({ smokingPolicy: "allowed" }),
+    );
     assert.ok(signals);
     assert.deepEqual(signals.policies, ["smoking_allowed"]);
+  });
+
+  it("2026-12-17: the old smoking checkboxes alone are not a host answer and are not returned", () => {
+    const signals = buildPropertySignals({ smoking_allowed: true, outdoor_smoking_only: true }, noClaims, policyOf({}));
+    assert.equal(signals?.policies, undefined);
   });
 });
 
@@ -173,10 +205,12 @@ describe("buildPropertySignals — explicit host NOs (LS-1)", () => {
         negated: new Set(["pets_cats"]),
         known: new Set(["pets_dogs", "pets_cats"]),
       },
+      policyOf({ petPolicy: "allowed" }),
     );
     assert.ok(signals);
     assert.deepEqual(signals.policies_negated, ["pets_cats"]);
-    assert.deepEqual(signals.policies.sort(), ["allows_dogs", "allows_pets"]);
+    // pet_friendly is the older name of allows_pets: the same answer.
+    assert.deepEqual(signals.policies.sort(), ["allows_dogs", "allows_pets", "pet_friendly"]);
   });
 
   it("non-policy negations (piano) do NOT leak into policies_negated", () => {
@@ -196,15 +230,18 @@ describe("buildPropertySignals — explicit host NOs (LS-1)", () => {
     const signals = buildPropertySignals(
       { allows_pets: true },
       { affirmed: new Set<string>(), negated: new Set<string>(), known: new Set<string>() },
+      policyOf({ petPolicy: "allowed" }),
     );
     assert.ok(signals);
     assert.equal("policies_negated" in signals, false);
   });
 
-  it("no claims at all (un-migrated node) → signals unchanged, no crash", () => {
+  it("no claims and no policy answer (un-migrated node) → the old pets checkbox is not shown as a yes, no crash", () => {
+    // 2026-12-17: before, allows_pets came from the checkbox and could not be
+    // sent back as a requirement; now only the host's pet policy decides.
     const signals = buildPropertySignals({ allows_pets: true }, undefined);
-    assert.ok(signals);
-    assert.equal("policies_negated" in signals, false);
+    assert.equal(signals?.policies, undefined);
+    assert.equal(signals !== null && "policies_negated" in signals, false);
   });
 });
 

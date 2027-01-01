@@ -16,8 +16,10 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { parseDate } from "./vrp-offer-rules.js";
 import { resolveQuote } from "./pricing.js";
 import { checkAvailability, resolveEffectiveMinNights, type BufferNights } from "./availability.js";
+import { checkMuseCalendar, MUSE_PROPERTY_FIELDS, hostDomain } from "./muse-calendar.js";
 import { DEFAULT_MIN_NIGHTS, nightsBetween, minNightsRefusalReason } from "./availability-core.js";
 import {
   checkIcalImportFreshness,
@@ -27,19 +29,47 @@ import {
 } from "./ical-freshness.js";
 import { ID_BATCH, readAllInOrder } from "./read-all.js";
 import { normalizeCountryToIso } from "./geo-directional-core.js";
+import { claimKeysAnswered, normalizeAmenityRequirement } from "./amenity-requirements.js";
 import {
-  canonicalAmenityClaimKey,
-  meetsAmenityConditions,
-  parseAmenityRequirements,
-  requiredAmenityFacts,
-} from "./amenity-requirements.js";
+  NO_POLICY_FACTS,
+  RULE_REPLACED_COLUMNS,
+  describeTerms,
+  meetsSearchTerms,
+  missesOnlyOnConditional,
+  parseSearchTerms,
+  policyFactsFromRows,
+  resolveTerm,
+  termFacts,
+  termState,
+  termsNeedPolicy,
+  type PolicyFacts,
+} from "./search-requirements.js";
+import { localizedAmenityLabel } from "./amenity-labels.js";
 import { resolveDirectionalTarget, propertyResolvesToRegion } from "./geo-directional-query.js";
+import {
+  bareKey,
+  countryIsoFromName,
+  countryIsoFromText,
+  subdivisionCode,
+  subdivisionMatchNames,
+} from "./subdivision-names.js";
+import {
+  cityMatchNames,
+  cityNameKey,
+  nearbyCityPhrase,
+  nearbyDistanceKm,
+  NEARBY_RADIUS_KM,
+  resolveNearbyCity,
+} from "./city-names.js";
+import type { CityNamesData } from "./city-names-data.js";
 
 export interface ToolClients {
   /** Service-role client — bypasses RLS. Required for bookings reads + all writes. */
   supabase: SupabaseClient;
   /** Anon client — subject to RLS. Used for published property/snapshot reads. */
   reader: SupabaseClient;
+  /** Set by the Muse transport only. Never read from tool arguments. */
+  discoveryOnly?: boolean;
 }
 
 // ── Discovery signals: canonical, language-independent amenity / policy / suitability /
@@ -133,6 +163,11 @@ const AMENITY_LABEL_TRANSLATIONS: Record<string, Record<string, string>> = {
 export function formatAmenityLabel(token: string, language?: string): string {
   const t = String(token || "").trim();
   if (!t) return "";
+  // The platform's twelve-language table first (lib/amenity-labels.ts), the
+  // same words the host's own pages use; the older tables below only for a
+  // key that table does not know.
+  const platform = localizedAmenityLabel(t, language || "en");
+  if (platform) return platform;
   const lang = String(language || "").trim().toLowerCase().slice(0, 2);
   if (lang && lang !== "en") {
     const translated = AMENITY_LABEL_TRANSLATIONS[t.toLowerCase()]?.[lang];
@@ -255,18 +290,45 @@ function signalIsOn(
     if (token && claims && claims.known.has(token)) {
       return claims.affirmed.has(token);
     }
+  } else if (claims && claims.known.has(col)) {
+    // A policy / suitability / setting name the host has answered in the
+    // ledger (long_term_stays, near_beach, lakeside …): the answer decides,
+    // as for amenities, so the signal matches the requirement.
+    return claims.affirmed.has(col);
   }
   return row[col] === true;
+}
+
+/**
+ * A policy / suitability / setting name the search resolver also accepts as
+ * a requirement (search-requirements.ts) is returned only when that rule
+ * says yes for this node, from the host's own answers, never from the old
+ * checkbox. So every such signal can be sent back as a requirement with the
+ * same answer. Without the policy facts (`policy` undefined: not read, or
+ * the read failed) a rule that needs them is not returned: no answer is
+ * never shown as a yes.
+ */
+function ruleSignalIsOn(
+  col: string,
+  claims: PropertyClaims | undefined,
+  policy: PolicyFacts | undefined,
+): boolean {
+  if (resolveTerm(col).needsPolicy && !policy) return false;
+  return termState(col, { claims, policy: policy ?? NO_POLICY_FACTS }) === "affirmed";
 }
 
 export function buildPropertySignals(
   row: Record<string, unknown> | undefined,
   claims?: PropertyClaims,
+  policy?: PolicyFacts,
 ): PropertySignals | null {
-  if (!row) return null;
+  if (!row && !claims && !policy) return null;
+  row = row ?? {};
   const out: PropertySignals = {};
   for (const [group, cols] of Object.entries(SIGNAL_GROUPS)) {
-    let on = cols.filter((c) => signalIsOn(group, c, row, claims));
+    let on = cols.filter((c) =>
+      RULE_REPLACED_COLUMNS.has(c) ? ruleSignalIsOn(c, claims, policy) : signalIsOn(group, c, row!, claims),
+    );
     if (group === "amenities") {
       // Emit the CANONICAL claim token (hot_tub), never the internal column
       // name (has_hot_tub) — signalsGuidance promises canonical keys, and
@@ -299,6 +361,7 @@ export function buildPropertySignals(
     const amenitiesNegated = amenitySignalClaimKeys().filter((k) => claims.negated.has(k));
     if (amenitiesNegated.length > 0) out.amenities_negated = amenitiesNegated;
   }
+  if (claims) addEveryAnsweredClaim(out, claims);
   for (const [col, label] of Object.entries(SIGNAL_ARRAY_FIELDS)) {
     const v = row[col];
     if (Array.isArray(v)) {
@@ -307,6 +370,37 @@ export function buildPropertySignals(
     }
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Every yes and no the host has given in the claims ledger, not only the
+ * fixed lists above (VD review 2026-12-18: dishwasher and washing machine
+ * affirmed, baby bath negated, all missing from the base answer, while the
+ * guidance called anything missing UNKNOWN). A claim joins `amenities`
+ * (affirmed) or `amenities_negated` (negated) when its key is a name search
+ * accepts (it has a label, the same test resolveTerm uses), when no group
+ * already shows it, and when it is not a policy claim (those have their own
+ * lists). Source: the host's own ledger rows. Nothing is inferred.
+ */
+function addEveryAnsweredClaim(out: PropertySignals, claims: PropertyClaims): void {
+  const shown = new Set<string>();
+  for (const [group, values] of Object.entries(out)) {
+    if (!Array.isArray(values)) continue;
+    for (const v of values) {
+      shown.add(v);
+      if (group !== "policies_negated") {
+        const k = normalizeAmenityRequirement(v);
+        if (k) shown.add(k);
+      }
+    }
+  }
+  const policyKeys = new Set<string>(POLICY_NEGATION_CLAIM_KEYS);
+  const searchable = (k: string) =>
+    !shown.has(k) && !policyKeys.has(k) && localizedAmenityLabel(k, "en") !== null;
+  const yes = Array.from(claims.affirmed).filter(searchable).sort();
+  const no = Array.from(claims.negated).filter(searchable).sort();
+  if (yes.length > 0) out.amenities = [...(out.amenities ?? []), ...yes];
+  if (no.length > 0) out.amenities_negated = [...(out.amenities_negated ?? []), ...no];
 }
 
 /**
@@ -330,6 +424,7 @@ async function fetchPropertyClaims(
 async function readPropertyClaims(
   client: SupabaseClient,
   propertyIds: string[],
+  discoveryOnly = false,
 ): Promise<{ byId: Map<string, PropertyClaims>; failed: boolean }> {
   const byId = new Map<string, PropertyClaims>();
   if (propertyIds.length === 0) return { byId, failed: false };
@@ -352,7 +447,7 @@ async function readPropertyClaims(
         .range(from, to),
     );
     if (read.failed) {
-      console.error("[search] property claims query error:", read.message);
+      console.error("[search] property claims query error:", discoveryOnly ? "Details omitted" : read.message);
       return { byId: new Map<string, PropertyClaims>(), failed: true };
     }
     data.push(...read.rows);
@@ -367,11 +462,13 @@ async function readPropertyClaims(
       byId.set(pid, entry);
     }
     // Canonical key (bbq → grill), as the web core and the offer view read
-    // it, so a requirement and a claim always meet under one name.
-    const canonical = canonicalAmenityClaimKey(key);
-    entry.known.add(canonical);
-    if (r.state === "affirmed") entry.affirmed.add(canonical);
-    if (r.state === "negated") entry.negated.add(canonical);
+    // it, so a requirement and a claim always meet under one name. A
+    // narrower alias (free_parking_onsite) also keeps its own key.
+    for (const k of claimKeysAnswered(key)) {
+      entry.known.add(k);
+      if (r.state === "affirmed") entry.affirmed.add(k);
+      if (r.state === "negated") entry.negated.add(k);
+    }
   }
   // A key the node states both ways (an alias row and its canonical row
   // disagree) is neither a yes nor a no: unknown. It stays in `known`, so
@@ -387,10 +484,76 @@ async function readPropertyClaims(
   return { byId, failed: false };
 }
 
+/**
+ * The host's answers that are not amenity claims (search-requirements.ts
+ * PolicyFacts): the pet policy, the smoking and parties answers, and the
+ * host's own golf course rows. Read in full, like the claims: a failed read
+ * is reported, never taken as "no answer".
+ */
+async function readPolicyFacts(
+  client: SupabaseClient,
+  propertyIds: string[],
+  discoveryOnly = false,
+): Promise<{ byId: Map<string, PolicyFacts>; failed: boolean }> {
+  const byId = new Map<string, PolicyFacts>();
+  const ids = Array.from(new Set(propertyIds)).sort();
+  if (ids.length === 0) return { byId, failed: false };
+  const props: Array<Record<string, unknown>> = [];
+  const policies: Array<Record<string, unknown>> = [];
+  const golf: Array<Record<string, unknown>> = [];
+  for (let start = 0; start < ids.length; start += ID_BATCH) {
+    const batch = ids.slice(start, start + ID_BATCH);
+    const [p, h, g] = await Promise.all([
+      readAllInOrder<Record<string, unknown>>((from, to) =>
+        client.from("properties").select("id, pet_policy").in("id", batch).order("id", { ascending: true }).range(from, to),
+      ),
+      readAllInOrder<Record<string, unknown>>((from, to) =>
+        client
+          .from("host_policies")
+          .select("property_id, smoking_policy, parties_events")
+          .in("property_id", batch)
+          .order("property_id", { ascending: true })
+          .range(from, to),
+      ),
+      readAllInOrder<Record<string, unknown>>((from, to) =>
+        client
+          .from("property_nearby_attractions")
+          .select("id, property_id, type, distance_km")
+          .in("property_id", batch)
+          .eq("type", "golf_course")
+          .order("property_id", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ]);
+    for (const read of [p, h, g]) {
+      if (read.failed) {
+        console.error("[search] policy facts query error:", discoveryOnly ? "Details omitted" : read.message);
+        return { byId: new Map<string, PolicyFacts>(), failed: true };
+      }
+    }
+    props.push(...p.rows);
+    policies.push(...h.rows);
+    golf.push(...g.rows);
+  }
+  for (const id of ids) {
+    byId.set(
+      id,
+      policyFactsFromRows(
+        props.find((r) => r.id === id),
+        policies.find((r) => r.property_id === id),
+        golf.filter((r) => r.property_id === id && r.type === "golf_course"),
+      ),
+    );
+  }
+  return { byId, failed: false };
+}
+
 async function fetchPropertySignals(
   client: SupabaseClient,
   propertyIds: string[],
   claimsAlreadyRead?: Map<string, PropertyClaims>,
+  policyAlreadyRead?: Map<string, PolicyFacts>,
 ): Promise<Map<string, PropertySignals>> {
   const byId = new Map<string, PropertySignals>();
   if (propertyIds.length === 0) return byId;
@@ -401,23 +564,34 @@ async function fetchPropertySignals(
     // Amenity truth comes from the claims ledger (write-master); the detected-amenities
     // row supplies policy/suitability/setting signals + column-only amenities. Fetch both
     // in parallel — a claims-query failure degrades amenities to the legacy columns.
-    const [detected, claimsById] = await Promise.all([
+    const [detected, claimsById, policyRead] = await Promise.all([
       client
         .from("property_detected_amenities")
         .select(SIGNAL_SELECT_COLUMNS)
         .in("property_id", propertyIds),
       claimsAlreadyRead ? Promise.resolve(claimsAlreadyRead) : fetchPropertyClaims(client, propertyIds),
+      policyAlreadyRead
+        ? Promise.resolve({ byId: policyAlreadyRead, failed: false })
+        : readPolicyFacts(client, propertyIds).catch(() => ({ byId: new Map<string, PolicyFacts>(), failed: true })),
     ]);
     const { data, error } = detected;
     if (error) {
       console.error("[search] property signals query error:", error.message);
       return byId;
     }
-    if (!data) return byId;
-    for (const row of data as unknown as Array<Record<string, unknown>>) {
-      const pid = typeof row.property_id === "string" ? row.property_id : null;
-      const signals = buildPropertySignals(row, pid ? claimsById.get(pid) : undefined);
-      if (signals && pid) byId.set(pid, signals);
+    const rows = new Map<string, Record<string, unknown>>();
+    for (const row of (data ?? []) as unknown as Array<Record<string, unknown>>) {
+      if (typeof row.property_id === "string") rows.set(row.property_id, row);
+    }
+    // Every property, also one without a checkbox row: its signals come
+    // from the host's own answers.
+    for (const pid of propertyIds) {
+      const signals = buildPropertySignals(
+        rows.get(pid),
+        claimsById.get(pid),
+        policyRead.failed ? undefined : policyRead.byId.get(pid),
+      );
+      if (signals) byId.set(pid, signals);
     }
   } catch (e) {
     console.error("[search] property signals threw:", e instanceof Error ? e.message : String(e));
@@ -546,10 +720,14 @@ type SearchPropertyRow = {
   latitude: number | null;
   longitude: number | null;
   max_guests: number | null;
-  currency: string | null;
+  minimum_guest_age?: number | null;
+  currency?: string | null;
   property_type: string | null;
-  direct_booking_discount: number | null;
+  direct_booking_discount?: number | null;
   min_nights: number | null;
+  max_nights?: number | null;
+  booking_window_months?: number | null;
+  timezone?: string | null;
   buffer_nights_before: number | null;
   buffer_nights_after: number | null;
 };
@@ -621,16 +799,36 @@ export function expandLocationTerms(...values: Array<string | null | undefined>)
   return [...terms];
 }
 
-function fieldMatchesAnyTerm(value: string | null | undefined, terms: readonly string[]): boolean {
+function fieldMatchesAnyTerm(value: string | null | undefined, terms: readonly string[], whole = false): boolean {
   const normalized = normalizeLocationTerm(value);
-  return normalized.length > 0 && terms.some((term) => normalized.includes(term));
+  return normalized.length > 0 && terms.some((term) =>
+    whole ? ` ${normalized} `.includes(` ${term} `) : normalized.includes(term)
+  );
+}
+
+/** Words of a place name: letters and digits in any script, diacritics folded. */
+function placeWords(value: string): string[] {
+  return bareKey(value).split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+}
+
+/** True when every word of `requested` appears whole, in order, in `stored`. */
+function placeWordsMatch(stored: string, requested: string): boolean {
+  const want = placeWords(requested);
+  const have = placeWords(stored);
+  if (want.length === 0) return false;
+  for (let start = 0; start + want.length <= have.length; start++) {
+    if (want.every((word, i) => have[start + i] === word)) return true;
+  }
+  return false;
 }
 
 export function propertyMatchesLocation(
   property: Pick<SearchPropertyRow, "region" | "city" | "country"> &
     Partial<Pick<SearchPropertyRow, "latitude" | "longitude">>,
   region?: string,
-  country?: string
+  country?: string,
+  cityData?: CityNamesData,
+  wholeRegionTerms = false,
 ): boolean {
   const searchable = [
     property.region,
@@ -642,6 +840,8 @@ export function propertyMatchesLocation(
 
   const regionTerms = expandLocationTerms(region);
   const countryTerms = expandLocationTerms(country);
+  const regionGiven = typeof region === "string" && region.trim() !== "";
+  const countryGiven = typeof country === "string" && country.trim() !== "";
 
   // A2 (ADR 0017): a directional destination phrase ("southern Spain",
   // "södra Spanien", "Sydsverige") resolves to ONE band from the vendored
@@ -660,17 +860,45 @@ export function propertyMatchesLocation(
     countryTarget != null &&
     propertyResolvesToRegion(property.country, property.latitude, property.longitude, countryTarget.id);
 
+  // Every country (CEO 2026-12-06): the host's region resolves to ONE ISO
+  // 3166-2 code inside the host's own country (CLDR r49, lib/subdivision-names.ts),
+  // and every name that code carries in the twelve languages matches —
+  // «Kalifornien» / «Californie» ↔ a host's «California», «Beieren» ↔
+  // «Bayern», «سودرمانلاند» ↔ «Södermanlands län». Whole words, in order.
+  const regionCode = regionGiven ? subdivisionCode(property.country, property.region) : null;
+  const inSubdivision =
+    regionCode != null &&
+    subdivisionMatchNames(regionCode).some((name) => placeWordsMatch(name, region as string));
+
+  // Every country (review point 1, 2026-12-19): the host's city resolves to
+  // ONE GeoNames place inside the host's own country (lib/city-names.ts), and
+  // a complete, unambiguous name of that place matches — «Florence» / «Florencia» /
+  // «Florencja» ↔ a host's «Firenze», «Rzym» ↔ «Roma».
+  // The country check below is unchanged, so a name never crosses a border.
+  const cityQuery = regionGiven ? cityNameKey(region) : "";
+  const inCity =
+    cityQuery.length > 0 &&
+    cityMatchNames(countryIsoFromText(property.country), property.city, property.latitude, property.longitude, cityData)
+      .some((name) => cityNameKey(name) === cityQuery);
+
+  // A phrase that folds to nothing in the Latin folding (Arabic script) is
+  // still a phrase: it never widens to «no region given».
   const regionOk =
-    regionTerms.length === 0 ||
-    searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms)) ||
-    inRegionBand;
+    (!regionGiven && regionTerms.length === 0) ||
+    (regionTerms.length > 0 && searchable.some((field) => fieldMatchesAnyTerm(field, regionTerms, wholeRegionTerms))) ||
+    inRegionBand ||
+    inSubdivision ||
+    inCity;
   // Free-text query country and free-text host country also compare as ISO
-  // ("Spanien" matches a node storing "Sweden"-style free text "Spain").
-  const isoQueryCountry = normalizeCountryToIso(country);
+  // ("Spanien" matches a node storing "Spain"), for every country: a name in
+  // any of the twelve languages («Vereinigte Staaten», «الولايات المتحدة»).
+  const isoQueryCountry = countryGiven
+    ? normalizeCountryToIso(country) ?? countryIsoFromName(country)
+    : null;
   const countryOk =
-    countryTerms.length === 0 ||
-    fieldMatchesAnyTerm(property.country, countryTerms) ||
-    (isoQueryCountry != null && isoQueryCountry === normalizeCountryToIso(property.country)) ||
+    (!countryGiven && countryTerms.length === 0) ||
+    (countryTerms.length > 0 && fieldMatchesAnyTerm(property.country, countryTerms)) ||
+    (isoQueryCountry != null && isoQueryCountry === countryIsoFromText(property.country)) ||
     inCountryBand;
 
   return regionOk && countryOk;
@@ -814,8 +1042,17 @@ export async function executeTool(
   args: Record<string, unknown>,
   clients: ToolClients
 ): Promise<ToolResult> {
-  const { supabase, reader } = clients;
+  const { supabase, reader, discoveryOnly } = clients;
   const canonicalName = normalizeToolName(name);
+  if (discoveryOnly) {
+    // Use the same UTC day as minimum-stay calculations. parseDate is a pure calendar check.
+    if (!Number.isFinite(parseDate(args.checkIn)) || !Number.isFinite(parseDate(args.checkOut))) {
+      return toolError("Expected real calendar dates in YYYY-MM-DD format.");
+    }
+    if (String(args.checkIn) < new Date().toISOString().slice(0, 10)) {
+      return toolError("Arrival date is in the past (UTC).");
+    }
+  }
 
   switch (canonicalName) {
     case "hemmabo_search_properties": {
@@ -824,12 +1061,12 @@ export async function executeTool(
       const { region, country, guests, checkIn, checkOut } = args as {
         region?: string; country?: string; guests: number; checkIn: string; checkOut: string;
       };
-      const amenityParse = parseAmenityRequirements(args.amenities);
+      const amenityParse = parseSearchTerms(args.amenities, "amenities");
       if (!amenityParse.ok) return toolError(amenityParse.error);
-      const requiredAmenities = amenityParse.required;
-      const excludedParse = parseAmenityRequirements(args.excludedAmenities);
-      if (!excludedParse.ok) return toolError(excludedParse.error.replace(/^amenities/, "excludedAmenities"));
-      const excludedAmenities = excludedParse.required;
+      const requiredAmenities = amenityParse.terms;
+      const excludedParse = parseSearchTerms(args.excludedAmenities, "excludedAmenities");
+      if (!excludedParse.ok) return toolError(excludedParse.error);
+      const excludedAmenities = excludedParse.terms;
       const contradictory = requiredAmenities.filter((k) => excludedAmenities.includes(k));
       if (contradictory.length > 0) {
         return toolError(`An amenity cannot be both required and excluded: ${contradictory.join(", ")}.`);
@@ -843,56 +1080,120 @@ export async function executeTool(
       // Every published node that fits the party, read to its end in one
       // fixed order. One unpaged query is cut by the server's row cap, and
       // the nodes outside it would never be considered.
-      const propertiesRead = await readAllInOrder<SearchPropertyRow>((from, to) =>
-        reader
-          .from("properties")
-          .select("id, name, domain, region, city, country, latitude, longitude, max_guests, currency, property_type, direct_booking_discount, min_nights, buffer_nights_before, buffer_nights_after")
+      const propertiesRead = await readAllInOrder<SearchPropertyRow>((from, to) => {
+        const table = reader.from("properties");
+        const query = discoveryOnly
+          ? table.select(MUSE_PROPERTY_FIELDS)
+          : table.select("id, name, domain, region, city, country, latitude, longitude, max_guests, currency, property_type, direct_booking_discount, min_nights, buffer_nights_before, buffer_nights_after");
+        return query
           .eq("published", true)
           .gte("max_guests", guests)
           .order("name", { ascending: true })
           .order("id", { ascending: true })
-          .range(from, to),
-      );
+          .range(from, to);
+      });
       if (propertiesRead.failed) {
-        // The database's own error text stays in the log; the caller gets a
-        // plain sentence (the message named table and column internals).
-        console.error("[search] properties query error:", propertiesRead.message);
+        // Database errors can echo request data. Muse logs only the failure category.
+        console.error("[search] properties query error:", discoveryOnly ? "Details omitted" : propertiesRead.message);
         return toolError("Property search is temporarily unavailable. Try again shortly.");
       }
-      const properties = propertiesRead.rows;
+      const properties = discoveryOnly
+        ? propertiesRead.rows.filter((p) => hostDomain(p.domain) !== null)
+        : propertiesRead.rows;
 
-      const locationMatches = (properties ?? []).filter((prop: SearchPropertyRow) =>
-        propertyMatchesLocation(prop, region, country)
-      );
+      // An explicit proximity request always checks coordinates. For a bare
+      // place, preserve existing matches. Never widen because of failed
+      // amenities, prices or dates (ADR 0017).
+      const near = nearbyCityPhrase(region);
+      let locationMatches = near === null
+        ? properties.filter((prop) => propertyMatchesLocation(prop, region, country))
+        : [];
+      // A substring such as Lund in Lundby is not a direct city match.
+      // Keep substring search when no single city resolves.
+      const direct = region && locationMatches.some((prop) => propertyMatchesLocation(prop, region, country, undefined, true));
+      const target = region && !direct ? resolveNearbyCity(near ?? region, country) : null;
+      if (near !== null && !target) {
+        return toolError("The nearby city is unknown or ambiguous. Supply one city in region and its country separately, or search a broader region.");
+      }
+      const distances = new Map<string, number>();
+      if (target) {
+        locationMatches = properties.filter((prop) => {
+          const distance = nearbyDistanceKm(target, prop);
+          if (distance === null) return false;
+          distances.set(prop.id, distance);
+          return true;
+        });
+      }
+      const distanceOf = (id: string) => distances.has(id) ? { approximateDistanceKm: distances.get(id) } : {};
       // Required amenities are a match condition, decided BEFORE availability
       // and alternative dates: a node that does not meet them is not a match,
       // so it gets no availability check and no alternative window either.
       // Only the host's affirmed claim counts; a failed claims read stops the
       // search instead of guessing in either direction.
       let claimsById: Map<string, PropertyClaims> | undefined;
+      let policyById: Map<string, PolicyFacts> | undefined;
       let matchedProperties = locationMatches;
+      let conditionalCount = 0;
+      const factsOf = (propertyId: string) => ({
+        claims: claimsById?.get(propertyId),
+        policy: policyById?.get(propertyId) ?? NO_POLICY_FACTS,
+      });
       if (conditionKeys.length > 0) {
-        const read = await readPropertyClaims(supabase, locationMatches.map((p) => p.id));
+        const ids = locationMatches.map((p) => p.id);
+        const read = await readPropertyClaims(supabase, ids, discoveryOnly);
         if (read.failed) {
           return toolError("The host-declared amenities cannot be read right now, so the required amenities cannot be checked. Try again shortly.");
         }
         claimsById = read.byId;
+        // A policy, derived or topic name needs the host's policy answers too;
+        // a failed read stops the search, as for the claims.
+        if (termsNeedPolicy(conditionKeys)) {
+          const policyRead = await readPolicyFacts(supabase, ids, discoveryOnly);
+          if (policyRead.failed) {
+            return toolError("The hosts' policy answers cannot be read right now, so the required conditions cannot be checked. Try again shortly.");
+          }
+          policyById = policyRead.byId;
+        }
         matchedProperties = locationMatches.filter((p) =>
-          meetsAmenityConditions(claimsById!.get(p.id), requiredAmenities, excludedAmenities),
+          meetsSearchTerms(factsOf(p.id), requiredAmenities, excludedAmenities),
         );
+        conditionalCount = locationMatches.filter((p) =>
+          missesOnlyOnConditional(factsOf(p.id), requiredAmenities, excludedAmenities),
+        ).length;
       }
       const amenityFactsOf = (propertyId: string) =>
         conditionKeys.length > 0
-          ? { amenityFacts: requiredAmenityFacts(claimsById?.get(propertyId), conditionKeys) }
+          ? { amenityFacts: termFacts(factsOf(propertyId), conditionKeys) }
           : {};
+      const unrecognizedTerms = conditionKeys.filter(
+        (t) =>
+          resolveTerm(t).basis === "unrecognized" &&
+          // A name some node in the place has answered is a real claim key.
+          !locationMatches.some((p) => claimsById?.get(p.id)?.known.has(t)),
+      );
+      const noHostSourceTerms = conditionKeys.filter((t) => resolveTerm(t).basis === "no_host_source");
       // Discovery signals: one prefetch for all matched properties (service-role — the flags
       // are public, shown on the property page, so they must reach anonymous agent calls too).
-      const signalsById = await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById);
+      const signalsById = discoveryOnly ? undefined : await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById, policyById);
       const results = [];
       const unavailableMatches = [];
       let anyMinNightsViolation = false;
       const requestedNights = nightsBetween(checkIn, checkOut);
       for (const prop of matchedProperties) {
+        if (discoveryOnly) {
+          const calendar = await checkMuseCalendar(supabase, prop, checkIn, checkOut, guests);
+          const hit = {
+            propertyId: prop.id, name: prop.name, domain: prop.domain,
+            region: prop.region, city: prop.city, country: prop.country,
+            propertyType: prop.property_type, maxGuests: prop.max_guests,
+            minimum_guest_age: prop.minimum_guest_age ?? null,
+            ...distanceOf(prop.id), ...calendar,
+          };
+          if (calendar.available) results.push(hit);
+          else unavailableMatches.push({ ...hit, alternativeDates: [] });
+          // No rate calculation, host request or alternative-date lookup in Muse.
+          continue;
+        }
         // The property row is already in hand — pass its turnaround buffer and
         // min-nights through instead of one extra properties read per property.
         const propBuffers: BufferNights = {
@@ -930,6 +1231,7 @@ export async function executeTool(
             reason: minNightsRefusalReason(effectiveMinNights, requestedNights),
             minimumNights: effectiveMinNights,
             alternativeDates: [],
+            ...distanceOf(prop.id),
             ...amenityFactsOf(prop.id),
           });
           continue;
@@ -966,6 +1268,7 @@ export async function executeTool(
               3,
               { minNights: prop.min_nights, buffers: propBuffers },
             )).map(withoutPrice),
+            ...distanceOf(prop.id),
             ...amenityFactsOf(prop.id),
           });
           continue;
@@ -985,8 +1288,9 @@ export async function executeTool(
           maxGuests: prop.max_guests, propertyType: prop.property_type,
           minNights: prop.min_nights ?? DEFAULT_MIN_NIGHTS,
           nights: quote.nights, available: true,
+          ...distanceOf(prop.id),
           ...amenityFactsOf(prop.id),
-          ...(signalsById.get(prop.id) ? { signals: signalsById.get(prop.id) } : {}),
+          ...(signalsById?.get(prop.id) ? { signals: signalsById.get(prop.id) } : {}),
         });
       }
 
@@ -1009,6 +1313,11 @@ export async function executeTool(
       results.sort(alphabetical);
       unavailableMatches.sort(alphabetical);
 
+      if (discoveryOnly) {
+        const body = { checkIn, checkOut, guests, properties: results, unavailableMatches };
+        return { content: [{ type: "text", text: JSON.stringify(body) }] };
+      }
+
       return {
         content: [{
           type: "text",
@@ -1021,11 +1330,24 @@ export async function executeTool(
                   amenities: requiredAmenities,
                   ...(excludedAmenities.length > 0 ? { excludedAmenities } : {}),
                   amenityRequirement: {
-                    rule: "A property matches only when the host has declared every required amenity (affirmed) and has declared every excluded amenity absent (negated). An unanswered amenity matches neither: it is not a confirmed yes and not a confirmed no.",
+                    rule: "A property matches only when the host has declared every required amenity (affirmed) and has declared every excluded amenity absent (negated). An unanswered amenity matches neither: it is not a confirmed yes and not a confirmed no. 'conditional' (allowed with conditions, or on request) matches neither: it is never a plain yes.",
                     nodesWithoutConfirmedAmenities: locationMatches.length - matchedProperties.length,
+                    ...(conditionalCount > 0 ? { nodesWithConditionalAnswer: conditionalCount } : {}),
+                    terms: describeTerms(conditionKeys),
+                    ...(unrecognizedTerms.length > 0 ? { unrecognizedTerms } : {}),
+                    ...(noHostSourceTerms.length > 0 ? { noHostSourceTerms } : {}),
                   },
                 }
               : {}),
+            ...(target ? {
+              proximity: {
+                city: target.city,
+                countryCode: target.countryCode,
+                radiusKm: NEARBY_RADIUS_KM,
+                mode: near === null ? "fallback" : "requested",
+                measurement: "Approximate straight-line distance from the GeoNames city point",
+              },
+            } : {}),
             properties: results,
             unavailableMatches,
             agentGuidance: results.length > 0
@@ -1036,10 +1358,14 @@ export async function executeTool(
                   ? "Requested dates are unavailable. Offer the alternativeDates for the matched property instead of ending the conversation."
                   : matchedProperties.length > 0
                     ? "Matching properties were found, but the requested dates are unavailable and the host node offered no next available window. Ask whether the guest can change month or guest count."
-                    : conditionKeys.length > 0 && locationMatches.length > 0
-                      ? "No property in this location and capacity has a host-declared yes for every required amenity (and a host-declared no for every excluded one). Say so plainly; do not suggest a property that lacks it. Ask whether the guest can drop a requirement or widen the destination."
+                    : conditionKeys.length > 0 && locationMatches.length > 0 && (unrecognizedTerms.length > 0 || noHostSourceTerms.length > 0)
+                      ? `No property was confirmed, but not because hosts said no: ${[...unrecognizedTerms, ...noHostSourceTerms].join(", ")} ${unrecognizedTerms.length + noHostSourceTerms.length === 1 ? "is" : "are"} not something hosts answer here (see amenityRequirement.terms). Do NOT tell the guest that no stay exists. Ask what the guest needs in concrete terms (for example a crib, or wifi and a workspace), or search without that requirement and tell the guest to ask the host.`
+                      : conditionKeys.length > 0 && conditionalCount > 0
+                        ? "No property has a plain yes for every requirement, but amenityRequirement.nodesWithConditionalAnswer properties allow it with conditions or on request. Say that plainly: it may be possible, and the host decides. Do NOT call it a yes. Offer to search without that requirement so the guest can ask the host."
+                        : conditionKeys.length > 0 && locationMatches.length > 0
+                          ? "No property in this location and capacity has a host-declared yes for every required amenity (and a host-declared no for every excluded one). Say so plainly; do not suggest a property that lacks it. Ask whether the guest can drop a requirement or widen the destination."
                       : "No published property matched the location and capacity. Ask for a broader destination or fewer guests.",
-            signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered. For anything absent from both lists the answer is UNKNOWN, not 'no': say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
+            signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered, conditional = allowed with conditions or on request (the host decides; never a plain yes). Every name in `signals` can be sent back unchanged in `amenities`. `signals` lists every yes and no the host has given under a name search accepts. If the guest asks about something not in `signals`, do NOT call it unknown yet: run the same search again with that name in `amenities` and answer from its `amenityFacts`. Only when amenityFacts says unknown is there no verified information: then say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
           }, null, 2),
         }],
       };
@@ -1053,6 +1379,19 @@ export async function executeTool(
       if (dateErr) return { content: [{ type: "text", text: JSON.stringify({ error: dateErr }) }], isError: true };
       const orderErr = validateDateOrder(checkIn, checkOut);
       if (orderErr) return { content: [{ type: "text", text: JSON.stringify({ error: orderErr }) }], isError: true };
+
+      if (discoveryOnly) {
+        const { data: property, error } = await reader.from("properties")
+          .select(MUSE_PROPERTY_FIELDS).eq("id", propertyId).eq("published", true).single();
+        if (error || !property || !hostDomain(property.domain)) return toolError("Property not found");
+        const calendar = await checkMuseCalendar(supabase, property, checkIn, checkOut, guests);
+        return {
+          content: [{ type: "text", text: JSON.stringify({
+            propertyId, checkIn, checkOut, minimum_guest_age: property.minimum_guest_age ?? null, ...calendar,
+          }) }],
+          ...("unverified" in calendar ? { isError: true } : {}),
+        };
+      }
 
       // Node parity (CEO order 2026-08-19): search enforces the same per-node
       // rules as the node's /api/availability — capacity first, then

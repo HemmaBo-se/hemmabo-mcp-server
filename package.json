@@ -1,6 +1,6 @@
 {
   "name": "hemmabo-mcp-server",
-  "version": "7.1.1",
+  "version": "7.1.9",
   "mcpName": "com.hemmabo/hemmabo-mcp-server",
   "description": "Vacation rental software. A signed stay offer on the host's own domain. Use this when a vacation rental host wants booking software on the host's own domain, or when a stay offer must be verified against that domain. Returns an Ed25519-signed offer (VRP) and the host's direct booking URL. The guest books and pays the host. Do not use to compare hosts or prices. Compatible agents can discover a host domain, verify a signed stay offer, and send the guest to that domain to book. Host nodes own booking lifecycles; Stripe owns payment facts. HemmaBo implements Vacation Rental Protocol (VRP). The spec lives at https://vacationrentalprotocol.com — not here. HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools. Host-domain signed verified stay offers. Not an OTA. Not a marketplace.",
   "type": "module",
@@ -12,6 +12,11 @@
     "!dist/**/*.test.d.ts",
     "!dist/src/stdio.js",
     "!dist/src/stdio.d.ts",
+    "!dist/src/stdio-forward.js",
+    "!dist/src/stdio-forward.d.ts",
+    "!dist/src/host-private-fixture.js",
+    "!dist/src/host-private-fixture.d.ts",
+    "!dist/lib/host-private/**",
     "README.md",
     "LICENSE"
   ],
@@ -65,17 +70,18 @@
     "test:enrolled": "node scripts/check-tests-enrolled.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@supabase/supabase-js": "2.105.1",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
+    "jose": "6.2.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "acorn": "^8.19.0",
+    "@types/node": "^26.6.12",
+    "acorn": "^8.19.2",
     "parse5": "^8.1.1",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   },
   "engines": {

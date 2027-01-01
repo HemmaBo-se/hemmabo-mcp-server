@@ -83,6 +83,30 @@ region, city, and country names") now understates the matching — it forbids
 nothing and contradicts nothing; the wording catches up in the next submitted
 version, whenever that is decided.
 
+## City proximity (2026-12-23, proposed)
+
+Use the existing `region` argument. A phrase such as `near Lund` or
+`nära Lund` requests a fixed 25 km radius. A bare city such as `Lund` gets
+the same radius only if no published stay with room for the party matches
+the place directly. A substring in another town does not block the fallback.
+Resolve geography before applying amenity, minimum stay, calendar and price
+checks. A failure at those steps never widens the search.
+
+Use a single city point in the bundled GeoNames cities15000 table
+(`lib/city-names-data.ts`, CC BY 4.0, rounded to 0.01°). The optional
+`country` narrows the lookup. Require an unambiguous complete name within
+that scope, using the existing primary-name and alias rules. An unknown
+or ambiguous explicit proximity request asks for clarification. A bare
+query without a unique city keeps the ordinary search behavior.
+
+Only hosts in the same country with valid coordinates qualify. Compare the
+unrounded great-circle distance to 25 km inclusive. The radius is a search
+default. Distances are approximate and say nothing about driving time.
+Report the city, country code, radius, measurement and `requested` or
+`fallback` mode in `proximity`. Each matching stay carries a whole-km
+`approximateDistanceKm` and keeps its actual city. Return no coordinates.
+Keep alphabetical order. No remote geocoder or new tool parameter.
+
 ## Follow-ups (each its own decision, not built here)
 
 - Mirror the same resolver into the smart-stays platform search surface
@@ -90,7 +114,6 @@ version, whenever that is decided.
   directional phrasing identically.
 - Coordinates as an onboarding requirement (dashboard gate) — a node without
   coordinates is silently absent from every directional match.
-- Proximity resolution ("near X, max Y km") — separate track on the same
-  building blocks (gazetteer + node-side haversine, both live on the node).
+- A guest-specified radius ("near X, max Y km").
 - Canon alias growth (e.g. "Italien", "Espagne", "Spanje") — smart-stays
   first, then re-vendor.
