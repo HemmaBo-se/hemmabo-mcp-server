@@ -50,15 +50,15 @@ registration PR there, only the CEO can check it in a browser.
 
 ## What to KEEP if everything else is redone
 
-- The registry identity `com.hemmabo/hemmabo-mcp-server` (active at 3.2.16 in
-  the official MCP Registry) and the Ed25519 keys behind it — never recreate.
+- The registry identity `com.hemmabo/hemmabo-mcp-server` (the version is
+  whatever the official MCP Registry answers today) and the Ed25519 keys behind it — never recreate.
 - `server.json` / `glama.json` / `smithery.yaml` / `llms.txt` — the synced
   metadata set, guarded by `check-facts-drift.sh`, `check-docs-drift.sh`, and
   the tool-count/positioning contract tests.
 - The ADRs: single-source (2026-05-16), discovery/packaging lockstep
   (ADR 0004), plus the smart-stays contract test blocking a second publisher.
-- `submission/` (ChatGPT Apps kit) and
-  `docs/operations/2026-07-13-directory-submission-kit.md` (copy + tracker).
+- `submission/` (ChatGPT Apps kit) and [DIRECTORY-COPY.md](DIRECTORY-COPY.md)
+  (the current listing copy and facts). The 2026-07-13 kit is history.
 - The two fork staging branches until their upstream PRs merge:
   `mcp-registry` → `claude/hemmabo-directory-submissions-amz280`
   (fork PR #3; #2 closed as superseded),

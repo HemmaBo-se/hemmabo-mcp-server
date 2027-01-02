@@ -2,24 +2,36 @@
 
 [![Vacation Rental Protocol. An offer can travel. Its source should travel with it. Your website publishes a cryptographically signed stay offer. Compatible AI agents check its signature against the public key on your domain, verifying its source and whether its signed details have changed. /.well-known/vacation-rental.json, JWKS, Ed25519, did:web. HemmaBo node: agent-traversal.json, MCP, A2A. Example card: stay offer, €640, 4 nights, 12–16 June, 2 guests, Villa Serena, your-stay.example.](https://raw.githubusercontent.com/HemmaBo-se/hemmabo-mcp-server/main/assets/readme/vrp-signed-offer.jpg)](https://vacationrentalprotocol.com)
 
-**An MCP server that lets a compatible AI agent verify a vacation rental host's signed stay offer and send the guest to the host to book.**
+**Find a vacation rental by place, dates and guests, without knowing its name or website. Check the host's signed offer. Book and pay on the host's own website.**
+
+The six public MCP tools are free to call: no HemmaBo account, no API key. Rate limits apply.
 
 [![npm version](https://img.shields.io/npm/v/hemmabo-mcp-server)](https://www.npmjs.com/package/hemmabo-mcp-server) [![MCP Registry version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fregistry.modelcontextprotocol.io%2Fv0%2Fservers%3Fsearch%3Dcom.hemmabo%2Fhemmabo-mcp-server%26version%3Dlatest&query=%24.servers%5B0%5D.server.version&label=MCP%20Registry&prefix=v)](https://registry.modelcontextprotocol.io/v0/servers?search=com.hemmabo/hemmabo-mcp-server&version=latest) [![CI](https://img.shields.io/github/actions/workflow/status/HemmaBo-se/hemmabo-mcp-server/ci.yml?branch=main&label=CI)](https://github.com/HemmaBo-se/hemmabo-mcp-server/actions/workflows/ci.yml) [![license: Apache-2.0](https://img.shields.io/npm/l/hemmabo-mcp-server)](LICENSE) [![HemmaBo MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/HemmaBo-se/hemmabo-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/HemmaBo-se/hemmabo-mcp-server) [![mcptry](https://mcptry.com/badge/com.hemmabo/hemmabo-mcp-server)](https://mcptry.com/servers/com.hemmabo/hemmabo-mcp-server) [![Listed on MCP Market](https://mcpmarket.com/badge/server/hemmabo.svg)](https://mcpmarket.com/server/hemmabo?utm_source=readme&utm_medium=badge)
 
-A host's website publishes a cryptographically signed stay offer. The server fetches the offer and checks its signature against the public key that website publishes, verifying its source and whether its signed details have changed. The guest books directly with the host and pays the host. 0% booking commission.
+HemmaBo is global vacation rental software for hosts. Each host gets a booking website of their own, with prices, calendar, channel connections and guest communication in one place, and publishes stay offers that AI agents can read and check. This repository is HemmaBo's MCP server: it lets a guest's AI assistant find those homes and verify an offer before the guest books.
 
 - **Connect:** `https://www.hemmabo.com/mcp` (remote, nothing to install), open the [HemmaBo app in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_69fccc58e3088191a22cffe6fd5ad075), or add [HemmaBo in Claude](https://claude.ai/directory/connectors/hemmabo).
 - **Open standard:** built on the [Vacation Rental Protocol (VRP)](https://vacationrentalprotocol.com). A host node is discovered at `/.well-known/vacation-rental.json` on the host's own website.
 
 [![Three screenshots from the recorded Villa Åkerlyckan demo: a guest asks for a stay, the agent verifies the host’s signed offer, and the result links to the host’s booking site.](https://raw.githubusercontent.com/HemmaBo-se/hemmabo-mcp-server/main/assets/readme/verified-stay-flow.jpg)](https://www.hemmabo.com/hemmabo-in-chatgpt.mp4)
 
-Independent vacation rental hosts need agents to verify the stay offers they publish on their websites, so guests can book directly with them.
+## What a guest can do
 
-- Fetch an Ed25519-signed stay offer from the host’s website via VRP.
-- Verify the signature against that domain’s public keys and check offer freshness.
-- Send guests to the booking URL in the verified offer. Guests pay the host through the host’s own Stripe account.
-- Use HemmaBo as the reference MCP server for the [Vacation Rental Protocol](https://github.com/vacationrentalprotocol/vrp-spec).
-- Try the live host node at [villaakerlyckan.se](https://villaakerlyckan.se/).
+1. **Search.** Give travel dates and the number of guests, and a place if there is one. The search covers homes published through HemmaBo. It does not search every vacation rental on the web.
+2. **Verify.** A search result is not a verified total. For the exact dates and guest count, the server fetches the offer the host's website signed, checks the signature against the public key that website publishes, and checks that the offer is still valid and safe to quote.
+3. **Book with the host.** The verified offer carries the link to the host's own website. The guest books there and pays the host, who is the Merchant of Record. The money never passes through HemmaBo, and HemmaBo takes 0% booking commission.
+
+The tools create no booking, reserve no dates and take no payment. Five of the six only read. Asking for a signed offer can make the host's system store the quoted price until the offer expires.
+
+## Three separate things
+
+| | What it is | Who it is for | Cost |
+|---|---|---|---|
+| **The hosted MCP connection** | `https://www.hemmabo.com/mcp`, run by HemmaBo, six tools. Nothing to install. | Guests, AI clients and developers | Free, no HemmaBo account or API key. Rate limits apply. |
+| **HemmaBo for hosts** | The software a host runs the rental with: booking website, prices, calendar, channel connections and guest communication. | Vacation rental hosts | A separate subscription, $39 per property per month. [Pricing](https://www.hemmabo.com/pricing) |
+| **This source code** | The open server code, Apache-2.0. You can run your own instance with your own database and credentials. It gives no access to HemmaBo's live data. | Developers | Free to use under the license. You pay for your own hosting. [Setup](#setup-for-your-own-server-instance) |
+
+The [HemmaBo app in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_69fccc58e3088191a22cffe6fd5ad075) uses its own endpoint, `/mcp/chatgpt`, with three of the six tools: search, node verification and the signed stay offer.
 
 ## Try it with Villa Åkerlyckan
 
@@ -35,13 +47,13 @@ Building a travel app? Run the [HemmaBo developer demo](https://github.com/Hemma
 
 Vacation rental software. A signed stay offer on the host's own domain.
 
-Host subscription
+A host runs the whole rental from one place: the booking website, being readable to search engines and AI agents, prices, calendar, channel connections and guest messages.
 
-- $39 per property per month
-- Guests pay the host
-- One calendar, yours.
+- $39 per property per month, separate from the free MCP access
+- Guests book with the host and pay the host
+- 0% booking commission
 
-For hosts: [HemmaBo - Booking engine for vacation rental hosts](https://www.hemmabo.com/booking-engine-for-vacation-rental-hosts) · [HemmaBo Pricing](https://www.hemmabo.com/pricing) · [What is HemmaBo?](https://www.hemmabo.com/what-is-hemmabo)
+[What is HemmaBo?](https://www.hemmabo.com/what-is-hemmabo) · [Booking engine for vacation rental hosts](https://www.hemmabo.com/booking-engine-for-vacation-rental-hosts) · [Pricing](https://www.hemmabo.com/pricing)
 
 ## For AI Agents
 
@@ -108,7 +120,9 @@ In Claude Code:
 claude mcp add --transport http hemmabo https://www.hemmabo.com/mcp
 ```
 
-> HemmaBo is a hosted, remote-only MCP server. Connect to the shared endpoint above — there is no local/stdio install and clients never supply Supabase or Stripe credentials.
+> Connect to the hosted endpoint above. The npm package has no command to start and no local/stdio install, and a client never supplies Supabase or Stripe credentials.
+
+Ready-made prompts on `/mcp` and the web guides for agents are described in [Agent guides](https://github.com/HemmaBo-se/hemmabo-mcp-server/blob/main/docs/connect/agent-guides.md). Connecting the server or installing the npm package does not install a skill.
 
 ## Tools
 
@@ -118,7 +132,7 @@ Five of the six tools only read. With vrp_get_verified_stay_offer, the host's sy
 
 | Tool | Purpose | Read-only |
 |------|---------|-----------|
-| `hemmabo_search_properties` | Search published vacation rentals by location, dates, and guest count. | Yes |
+| `hemmabo_search_properties` | Search homes published through HemmaBo by dates and guest count, with or without a place. Returns no verified total. | Yes |
 | `hemmabo_check_availability` | Check whether a specific property is available for requested dates. | Yes |
 | `hemmabo_check_host_readiness` | Read-only fit check for vacation-rental hosts asking for their own booking website or booking engine. | Yes |
 | `hemmabo_get_host_onboarding_link` | Return a safe HemmaBo onboarding handoff URL. Does not create accounts, buy domains, configure Stripe, or store host data. | Yes |
@@ -127,6 +141,7 @@ Five of the six tools only read. With vrp_get_verified_stay_offer, the host's sy
 
 ## Authentication
 
+- No HemmaBo account or API key is needed for the six tools on the hosted endpoint.
 - Anonymous calls are limited to the six listed discovery and verification tools. They return published property data and no guest PII, and create no booking or payment.
 - Tokens are either the configured `MCP_API_KEY` (Bearer) or an OAuth access token obtained through the `authorization_code` flow (PKCE S256, dynamic client registration; endpoints are published in `/.well-known/oauth-authorization-server`).
 - Unknown tools and missing tool names fail closed and require authentication.
@@ -140,6 +155,8 @@ Quotes are computed from the host's published property data at request time. Age
 For VRP offers, do not collect guest contact details in chat. Send the guest to the signed direct host-domain booking URL returned by the verified offer.
 
 ## Setup for your own server instance
+
+This is for developers who run the open code themselves. To use HemmaBo's tools, connect to the hosted endpoint instead.
 
 ```bash
 npm install

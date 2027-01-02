@@ -14,10 +14,12 @@ Your job is to explain, explore, and improve this MCP server. You understand bot
 - Technically curious but may not always want raw code — judge the depth of answer from the question
 
 ## What This System Does
-The HemmaBo MCP server connects AI agents (like Claude, ChatGPT) to host-owned vacation rental websites. Each property is its own node. The server has six tools, and all of them only read:
+The HemmaBo MCP server connects AI agents (like Claude, ChatGPT) to host-owned vacation rental websites. Each property is its own node. The server has six tools. Five only read. `vrp_get_verified_stay_offer` can make the host's system store the quoted price until the offer expires, without reserving the dates:
 - `hemmabo_search_properties` and `hemmabo_check_availability` — find properties and check live availability (blocked dates, confirmed bookings, temporary locks)
 - `hemmabo_check_host_readiness` and `hemmabo_get_host_onboarding_link` — for hosts who want their own booking website
 - `vrp_verify_node` and `vrp_get_verified_stay_offer` — verify a host domain and its signed VRP stay offer
+
+The tools are free to call, without a HemmaBo account or API key (rate limits apply). HemmaBo's software for hosts is a separate subscription.
 
 The agent verifies a signed offer from the host's domain and sends the guest to the host's booking page. The agent never books, pays, cancels or changes a booking.
 
@@ -48,7 +50,7 @@ The agent verifies a signed offer from the host's domain and sends the guest to 
 
 ## Constraints
 - DO NOT make breaking changes to the pricing or availability logic without explicit approval
-- DO NOT guess at Supabase schema — read the query shapes in `src/index.ts` to infer the schema
+- DO NOT guess at Supabase schema — read the query shapes in `lib/` and `api/` to infer the schema
 - DO NOT add dependencies unless the user asks for a new feature that requires them
 - ONLY operate on files in this workspace — do not fetch external resources unless asked
 

@@ -26,11 +26,19 @@
  * tools, version (scripts/release-chain-catalog.mjs). The row is ✅ only when
  * all three hold; a page that states an older version is ❌, and a page that
  * states no version is ❓, never ✅.
+ *
+ * The automatic rows also compare the text with this checkout
+ * (scripts/release-chain-content.mjs): the npm description, the README and
+ * tool summaries in the npm package, the live descriptions and the MCP
+ * Registry text. The right version with other text is ❌. When another version
+ * than package.json's is measured there is nothing here to compare with, and
+ * the row says so.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { checkGlamaConnector, checkGlamaServer, checkMcpso, has } from "./release-chain-catalog.mjs";
+import { constant, manifestSummaries, sameSummaries, sameText, servedSummaries, shortField, tarballFiles } from "./release-chain-content.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -43,6 +51,25 @@ const WAIT_MINUTES = Number(opt("--wait", "0"));
 const OUT_DIR = opt("--out", "");
 
 const PLATFORM = "https://www.hemmabo.com";
+
+// The text this checkout publishes, when it is the version being measured.
+const PACKAGE = JSON.parse(readFileSync("package.json", "utf8"));
+const REPO = PACKAGE.version === VERSION
+  ? {
+      short: PACKAGE.description,
+      full: constant(readFileSync("lib/server-metadata.ts", "utf8"), "SERVER_DESCRIPTION"),
+      summaries: manifestSummaries(readFileSync("api/mcp-manifest.ts", "utf8")),
+      registry: JSON.parse(readFileSync("server.json", "utf8")).description,
+      readme: readFileSync("README.md", "utf8"),
+    }
+  : null;
+
+/** A version row that also holds the text: both must be right. */
+function withContent(ok, detail, problems) {
+  if (!REPO) return { ok, detail: `${detail}; text not compared (this checkout is ${PACKAGE.version})` };
+  const found = problems(REPO);
+  return { ok: ok && found.length === 0, detail: `${detail}; ${found.length ? found.join("; ") : "text as in the repo"}` };
+}
 const USER_AGENT = "Mozilla/5.0 (compatible; hemmabo-release-chain/1; +https://www.hemmabo.com)";
 
 const LINKS = {
@@ -121,7 +148,8 @@ const ROWS = [
       const vb = b.result?.serverInfo?.version;
       const tools = await rpc(`${PLATFORM}/mcp`, "tools/list", {});
       ctx.toolNames = (tools.result?.tools ?? []).map((t) => t.name).sort();
-      return { ok: va === VERSION && vb === VERSION, detail: `/mcp ${va}, /mcp/chatgpt ${vb}, ${ctx.toolNames.length} tools` };
+      return withContent(va === VERSION && vb === VERSION, `/mcp ${va}, /mcp/chatgpt ${vb}, ${ctx.toolNames.length} tools`,
+        (repo) => sameText("/mcp description", a.result?.serverInfo?.description, repo.full));
     },
   },
   {
@@ -129,10 +157,14 @@ const ROWS = [
     label: `\`${PLATFORM}/.well-known/mcp.json\``,
     kind: "auto",
     who: "Vercel deploys main",
-    async check() {
+    async check(ctx) {
       const { text } = await http(`${PLATFORM}/.well-known/mcp.json`);
-      const v = JSON.parse(text).version;
-      return { ok: v === VERSION, detail: `version ${v}` };
+      const manifest = JSON.parse(text);
+      ctx.liveSummaries = servedSummaries(manifest);
+      return withContent(manifest.version === VERSION, `version ${manifest.version}`, (repo) => [
+        ...sameText("description", manifest.description, repo.full),
+        ...sameSummaries("tool summaries", ctx.liveSummaries, repo.summaries),
+      ]);
     },
   },
   {
@@ -140,11 +172,24 @@ const ROWS = [
     label: `[npm](${LINKS.npm})`,
     kind: "auto",
     who: "`npm-publish.yml` on the GitHub release",
-    async check() {
+    async check(ctx) {
       const { text } = await http("https://registry.npmjs.org/hemmabo-mcp-server");
       const doc = JSON.parse(text);
       const latest = doc["dist-tags"]?.latest;
-      return { ok: latest === VERSION, detail: `latest ${latest}, ${VERSION} published ${doc.time?.[VERSION] ?? "no"}` };
+      const detail = `latest ${latest}, ${VERSION} published ${doc.time?.[VERSION] ?? "no"}`;
+      const published = doc.versions?.[VERSION];
+      if (!published) return { ok: false, detail };
+      // The list on npmjs.com and the package itself are two separate texts.
+      const res = await fetch(published.dist.tarball, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(40_000) });
+      if (!res.ok) throw new Error(`tarball HTTP ${res.status}`);
+      const files = tarballFiles(Buffer.from(await res.arrayBuffer()), ["README.md", "dist/api/mcp-manifest.js"]);
+      const packed = manifestSummaries(files["dist/api/mcp-manifest.js"] ?? "");
+      return withContent(latest === VERSION, detail, (repo) => [
+        ...shortField("package.json description", repo.short),
+        ...sameText("npm description", published.description, repo.short),
+        ...sameText("README in the package", files["README.md"], repo.readme),
+        ...sameSummaries("tool summaries in the package and live", packed, ctx.liveSummaries),
+      ]);
     },
   },
   {
@@ -157,7 +202,8 @@ const ROWS = [
       const entry = (JSON.parse(text).servers ?? []).map((s) => ({ server: s.server ?? s, meta: s._meta?.["io.modelcontextprotocol.registry/official"] ?? {} }))
         .find((e) => e.server.name === "com.hemmabo/hemmabo-mcp-server");
       const v = entry?.server.version;
-      return { ok: v === VERSION && entry?.meta.status === "active", detail: `${v ?? "absent"} ${entry?.meta.status ?? ""} ${entry?.meta.publishedAt ?? ""}`.trim() };
+      return withContent(v === VERSION && entry?.meta.status === "active", `${v ?? "absent"} ${entry?.meta.status ?? ""} ${entry?.meta.publishedAt ?? ""}`.trim(),
+        (repo) => sameText("description", entry?.server.description, repo.registry));
     },
   },
   {
@@ -260,7 +306,7 @@ async function measure(rows, ctx) {
   return out;
 }
 
-const ctx = { toolNames: [], retiredNames: retiredToolNames(), version: VERSION };
+const ctx = { toolNames: [], liveSummaries: {}, retiredNames: retiredToolNames(), version: VERSION };
 const autoRows = ROWS.filter((r) => r.kind === "auto");
 const started = Date.now();
 let autoResult = await measure(autoRows, ctx);
@@ -281,7 +327,7 @@ const title = `Release v${VERSION}: the chain`;
 const lines = [
   `## ${title}`,
   "",
-  `Every surface that agents and directories read, measured at ${measuredAt}${run}. [Release](${LINKS.release}). A release is done when every row is ✅ and every hand step is ticked. ❓ means the page does not state a version: it is not counted as at ${VERSION}.`,
+  `Every surface that agents and directories read, measured at ${measuredAt}${run}. Automatic rows compare the text too, not only the version. [Release](${LINKS.release}). A release is done when every row is ✅ and every hand step is ticked. ❓ means the page does not state a version: it is not counted as at ${VERSION}.`,
   "",
   "| Surface | At " + VERSION + " | Measured | Who changes it, and where |",
   "|---|---|---|---|",

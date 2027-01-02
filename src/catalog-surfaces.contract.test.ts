@@ -17,6 +17,9 @@
  * .plugin/plugin.json (CEO order 2026-10-01, before the 5.0.0 release freezes
  * them); "federation" alone and the ACP/AP2 tags stay.
  *
+ * package.json carries the short description instead of the count sentence
+ * (ADR 0025): npm shows 255 characters, and the count sentence never fit there.
+ *
  * Historical records (docs/adr/**, docs/operations/**) are out of scope: they
  * may say 13 and checkout in the past tense.
  */
@@ -25,7 +28,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CATEGORY_LAW } from "../lib/server-metadata.js";
+import { CATEGORY_LAW, SERVER_SHORT_DESCRIPTION } from "../lib/server-metadata.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -78,11 +81,18 @@ const SURFACES: Record<string, string> = {
 const TOOL_LISTS = ["README.md", "llms.txt", "glama.json", "project.faf"];
 
 describe("catalog surfaces contract", () => {
-  it("every catalog surface but server.json carries the exact count sentence", () => {
+  it("every catalog surface but server.json and package.json carries the exact count sentence", () => {
     for (const [name, text] of Object.entries(SURFACES)) {
+      if (name === "package.json description") continue; // the exact short text, next test
       if (name === "server.json") continue; // guest-intent sentence, see below (CEO 2026-12-11)
       assert.ok(text.includes(COUNT_SENTENCE), `${name} must carry: ${COUNT_SENTENCE}`);
     }
+  });
+
+  it("package.json description is exactly the short description and reaches npm uncut", () => {
+    const description = SURFACES["package.json description"];
+    assert.equal(description, SERVER_SHORT_DESCRIPTION);
+    assert.ok(description.length <= 255, `npm keeps 255 characters, got ${description.length}`);
   });
 
   it("every catalog surface but server.json carries the category law", () => {

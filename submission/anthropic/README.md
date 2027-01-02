@@ -1,5 +1,11 @@
 # Anthropic Connectors Directory — submission prep
 
+> **SUPERSEDED 2027-01-02. History only: the preparation notes of 2026-07-22.**
+> They say "not submitted", 13 tools and sign-in for bookings. The repo README now
+> links a listing at <https://claude.ai/directory/connectors/hemmabo>, and the
+> connector has six anonymous tools. Current copy and facts:
+> [DIRECTORY-COPY.md](../../docs/operations/DIRECTORY-COPY.md).
+
 **Prepared:** 2026-07-22 · per hemmabo-smart-stays
 `docs/DECISIONS/2026-07-22-agent-surface-order-and-spt-reopen.md` (track A3).
 **Status:** Prep only — NOT submitted. See the plan gate below.

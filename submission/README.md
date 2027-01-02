@@ -1,12 +1,12 @@
-# ChatGPT Apps submission — HemmaBo (v2.0.1 lean resubmit)
+# ChatGPT Apps submission — HemmaBo
 
-This folder contains everything the CEO needs to fill the OpenAI Apps submission form. All values are derived from production endpoints in this repo (`hemmabo-mcp-server`). The only external precondition is the branded proxy line in `hemmabo-smart-stays` (PR #2568) so that `https://www.hemmabo.com/mcp/chatgpt` is live.
+This folder contains everything the CEO needs to fill the OpenAI Apps submission form. All values are derived from production endpoints in this repo (`hemmabo-mcp-server`). `https://www.hemmabo.com/mcp/chatgpt` is served in production. Facts shared with other directories: [DIRECTORY-COPY.md](../docs/operations/DIRECTORY-COPY.md).
 
-**This submission exposes exactly 3 tools** (`hemmabo_search_properties`, `vrp_verify_node`, `vrp_get_verified_stay_offer`) on the dedicated `/mcp/chatgpt` surface. The first two only read. With `vrp_get_verified_stay_offer` the host's system may store the quoted price and keep it for a booking on the host's own site until the offer expires, so its `readOnlyHint` is `false`; it reserves no dates. No in-chat booking, checkout, payment, or host onboarding — anything transactional happens on the host's own website, outside ChatGPT. Do NOT point the form at `/mcp` (the full 13-tool federation surface): that is the surface the v2.0.0 rejection was about.
+**This submission exposes exactly 3 tools** (`hemmabo_search_properties`, `vrp_verify_node`, `vrp_get_verified_stay_offer`) on the dedicated `/mcp/chatgpt` surface. The first two only read. With `vrp_get_verified_stay_offer` the host's system may store the quoted price and keep it for a booking on the host's own site until the offer expires, so its `readOnlyHint` is `false`; it reserves no dates. No in-chat booking, checkout, payment, or host onboarding — anything transactional happens on the host's own website, outside ChatGPT. Do NOT point the form at `/mcp` (the full surface, six tools today): the form is for the three-tool surface. History: v2.0.0 was rejected in 2026 while it pointed at `/mcp`, which then had 13 tools.
 
 ## Submission order (do these in sequence)
 
-1. **Precondition:** `POST https://www.hemmabo.com/mcp/chatgpt` `tools/list` returns exactly 3 tools (requires smart-stays PR #2568 deployed).
+1. **Precondition:** `POST https://www.hemmabo.com/mcp/chatgpt` `tools/list` returns exactly 3 tools.
 2. **Portal save test:** in the draft's MCP details, enter the MCP Server URL below and save. If the form rejects it, STOP — screenshot the exact error verbatim, do not fall back to `/mcp`.
 3. **Scan Tools:** expect exactly 3 tools and the `ui://hemmabo/verified-stay-offer-native-v6.html` UI output template (the template is what makes screenshots allowed).
 4. Upload [chatgpt-app-submission.json](./chatgpt-app-submission.json) (drag into the upload area) or fill fields manually per the table below.
@@ -21,7 +21,7 @@ This folder contains everything the CEO needs to fill the OpenAI Apps submission
 | **Logo (Dark)** | Optional. Same file works on dark backgrounds. | — |
 | **App Name** | `HemmaBo` | submission JSON `app_info.display_name` |
 | **Subtitle (<=30 chars)** | `Verified stay offers` (20 chars) | submission JSON `app_info.subtitle` |
-| **Description** | See `app_info.description` in submission JSON | 3-tool verification-layer positioning |
+| **Description** | See `app_info.description` in submission JSON | the three tools; locked by `submission-parity` |
 | **Starter prompt** | `Find a holiday home for six guests. Ask me where and when, then show me options directly from hosts.` (100 chars; OpenAI allows at most 128). No fixed date and no place, so it cannot expire. | `interface.defaultPrompt` in the uploaded ZIP (`.codex-plugin/plugin.json`); the submission JSON has no field for it |
 | **Categories** | Travel | submission JSON `app_info.category` |
 | **Privacy policy URL** | https://www.hemmabo.com/privacy | verified 200, server-rendered for bots |
@@ -42,7 +42,7 @@ This folder contains everything the CEO needs to fill the OpenAI Apps submission
 
 ## Reviewer transparency note (include if the form has a notes field)
 
-The same host also serves HemmaBo's full federation MCP server at `https://www.hemmabo.com/mcp` (the canonical registry surface for authenticated, non-ChatGPT deployments). The ChatGPT app points only at `/mcp/chatgpt`, which exposes 3 discovery/verification tools, denies every other tool at `tools/call`, and describes exactly this 3-tool surface in its `initialize` response. Booking and payment always happen on the host's own website.
+The same host also serves HemmaBo's full MCP server at `https://www.hemmabo.com/mcp` (the registry surface for other clients: six tools, no sign-in needed). The ChatGPT app points only at `/mcp/chatgpt`, which exposes 3 discovery/verification tools, denies every other tool at `tools/call`, and describes exactly this 3-tool surface in its `initialize` response. Booking and payment always happen on the host's own website.
 
 ## Public endpoints (verified live)
 

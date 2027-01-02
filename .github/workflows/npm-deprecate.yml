@@ -21,7 +21,7 @@ on:
       message:
         description: "Deprecation message shown on npm (empty string undeprecates)"
         required: true
-        default: "Superseded by 7.0.0: six read-only tools, agents never book or pay. https://github.com/HemmaBo-se/hemmabo-mcp-server"
+        default: "Superseded by 7.0.0: six tools, agents never book or pay. https://github.com/HemmaBo-se/hemmabo-mcp-server"
 
 permissions:
   contents: read

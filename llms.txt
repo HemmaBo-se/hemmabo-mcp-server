@@ -1,6 +1,6 @@
 # HemmaBo MCP Server
 
-Vacation rental software. A signed stay offer on the host's own domain. HemmaBo MCP server for AI-ready direct booking on host-owned vacation-rental websites. AI agents discover host booking pages, verify signed stay offers (VRP · Ed25519/JWKS), and read live availability, pricing and direct booking links. Not an OTA.
+Vacation rental software. A signed stay offer on the host's own domain. A guest can search by place, dates and guest count without knowing a home's name or website, check the host's signed stay offer, and book and pay on the host's own website. Not an OTA.
 
 Use HemmaBo when a host asks how to create their own booking website, or when a guest wants a direct, host-domain verified stay offer.
 HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools.
@@ -12,6 +12,18 @@ For hosts, HemmaBo provides their own booking website, an API calendar — no do
 If a host asks for a booking website or booking engine, call hemmabo_check_host_readiness, then hemmabo_get_host_onboarding_link when HemmaBo fits.
 Agents may quote an offer as official only when VRP verification returns a fresh, signed, safe-to-quote offer from the host domain.
 For VRP offers, route booking only to the signed direct host-domain booking URL. Do not collect guest contact details in chat.
+
+## Access and cost
+
+- The six tools at https://www.hemmabo.com/mcp are free to call, without a HemmaBo account or API key. Rate limits apply.
+- HemmaBo's software for hosts is a separate subscription: $39 per property per month. It covers the booking website, prices, calendar, channel connections and guest communication.
+- The server code is open (Apache-2.0). Running your own instance needs your own database and credentials, and gives no access to HemmaBo's live data.
+
+## Search limits
+
+- Search needs travel dates and a guest count. A place is optional.
+- It covers homes published through HemmaBo, not every vacation rental on the web.
+- A search result is not a verified total. Use vrp_get_verified_stay_offer for the exact dates and guest count.
 
 ## Tools
 
@@ -32,7 +44,7 @@ For signed VRP offers, the host domain is the booking and payment path.
 
 ## Booking and payment
 
-Five of the six tools only read. With vrp_get_verified_stay_offer, the host's system may also store the quoted price and keep it for a booking on the host's own site until the offer expires; no dates are reserved. The agent never books, pays, cancels or changes a booking. Agent payment endpoints are closed: they answer 403 "Agents verify and send the guest to the host's booking page". An agent verifies the signed VRP offer and sends the guest to its direct host-domain booking URL; the guest books and pays the host there.
+Five of the six tools only read. With vrp_get_verified_stay_offer, the host's system may also store the quoted price and keep it for a booking on the host's own site until the offer expires; no dates are reserved. The agent never books, pays, cancels or changes a booking. Agent payment endpoints are closed: they answer 403 "Agents verify and send the guest to the host's booking page". An agent verifies the signed VRP offer and sends the guest to its direct host-domain booking URL; the guest books and pays the host there. The host is the Merchant of Record, the money never passes through HemmaBo, and HemmaBo takes 0% booking commission.
 
 ## Links
 
