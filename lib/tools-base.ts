@@ -17,10 +17,11 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { parseDate } from "./vrp-offer-rules.js";
-import { resolveQuote } from "./pricing.js";
+import { NO_ROWS, resolveQuote } from "./pricing.js";
+import { guestStatusByLocale, type GuestStatusCode } from "./offer-status.js";
 import { checkAvailability, resolveEffectiveMinNights, type BufferNights } from "./availability.js";
 import { checkMuseCalendar, MUSE_PROPERTY_FIELDS, hostDomain } from "./muse-calendar.js";
-import { DEFAULT_MIN_NIGHTS, nightsBetween, minNightsRefusalReason } from "./availability-core.js";
+import { DEFAULT_MIN_NIGHTS, nightsBetween, maxNightsRefusalReason, minNightsRefusalReason } from "./availability-core.js";
 import {
   checkIcalImportFreshness,
   checkChannelMirrorState,
@@ -686,6 +687,36 @@ function toolError(message: string): ToolResult {
   return { content: [{ type: "text", text: JSON.stringify({ error: message }) }], isError: true };
 }
 
+/** Guest sentences in every language: these tools are not told the guest's language. */
+function guestMessages(...codes: GuestStatusCode[]): Record<string, unknown> {
+  return Object.fromEntries(codes.map((code) => [code, guestStatusByLocale(code)]));
+}
+
+const GUEST_MESSAGES_RULE =
+  "guestMessages holds the sentence for each outcome in every language: use the guest's own.";
+
+const UNKNOWN_AVAILABILITY_RULE =
+  "Availability could not be confirmed. That is not a no: do not say the dates are free or taken, and do not ask the guest to change dates or guest count because of it.";
+
+/** A failed availability check for one property: an error, never `available: false`. */
+function availabilityUnknownResult(stay: Record<string, unknown>): ToolResult {
+  return {
+    content: [{
+      type: "text",
+      text: JSON.stringify({
+        ...stay,
+        error: "Availability could not be confirmed right now.",
+        available: null,
+        availability: "unknown",
+        reasonCode: "availability_unknown",
+        guestMessages: guestMessages("availability_unknown"),
+        agentGuidance: `${UNKNOWN_AVAILABILITY_RULE} ${GUEST_MESSAGES_RULE} The same check can be made again shortly.`,
+      }, null, 2),
+    }],
+    isError: true,
+  };
+}
+
 async function calendarFreshnessToolBlock(
   supabase: SupabaseClient,
   propertyId: string,
@@ -700,7 +731,10 @@ async function calendarFreshnessToolBlock(
       content: [{
         type: "text",
         text: JSON.stringify(
-          calendarFreshnessUnavailablePayload(propertyId, checkIn, checkOut, calendarFreshness),
+          {
+            ...calendarFreshnessUnavailablePayload(propertyId, checkIn, checkOut, calendarFreshness),
+            guestMessages: guestMessages("availability_unknown"),
+          },
           null,
           2,
         ),
@@ -1095,7 +1129,17 @@ export async function executeTool(
       if (propertiesRead.failed) {
         // Database errors can echo request data. Muse logs only the failure category.
         console.error("[search] properties query error:", discoveryOnly ? "Details omitted" : propertiesRead.message);
-        return toolError("Property search is temporarily unavailable. Try again shortly.");
+        const error = "Property search is temporarily unavailable. Try again shortly.";
+        if (discoveryOnly) return toolError(error);
+        return {
+          content: [{ type: "text", text: JSON.stringify({
+            error,
+            reasonCode: "search_failed",
+            guestMessages: guestMessages("search_failed"),
+            agentGuidance: `The search itself failed, so nothing is known about any home. Do not say that no home exists or that the dates are taken. ${GUEST_MESSAGES_RULE}`,
+          }) }],
+          isError: true,
+        };
       }
       const properties = discoveryOnly
         ? propertiesRead.rows.filter((p) => hostDomain(p.domain) !== null)
@@ -1177,6 +1221,10 @@ export async function executeTool(
       const signalsById = discoveryOnly ? undefined : await fetchPropertySignals(supabase, matchedProperties.map((p) => p.id), claimsById, policyById);
       const results = [];
       const unavailableMatches = [];
+      // Matches nobody could say yes or no about. They carry no `available`:
+      // unknown is never a no and never a yes (Core §9).
+      const unverifiedMatches: Array<{ name: string; domain: string | null; propertyId: string } & Record<string, unknown>> = [];
+      let priceUnconfirmedCount = 0;
       let anyMinNightsViolation = false;
       const requestedNights = nightsBetween(checkIn, checkOut);
       for (const prop of matchedProperties) {
@@ -1205,13 +1253,34 @@ export async function executeTool(
         // surface a too-short stay as an unavailable entry carrying the NUMBER +
         // extend guidance. Never a silent drop — that left the agent to invent a
         // wrong reason ("dates are taken") for dates that were actually free.
+        const listing = {
+          propertyId: prop.id, name: prop.name, domain: prop.domain,
+          region: prop.region, city: prop.city, country: prop.country,
+          maxGuests: prop.max_guests, propertyType: prop.property_type,
+        };
+        const addUnverified = (reasonCode: string) => unverifiedMatches.push({
+          ...listing,
+          availability: "unknown",
+          reasonCode,
+          ...distanceOf(prop.id),
+          ...amenityFactsOf(prop.id),
+        });
+        try {
+        // MCP-06: service-role, because the floor depends on the bookings
+        // around the arrival, which anon reads as none.
+        let minNightsUnread = false;
         const effectiveMinNights = await resolveEffectiveMinNights(
-          reader,
+          supabase,
           prop.id,
           prop.min_nights ?? DEFAULT_MIN_NIGHTS,
           checkIn,
           new Date().toISOString().slice(0, 10),
+          () => { minNightsUnread = true; },
         );
+        if (minNightsUnread) {
+          addUnverified("availability_unknown");
+          continue;
+        }
         if (requestedNights < effectiveMinNights) {
           anyMinNightsViolation = true;
           unavailableMatches.push({
@@ -1246,6 +1315,10 @@ export async function executeTool(
           undefined,
           propBuffers,
         );
+        if (avail.status === "unknown") {
+          addUnverified("availability_unknown");
+          continue;
+        }
         if (!avail.available) {
           unavailableMatches.push({
             propertyId: prop.id,
@@ -1273,11 +1346,36 @@ export async function executeTool(
           });
           continue;
         }
+        // The same calendar gate as hemmabo_check_availability: an inbound
+        // sync that is stale or unread cannot confirm that the dates are free.
+        const freshness = await checkIcalImportFreshness(supabase, prop.id, new Date());
+        if (!freshness.safe) {
+          addUnverified(freshness.reason ?? "calendar_sync_unverified");
+          continue;
+        }
         // A stay the host cannot price is not a match; the price itself is
         // never part of a search hit (price-free catalog, smart-stays ADR
         // 2026-10-02-search-index-price-free).
         const quote = await resolveQuote(supabase, prop.id, checkIn, checkOut, guests);
-        if ("error" in quote) continue;
+        if ("error" in quote) {
+          if (quote.maximumNights) {
+            unavailableMatches.push({
+              ...listing,
+              available: false,
+              reasonCode: "max_nights_violation",
+              reason: maxNightsRefusalReason(quote.maximumNights, requestedNights),
+              maximumNights: quote.maximumNights,
+              alternativeDates: [],
+              ...distanceOf(prop.id),
+              ...amenityFactsOf(prop.id),
+            });
+          } else {
+            // Left out of the results, but counted: a missing price says
+            // nothing about whether the home is free.
+            priceUnconfirmedCount += 1;
+          }
+          continue;
+        }
         results.push({
           propertyId: prop.id, name: prop.name, domain: prop.domain,
           // The node's own booking URL, derived exactly as hemmabo-smart-stays
@@ -1292,6 +1390,10 @@ export async function executeTool(
           ...amenityFactsOf(prop.id),
           ...(signalsById?.get(prop.id) ? { signals: signalsById.get(prop.id) } : {}),
         });
+        } catch (e) {
+          console.error("[search] property check threw:", e instanceof Error ? e.message : String(e));
+          addUnverified("availability_unknown");
+        }
       }
 
       // A2 (ADR 0017): deterministic, alphabetical output — match/no-match
@@ -1312,11 +1414,29 @@ export async function executeTool(
       };
       results.sort(alphabetical);
       unavailableMatches.sort(alphabetical);
+      unverifiedMatches.sort(alphabetical);
 
       if (discoveryOnly) {
         const body = { checkIn, checkOut, guests, properties: results, unavailableMatches };
         return { content: [{ type: "text", text: JSON.stringify(body) }] };
       }
+
+      // What could not be confirmed is said apart from what is a no.
+      const unconfirmed = [
+        ...(unverifiedMatches.length > 0
+          ? [`unverifiedMatches (${unverifiedMatches.length}): ${UNKNOWN_AVAILABILITY_RULE} vrp_get_verified_stay_offer with the host domain and the same stay asks the host's own site.`]
+          : []),
+        ...(priceUnconfirmedCount > 0
+          ? [`priceUnconfirmed (${priceUnconfirmedCount}): matching homes whose total price could not be confirmed. Say that; do not say they are taken and do not guess a price.`]
+          : []),
+      ];
+      const confirmedNo = unavailableMatches.filter((m) => !("minimumNights" in m) && !("maximumNights" in m)).length > 0;
+      const outcomeCodes: GuestStatusCode[] = results.length > 0 ? [] : [
+        ...(confirmedNo ? ["not_available" as const] : []),
+        ...(locationMatches.length === 0 ? ["no_match" as const] : []),
+      ];
+      if (unverifiedMatches.length > 0) outcomeCodes.push("availability_unknown");
+      if (priceUnconfirmedCount > 0) outcomeCodes.push("price_not_exact");
 
       return {
         content: [{
@@ -1350,12 +1470,21 @@ export async function executeTool(
             } : {}),
             properties: results,
             unavailableMatches,
+            ...(unverifiedMatches.length > 0 ? { unverifiedMatches } : {}),
+            ...(priceUnconfirmedCount > 0 ? { priceUnconfirmed: priceUnconfirmedCount } : {}),
+            ...(outcomeCodes.length > 0 ? { guestMessages: guestMessages(...outcomeCodes), guestMessagesRule: GUEST_MESSAGES_RULE } : {}),
             agentGuidance: results.length > 0
               ? "Each result is a matching host domain; return them as given and do not rank them or compare their prices. When a host domain is known, call vrp_get_verified_stay_offer with the same check-in, check-out, and guest count so the client can render the verified stay offer widget. Do not present discounts, savings, percentage comparisons, HemmaBo platform prices, OTA comparisons, or marketplace discounts. Each result carries booking_url on the host's own domain — the signed direct host-domain booking URL comes from the verified offer. If the guest wants to book, route only to that URL; do not collect contact details or take payment in chat."
               : anyMinNightsViolation
-                ? "The requested stay is shorter than the property's minimum. Read minimumNights on each unavailable match and tell the guest that exact figure, then suggest extending the stay to meet it. Do NOT say the dates are unavailable and do NOT ask the guest to change month or guest count — the dates may well be free."
+                ? "For each unavailable match with minimumNights, the requested stay is shorter than the property's minimum. Read minimumNights on each unavailable match and tell the guest that exact figure, then suggest extending the stay to meet it. Do NOT say the dates are unavailable and do NOT ask the guest to change month or guest count — the dates may well be free."
                 : unavailableMatches.some((p) => Array.isArray(p.alternativeDates) && p.alternativeDates.length > 0)
-                  ? "Requested dates are unavailable. Offer the alternativeDates for the matched property instead of ending the conversation."
+                  ? "Requested dates are unavailable for the homes in unavailableMatches. Offer the alternativeDates for the matched property instead of ending the conversation."
+                  : unavailableMatches.length > 0 && unavailableMatches.every((p) => "maximumNights" in p)
+                    ? "The requested stay is longer than the property's maximum. Read maximumNights on each unavailable match and suggest a shorter stay. Do NOT say the dates are unavailable."
+                  : unconfirmed.length > 0 && unavailableMatches.length === 0
+                    ? "No home could be confirmed for this stay, and none has said no. Follow unconfirmedGuidance."
+                  : unconfirmed.length > 0
+                    ? "The homes in unavailableMatches are not available for these dates, and their hosts offered no next window. The other matches could not be confirmed: follow unconfirmedGuidance before suggesting other dates."
                   : matchedProperties.length > 0
                     ? "Matching properties were found, but the requested dates are unavailable and the host node offered no next available window. Ask whether the guest can change month or guest count."
                     : conditionKeys.length > 0 && locationMatches.length > 0 && (unrecognizedTerms.length > 0 || noHostSourceTerms.length > 0)
@@ -1365,6 +1494,7 @@ export async function executeTool(
                         : conditionKeys.length > 0 && locationMatches.length > 0
                           ? "No property in this location and capacity has a host-declared yes for every required amenity (and a host-declared no for every excluded one). Say so plainly; do not suggest a property that lacks it. Ask whether the guest can drop a requirement or widen the destination."
                       : "No published property matched the location and capacity. Ask for a broader destination or fewer guests.",
+            ...(unconfirmed.length > 0 ? { unconfirmedGuidance: unconfirmed.join(" ") } : {}),
             signalsGuidance: "Each property's `signals` are host-declared, language-independent discovery flags (amenities / policies / suitability / setting, plus bestForOccasions / targetAudience) for matching requests like dog-friendly, hot tub, crib, or hen party. They are canonical keys — ALWAYS render them as translated human labels in the user's language and NEVER show the raw keys, parenthesized identifiers, or internal field names to the user. `policies_negated` and `amenities_negated` list the host's EXPLICIT NOs (e.g. pets_cats there means cats are not allowed, hot_tub in amenities_negated means there is no hot tub) — relay those as a clear, friendly no. When the search carried required `amenities`, each property's `amenityFacts` gives the host's state for exactly those: affirmed = yes, negated = no, unknown = not answered, conditional = allowed with conditions or on request (the host decides; never a plain yes). Every name in `signals` can be sent back unchanged in `amenities`. `signals` lists every yes and no the host has given under a name search accepts. If the guest asks about something not in `signals`, do NOT call it unknown yet: run the same search again with that name in `amenities` and answer from its `amenityFacts`. Only when amenityFacts says unknown is there no verified information: then say something like 'There is no verified information about that — if it matters to you, ask the host before booking', never machine-speak like 'not flagged in the data'. Treat flags as match signals, not verified guarantees: the signed verified-stay-offer and the property's own page are authoritative. Never describe internal data-layer differences (e.g. signals vs the signed offer's amenity list) to the guest. Tone: warm and plain — say the stay 'matches your wishes', never call it a 'perfect match', and never mention commissions, fee percentages, or 'no hidden fees'; simply say booking and payment are made directly with the host.",
           }, null, 2),
         }],
@@ -1404,6 +1534,10 @@ export async function executeTool(
         .select("max_guests, min_nights")
         .eq("id", propertyId)
         .single();
+      if (propErr && propErr.code && propErr.code !== NO_ROWS) {
+        // The registry could not be read: that is not "no such home".
+        return availabilityUnknownResult({ propertyId, checkIn, checkOut });
+      }
       if (propErr || !property) {
         return {
           content: [{ type: "text", text: JSON.stringify({ error: "Property not found" }) }],
@@ -1438,13 +1572,18 @@ export async function executeTool(
       // modifiers (gap-fill / last-minute) via the vendored shared truth (PR-A3),
       // so MCP search refuses on exactly the floor the node's /api/availability,
       // the guest-UI and the Deno agent path enforce. Fail-safe to the base.
+      // MCP-06: service-role, because the floor depends on the bookings
+      // around the arrival, which anon reads as none.
+      let minNightsUnread = false;
       const minNights: number = await resolveEffectiveMinNights(
-        reader,
+        supabase,
         propertyId,
         property.min_nights ?? DEFAULT_MIN_NIGHTS,
         checkIn,
         new Date().toISOString().slice(0, 10),
+        () => { minNightsUnread = true; },
       );
+      if (minNightsUnread) return availabilityUnknownResult({ propertyId, checkIn, checkOut });
       if (requestedNights < minNights) {
         // Byte-identical reason with the node's /api/availability
         // min_nights_violation branch — MCP and node must answer the same.
@@ -1468,7 +1607,12 @@ export async function executeTool(
       }
 
       // MCP-06: use service-role client so bookings table is visible to availability checks
-      const result = await checkAvailability(supabase, propertyId, checkIn, checkOut);
+      const { status, ...result } = await checkAvailability(supabase, propertyId, checkIn, checkOut)
+        .catch((e: unknown) => {
+          console.error("[availability] check threw:", e instanceof Error ? e.message : String(e));
+          return { propertyId, checkIn, checkOut, available: false, status: "unknown" as const };
+        });
+      if (status === "unknown") return availabilityUnknownResult({ propertyId, checkIn, checkOut });
       if (!result.available) {
         return {
           content: [{
@@ -1485,6 +1629,7 @@ export async function executeTool(
                 guests,
                 maxGuests,
               ),
+              guestMessages: guestMessages("not_available"),
               agentGuidance: "Requested dates are unavailable. If alternativeDates is non-empty, offer those date windows before ending the conversation.",
             }, null, 2),
           }],

@@ -266,8 +266,11 @@ describe("Core §5–§9 in vrp_get_verified_stay_offer", () => {
   it("does not take availability from the unsigned response when the signed payload lacks it", async () => {
     serveNode(signedOffer({}, ["availability"]), { availability: { available: true, reason: null } });
     const { result, parsed } = await call();
-    assertNotQuoteable(parsed, result, "not_available");
-    assert.equal((parsed.official_offer_summary as Json).available, false);
+    // Core §9: a missing signed value is unknown. Not the unsigned yes, and
+    // not a no either.
+    assertNotQuoteable(parsed, result, "availability_unknown");
+    assert.equal((parsed.official_offer_summary as Json).available, null);
+    assert.equal((parsed.official_offer_summary as Json).availability, "unknown");
   });
 
   it("does not take the permission to quote from the unsigned response when the signed payload lacks it", async () => {
@@ -496,7 +499,12 @@ describe("Core §5–§9 in vrp_get_verified_stay_offer", () => {
       const { result, parsed } = await call();
       assert.equal(result.isError, true);
       assert.equal(typeof parsed.error, "string");
-      assert.deepEqual(result.structuredContent, { error: parsed.error });
+      assert.deepEqual(result.structuredContent, {
+        error: parsed.error,
+        code: "offer_unverified",
+        availability: "unknown",
+        guest_message: "I could not confirm whether the home is available for those dates.",
+      });
       assert.doesNotMatch(JSON.stringify(result), /book\?offer=t1|official_offer_summary|agent_total|Example Stay/);
     });
   }

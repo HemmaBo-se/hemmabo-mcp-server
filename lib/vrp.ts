@@ -1,3 +1,4 @@
+import { guestStatusMessage } from "./offer-status.js";
 import { currencyMinorDigits } from "./currency-minor-digits.js";
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { formatAmenityLabel } from "./tools-base.js";
@@ -132,6 +133,14 @@ export class OfferRuleViolation extends Error {
     this.name = "OfferRuleViolation";
     this.reasons = reasons;
   }
+}
+
+/** No verified offer came back for a well-formed question: the stay is unknown (Core §9). */
+class OfferUnverified extends Error {}
+
+/** What the guest is told when no offer could be verified: unknown, never a no. */
+function unknownStay(code: unknown, language: string | null): JsonRecord {
+  return { availability: "unknown", guest_message: guestStatusMessage(code, language) };
 }
 
 function requirePresentArgs(args: Record<string, unknown>, keys: readonly string[]): void {
@@ -422,10 +431,21 @@ function priceRecordFrom(offer: JsonRecord): JsonRecord | null {
   return asRecord(offer.price);
 }
 
-// Core §7, §9: `availability.available` explicitly true in the signed payload;
-// false, absent, another type or a legacy string is not available.
-function offerAvailable(offer: JsonRecord): boolean {
-  return asRecord(offer.availability)?.available === true;
+export type AvailabilityState = "available" | "unavailable" | "unknown";
+
+// The node signs `available: false` with one of these reasons when its own
+// calendar could not be confirmed (smart-stays api/verified-stay-offer.ts). It
+// then says it does not know, so this is not a no to the stay.
+const UNCONFIRMED_CALENDAR_REASONS: ReadonlySet<string> = new Set(["calendar_sync_stale", "calendar_sync_unverified"]);
+
+// Core §7, §9: `availability.available` in the signed payload, in three states.
+// Explicitly true is a yes, explicitly false is a no, and absent, another type
+// or a legacy string is unknown: never a yes, and never a no either.
+function offerAvailability(offer: JsonRecord): AvailabilityState {
+  const signed = asRecord(offer.availability)?.available;
+  if (signed === true) return "available";
+  if (signed !== false) return "unknown";
+  return UNCONFIRMED_CALENDAR_REASONS.has(availabilityReason(offer) ?? "") ? "unknown" : "unavailable";
 }
 
 function availabilityReason(offer: JsonRecord): string | null {
@@ -913,7 +933,7 @@ export function isNodeUrl(value: string, domain: string): boolean {
 
 function quoteBlockedReason(
   mayQuote: boolean,
-  available: boolean,
+  availability: AvailabilityState,
   priceExact: boolean,
   signedBookingUrl: string | null,
   directBookingUrl: string | null,
@@ -926,10 +946,13 @@ function quoteBlockedReason(
   // reason is simply that the stay is not bookable. Testing !available first
   // makes the code match the offer's own availability_reason, and reserves
   // "agent_permission_denied" for a stay that IS available yet still may not
-  // be quoted.
-  if (!available) return "not_available";
-  if (!mayQuote) return "agent_permission_denied";
+  // be quoted. The price comes before the permission for the same reason: a
+  // node that has no exact price withholds the permission with it, and the
+  // guest is told what is missing.
+  if (availability === "unknown") return "availability_unknown";
+  if (availability === "unavailable") return "not_available";
   if (!priceExact) return "price_not_exact";
+  if (!mayQuote) return "agent_permission_denied";
   if (!signedBookingUrl) return "direct_booking_url_missing";
   if (!directBookingUrl) return "direct_booking_url_not_node_url";
   return null;
@@ -943,13 +966,14 @@ function buildAgentQuoteView(
   language?: string,
 ): JsonRecord {
   const mayQuote = mayQuoteOfficialOffer(offer);
-  const available = offerAvailable(offer);
+  const availability = offerAvailability(offer);
+  const available = availability === "available";
   const price = priceSummary(offer);
   const signedBookingUrl = signedBookingUrlFrom(offer);
   const directBookingUrl = signedBookingUrl && isNodeUrl(signedBookingUrl, domain) ? signedBookingUrl : null;
   const priceExact = price.exact === true;
   const safeToQuote = mayQuote && available && priceExact && Boolean(directBookingUrl);
-  const blockedReason = quoteBlockedReason(mayQuote, available, priceExact, signedBookingUrl, directBookingUrl);
+  const blockedReason = quoteBlockedReason(mayQuote, availability, priceExact, signedBookingUrl, directBookingUrl);
   const agentMessage = officialAgentMessage(price, safeToQuote, language);
   const widgetImages = mediaImagesFromDiscovery(discovery);
   const summaryProperty = propertySummary(offer);
@@ -976,10 +1000,13 @@ function buildAgentQuoteView(
       agent_message: agentMessage,
       quote_status: safeToQuote ? "official_host_domain_verified_offer" : "not_quoteable",
       blocked_reason: blockedReason,
+      ...(blockedReason ? { guest_message: guestStatusMessage(blockedReason, language) } : {}),
     },
     official_offer_summary: {
       property: summaryProperty,
-      available,
+      // null is unknown: neither a yes nor a no.
+      available: availability === "unknown" ? null : available,
+      availability,
       availability_reason: availabilityReason(offer),
       price: safeToQuote ? price : { currency: price.currency, exact: price.exact, total: null },
       direct_booking_url: safeToQuote ? directBookingUrl : null,
@@ -1022,7 +1049,7 @@ function buildAgentQuoteView(
       must_not_invent_ota_comparisons: true,
       must_not_claim_ota_comparison_without_signed_ota_price: true,
       price_claim_rule: "Quote price.agent_total as the direct host-domain total when it is present, exact, fresh, and signed; otherwise quote price.public_total. Do not describe the difference as a discount, savings, promotion, marketplace comparison, or OTA comparison.",
-      availability_claim_rule: "Say bookable only when availability.available is true and agent permission allows quoting.",
+      availability_claim_rule: "Say bookable only when availability.available is true and agent permission allows quoting. Say the stay is not available only when official_offer_summary.availability is 'unavailable'. When it is 'unknown', say that availability could not be confirmed, and do not ask the guest to change dates or guest count because of it.",
       booking_action_rule: "Use only official_offer_summary.direct_booking_url: the signed booking URL, checked to be on the host's own domain or its www. name. When it is null, send the guest nowhere else.",
       guest_booking_framing_rule: "When you tell the GUEST how booking works, say it plainly and warmly: booking and payment are made directly with the host, on the host's own booking page. Do not mention commissions, fee percentages, middlemen, or 'no hidden fees' — 'directly with the host' is the whole message. The direct_booking_url belongs to the HOST — it is the host's own official booking page. Never call it the guest's domain, 'your domain', or 'your site'; the guest is booking with the host, not on their own site.",
       direct_source_rule: "official_offer_summary.source_authority and price.no_add_on_fees are signed facts inside the verified offer (host-verified direct source, payment goes to the host). Cite them only when the guest asks how booking or pricing works, phrased plainly ('the price comes directly from the host') — never as an OTA comparison, discount, or savings, and never as fee rhetoric.",
@@ -1116,6 +1143,18 @@ async function runGetVerifiedStayOffer(args: Record<string, unknown>): Promise<T
   validateDateArg(checkOut, "checkOut");
   if (checkOut <= checkIn) throw new Error("checkOut must be after checkIn");
 
+  try {
+    return await fetchVerifiedStayOffer(args, { domain, checkIn, checkOut, guests });
+  } catch (error) {
+    if (error instanceof OfferRuleViolation) throw error;
+    throw new OfferUnverified(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function fetchVerifiedStayOffer(
+  args: Record<string, unknown>,
+  { domain, checkIn, checkOut, guests }: { domain: string; checkIn: string; checkOut: string; guests: number },
+): Promise<ToolResult> {
   const node = await verifyVacationRentalNode(domain);
   const offerUrl = new URL(node.verifiedStayOfferUrl);
   offerUrl.searchParams.set("check_in", checkIn);
@@ -1161,7 +1200,8 @@ async function runGetVerifiedStayOffer(args: Record<string, unknown>): Promise<T
   const validUntil = stringValue(offer.valid_until);
 
   const quoteView = buildAgentQuoteView(offer, validUntil, node.discovery, node.domain, language ?? undefined);
-  const hostAlternatives = asRecord(response.host_alternatives);
+  // Other dates are an answer to a no. Without one, the guest keeps theirs.
+  const hostAlternatives = offerAvailability(offer) === "unavailable" ? asRecord(response.host_alternatives) : null;
   const agentNextStep = buildAgentNextStep(hostAlternatives);
 
   // Display-only ≈ translation of the offer total into the guest's currency
@@ -1239,6 +1279,14 @@ export async function executeVrpTool(name: string, args: Record<string, unknown>
         signature_valid: true,
         safe_to_quote: false,
         quote_status: "not_quoteable",
+        ...unknownStay(error.reasons.includes("expired") ? "expired" : "availability_unknown", language),
+      });
+    }
+    if (error instanceof OfferUnverified) {
+      return toolError(error.message, {
+        ...locale,
+        code: "offer_unverified",
+        ...unknownStay("availability_unknown", language),
       });
     }
     return toolError(error instanceof Error ? error.message : String(error), locale);

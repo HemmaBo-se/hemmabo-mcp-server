@@ -156,14 +156,16 @@ export function calendarFreshnessUnavailablePayload(
     propertyId,
     checkIn,
     checkOut,
-    available: false,
+    // The calendar could not be confirmed: unknown, not a no (Core §9).
+    available: null,
+    availability: "unknown",
     reasonCode,
     reason: reasonCode === "calendar_sync_unverified"
       ? "Incoming OTA calendar sync could not be verified."
       : "Incoming OTA calendar sync is stale.",
     calendar_freshness: calendarFreshness,
     agentGuidance:
-      "Do not quote bookability. Call vrp_get_verified_stay_offer on the host domain after calendar sync is fresh.",
+      "Availability could not be confirmed. Do not say the dates are free or taken, and do not ask the guest to change dates or guest count because of it. Do not quote bookability. Call vrp_get_verified_stay_offer on the host domain after calendar sync is fresh.",
   };
 }
 

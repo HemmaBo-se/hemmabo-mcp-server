@@ -123,8 +123,20 @@ export interface AvailabilityResult {
   propertyId: string;
   checkIn: string;
   checkOut: string;
+  /** True only when every source was read and none blocks the stay. */
   available: boolean;
+  /**
+   * `unknown`: a source could not be read, so nothing is known about the dates.
+   * `available` is then false so that no caller books on it, but the result is
+   * not a no, and must never be told to a guest as one (Core §9).
+   */
+  status?: "available" | "unavailable" | "unknown";
   reason?: string;
+}
+
+/** The read of `source` failed: nothing is known, and nothing may be booked. */
+function availabilityUnknown(propertyId: string, checkIn: string, checkOut: string, source: string): AvailabilityResult {
+  return { propertyId, checkIn, checkOut, available: false, status: "unknown", reason: `Availability check failed (${source} query error)` };
 }
 
 export async function checkAvailability(
@@ -145,7 +157,7 @@ export async function checkAvailability(
   if (!effectiveBuffers) {
     const loaded = await loadBufferNights(supabase, propertyId);
     if (loaded.error) {
-      return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (buffer rules query error)" };
+      return availabilityUnknown(propertyId, checkIn, checkOut, "buffer rules");
     }
     effectiveBuffers = loaded.buffers ?? { before: DEFAULT_BUFFER_BEFORE, after: DEFAULT_BUFFER_AFTER };
   }
@@ -171,8 +183,8 @@ export async function checkAvailability(
     .lt("start_date", windowEnd)
     .gte("end_date", windowStart);
 
-  // Fail-closed: DB error → treat as unavailable to avoid double-booking
-  if (blockedErr || (mode === "muse" && !Array.isArray(blocked))) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (blocked dates query error)" };
+  // Fail-closed: a failed or malformed read is unknown, never free and never a no
+  if (blockedErr || !Array.isArray(blocked)) return availabilityUnknown(propertyId, checkIn, checkOut, "blocked dates");
 
   // Channel-manager rows (source='channex') are guest stays mirrored from an
   // OTA and get the turnaround buffer; manual and legacy-iCal rows stay exact
@@ -196,6 +208,7 @@ export async function checkAvailability(
       checkIn,
       checkOut,
       available: false,
+      status: "unavailable",
       reason: "Dates blocked",
     };
   }
@@ -228,8 +241,8 @@ export async function checkAvailability(
 
   const { data: bookingRows, error: bookingsErr } = await bookingsQuery;
 
-  // Fail-closed: DB error → treat as unavailable to avoid double-booking
-  if (bookingsErr || (mode === "muse" && !Array.isArray(bookingRows))) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (bookings query error)" };
+  // Fail-closed: a failed or malformed read is unknown, never free and never a no
+  if (bookingsErr || !Array.isArray(bookingRows)) return availabilityUnknown(propertyId, checkIn, checkOut, "bookings");
 
   // A booking occupies [check_in − before, check_out + after): the turnaround
   // buffer is part of the stay's effective span, exactly like the truth path.
@@ -250,6 +263,7 @@ export async function checkAvailability(
       checkIn,
       checkOut,
       available: false,
+      status: "unavailable",
       reason: "Dates already booked",
     };
   }
@@ -273,8 +287,8 @@ export async function checkAvailability(
 
   const { data: locks, error: locksErr } = await locksQuery;
 
-  // Fail-closed: DB error → treat as unavailable to avoid double-booking
-  if (locksErr || (mode === "muse" && !Array.isArray(locks))) return { propertyId, checkIn, checkOut, available: false, reason: "Availability check failed (locks query error)" };
+  // Fail-closed: a failed or malformed read is unknown, never free and never a no
+  if (locksErr || !Array.isArray(locks)) return availabilityUnknown(propertyId, checkIn, checkOut, "locks");
 
   if (locks?.length) {
     return {
@@ -282,11 +296,12 @@ export async function checkAvailability(
       checkIn,
       checkOut,
       available: false,
+      status: "unavailable",
       reason: "Dates temporarily locked (booking in progress)",
     };
   }
 
-  return { propertyId, checkIn, checkOut, available: true };
+  return { propertyId, checkIn, checkOut, available: true, status: "available" };
 }
 
 // ── Alternative-date discovery ────────────────────────────────────────────────
@@ -347,6 +362,11 @@ function nightsBetweenKeys(startKey: string, endKey: string): number {
  * failures, exactly like the Node truth). An RPC error or an rpc-less client
  * yields NO override — the published base/modifier floor holds, never a
  * fabricated lower minimum. `todayUtc` (YYYY-MM-DD) is injected by the caller.
+ *
+ * `onReadFailed` is called when any of those reads failed. The number returned
+ * is then only the published floor, not the host's answer for the date: a
+ * caller that tells a guest yes or no must treat the stay as unknown, as the
+ * node does (smart-stays api/_lib/pricing-gate.ts, minNights null).
  */
 export async function resolveEffectiveMinNights(
   supabase: SupabaseClient,
@@ -354,19 +374,22 @@ export async function resolveEffectiveMinNights(
   baseMinNights: number,
   checkIn: string,
   todayUtc: string,
+  onReadFailed?: () => void,
 ): Promise<number> {
   // 0. Per-date host override (property_date_settings.custom_min_nights) for the
   //    arrival day — TOP precedence, independent of smart-pricing setup (3A).
   //    Nested guard: a client without .rpc (or an RPC error) must degrade to
   //    "no override", never crash the resolver or skip the modifier fold.
   let customMinNights: number | null = null;
-  try {
+  if (typeof supabase.rpc === "function") try {
     const { data: customMinRaw, error: customErr } = await supabase.rpc(
       "get_property_custom_min_nights",
       { p_property_id: propertyId, p_date: checkIn },
     );
-    if (!customErr && typeof customMinRaw === "number") customMinNights = customMinRaw;
+    if (customErr) onReadFailed?.();
+    else if (typeof customMinRaw === "number") customMinNights = customMinRaw;
   } catch {
+    onReadFailed?.();
     // No override readable — fail-closed to the published base/modifier floor.
   }
 
@@ -383,6 +406,7 @@ export async function resolveEffectiveMinNights(
       )
       .eq("property_id", propertyId)
       .maybeSingle();
+    if (spError) onReadFailed?.();
     if (spError || !sp || !sp.setup_completed) {
       return getEffectiveMinNights(baseMinNights, null, checkIn, [], todayUtc, customMinNights);
     }
@@ -424,6 +448,7 @@ export async function resolveEffectiveMinNights(
     // Fail-closed: an errored neighbour query must never fabricate a lowered
     // floor from an incomplete booking set (the per-date override still applies).
     if (prevResult.error || nextResult.error) {
+      onReadFailed?.();
       return getEffectiveMinNights(baseMinNights, null, checkIn, [], todayUtc, customMinNights);
     }
 
@@ -444,6 +469,7 @@ export async function resolveEffectiveMinNights(
       customMinNights,
     );
   } catch {
+    onReadFailed?.();
     return getEffectiveMinNights(baseMinNights, null, checkIn, [], todayUtc, customMinNights);
   }
 }

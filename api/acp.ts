@@ -16,7 +16,7 @@
 import type { VercelRequest, VercelResponse } from "./_types.js";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { resolveQuote } from "../lib/pricing.js";
-import { checkAvailability } from "../lib/availability.js";
+import { checkAvailability, type AvailabilityResult } from "../lib/availability.js";
 import { validateAuth } from "../src/auth.js";
 import { baseUrl } from "../lib/base-url.js";
 import {
@@ -55,6 +55,13 @@ function getSupabase() {
 }
 
 // Anon client — subject to RLS. Use for all read-only queries.
+/** The refusal body: dates that could not be checked are refused, but never called taken. */
+function refusedDates({ status, ...check }: AvailabilityResult, taken = "Not available") {
+  return status === "unknown"
+    ? { error: "Availability could not be confirmed. Please try again shortly.", ...check }
+    : { error: taken, ...check };
+}
+
 function getSupabaseReader() {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_ANON_KEY;
@@ -344,7 +351,7 @@ export async function createCheckout(
   // Fast pre-check (cheap 409 before we bother acquiring a lock).
   // MCP-06: service-role client so the bookings table is visible.
   const preAvail = await checkAvailability(supabase, propertyId, checkIn, checkOut);
-  if (!preAvail.available) return res.status(409).json({ error: "Not available", ...preAvail });
+  if (!preAvail.available) return res.status(409).json(refusedDates(preAvail));
 
   // E: close the TOCTOU window between the availability check and the insert
   // with the SAME booking_locks primitive the MCP booking path uses. Two
@@ -366,7 +373,7 @@ export async function createCheckout(
     // Re-check availability UNDER the lock, excluding our own lock row, to catch
     // a booking that landed between the pre-check and lock acquisition.
     const avail = await checkAvailability(supabase, propertyId, checkIn, checkOut, undefined, lock.lockId);
-    if (!avail.available) return res.status(409).json({ error: "Not available", ...avail });
+    if (!avail.available) return res.status(409).json(refusedDates(avail));
 
     // Calculate price (federation rate for agents)
     const quote = await resolveQuote(supabase, propertyId, checkIn, checkOut, guests);
@@ -470,7 +477,7 @@ async function updateCheckout(checkoutId: string, body: Record<string, unknown>,
     // Check availability
     // MCP-06: use service-role client so bookings table is visible to availability checks
     const avail = await checkAvailability(supabase, booking.property_id, ci, co);
-    if (!avail.available) return res.status(409).json({ error: "New dates not available", ...avail });
+    if (!avail.available) return res.status(409).json(refusedDates(avail, "New dates not available"));
 
     // Recalculate price
     const quote = await resolveQuote(supabase, booking.property_id, ci, co, g);

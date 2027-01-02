@@ -11,7 +11,7 @@
  */
 import { CHATGPT_WIDGET_MODEL_LINE } from "./apps-widget.js";
 import { bookableGuestMessage } from "./chatgpt-guest-message.js";
-import { offerStatusMessages } from "./offer-status.js";
+import { guestStatusMessage } from "./offer-status.js";
 import type { ToolResult } from "./tools-base.js";
 
 /** _meta key that carries the full result to the widget on this surface. */
@@ -39,6 +39,10 @@ function pick(source: JsonRecord | null, keys: readonly string[]): JsonRecord {
 export const CHATGPT_NO_HOLD_CLAIM =
   "Do not say that a booking has been made, that the stay is confirmed or reserved, or that the home is held for the guest; the guest books on the host's own page.";
 
+/** The claim the model must not make when the availability could not be confirmed. */
+export const CHATGPT_UNKNOWN_IS_NOT_NO =
+  "Do not say that the dates are free or taken, and do not ask the guest to change dates or guest count because of it: the availability could not be confirmed.";
+
 /**
  * The verified offer as the model sees it: facts only. No images, no
  * presentation orders, no copy to relay; blocked_claims stays as the list of
@@ -52,7 +56,7 @@ function offerForModel(full: JsonRecord): JsonRecord {
   return {
     ...pick(full, ["domain", "checkIn", "checkOut", "guests", "verified", "fresh", "signature", "language"]),
     property: pick(property, ["property_id", "name", "city", "region", "country"]),
-    ...pick(summary, ["available", "availability_reason", "bookable", "direct_booking_url", "valid_until"]),
+    ...pick(summary, ["available", "availability", "availability_reason", "bookable", "direct_booking_url", "valid_until"]),
     ...(summary?.bookable === true
       ? { price: { ...pick(price, ["currency", "exact"]), total: price?.agent_total ?? price?.total ?? null } }
       : { blocked_reason: record(full.agent_citation)?.blocked_reason }),
@@ -62,7 +66,8 @@ function offerForModel(full: JsonRecord): JsonRecord {
       ...pick(record(summary?.source_authority), ["payment_recipient", "booking_model"]),
     },
     ...pick(full, ["agent_next_step"]),
-    blocked_claims: [...(Array.isArray(blocked) ? blocked : []), CHATGPT_NO_HOLD_CLAIM],
+    blocked_claims: [...(Array.isArray(blocked) ? blocked : []), CHATGPT_NO_HOLD_CLAIM,
+      ...(summary?.availability === "unknown" ? [CHATGPT_UNKNOWN_IS_NOT_NO] : [])],
   };
 }
 
@@ -111,11 +116,7 @@ export function shapeChatgptToolResult(toolName: string, result: ToolResult): To
   if (modelView) {
     const summary = modelView(structured);
     const reason = record(structured.agent_citation)?.blocked_reason;
-    const locale = String(structured.language ?? "").toLowerCase().split("-")[0];
-    const messages = Object.hasOwn(offerStatusMessages, locale)
-      ? offerStatusMessages[locale as keyof typeof offerStatusMessages] : offerStatusMessages.en;
-    const blockedMessage = typeof reason === "string" && Object.hasOwn(messages, reason)
-      ? messages[reason as keyof typeof messages] : messages.unknown;
+    const blockedMessage = guestStatusMessage(reason, structured.language);
     const price = record(summary.price);
     // Verified, still valid and bookable: the same gate the widget applies.
     const validUntil = Date.parse(String(summary.valid_until ?? ""));
