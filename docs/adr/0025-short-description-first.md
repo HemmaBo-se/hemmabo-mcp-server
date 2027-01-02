@@ -32,7 +32,14 @@ changed the manifest text after the release, without a new version.
 5. The count sentence and the ownership sentences stay on every long surface.
    They are no longer required in `package.json`, where they never reached a reader.
 6. Text that ships in the npm package changes only together with a version.
-   `scripts/release-chain-measure.mjs` compares content, not only version numbers.
+   `scripts/release-chain-measure.mjs` compares content, not only version numbers:
+   `/mcp` and `/mcp/chatgpt` separately, the manifests, the server card, the npm
+   package and the MCP Registry. What it cannot compare it reports as not
+   verified, and the run stays red.
+7. The line on what to do after search (`SEARCH_AFTER`, lock 2026-09-28) no longer
+   calls the link from search the host's direct booking URL. The guest's booking
+   link is only the signed one from the verified offer for the same stay. The ban
+   on ranking, price comparison and favourites stays word for word.
 
 ## Not changed
 

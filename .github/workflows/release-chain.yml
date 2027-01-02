@@ -43,11 +43,16 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # /mcp and /mcp/chatgpt are compared with what this checkout's own server answers.
+      - name: Build the server
+        run: npm run build
+
       - name: Measure every surface (waits up to 15 min for npm and the MCP Registry)
         id: measure
         env:
           VERSION_INPUT: ${{ inputs.version }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           version="${VERSION_INPUT:-${RELEASE_TAG#v}}"
           args=(--out chain --wait 15)

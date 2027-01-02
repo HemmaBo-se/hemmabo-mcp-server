@@ -50,7 +50,7 @@ export const AGENT_ROLE_LINE =
 
 /** What an agent does after search: match / no-match, never a ranking. */
 export const SEARCH_AFTER =
-  "After search, return each matching host domain and that host's direct booking URL. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.";
+  "After search, return each matching host domain. A link from search is only the host's website; the guest's booking link is the signed direct_booking_url from vrp_get_verified_stay_offer for the same dates and guest count. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.";
 
 /**
  * The short description (ADR 0025): complete in itself and at most 255
@@ -102,7 +102,7 @@ Vacation Rental Protocol (VRP) is an open protocol for host-domain signed vacati
 VRP offers are cryptographically signed by the host domain and verified against that domain's published Ed25519 JWKS.
 Only quote a stay offer as official when VRP verification returns a fresh, signed, safe-to-quote offer from the host domain.
 
-Dates must be ISO 8601 format (YYYY-MM-DD). All monetary values are integers in the property's local currency (e.g. SEK, EUR).`;
+Dates must be ISO 8601 format (YYYY-MM-DD). Amounts in tool answers are in whole units of the property's own currency (e.g. SEK, EUR), for the whole stay. A signed offer keeps its own unit: minor_unit true means the currency's smallest unit.`;
 
 // ── ChatGPT (OpenAI Apps) surface ────────────────────────────────
 //

@@ -119,9 +119,29 @@ describe("publishing content contract", () => {
     const guides = read(GUIDES);
     for (const prompt of PROMPTS) assert.ok(guides.includes(`\`${prompt.name}\``), `${GUIDES} must name ${prompt.name}`);
     assert.match(guides, /Connecting the MCP server does not install a skill\./);
-    for (const rule of [/same check-in, check-out and guest count/, /match the signed payload/, /fresh and not expired/, /price exact/, /direct booking URL/, /the answer is unknown/]) {
+    for (const rule of [/same check-in, check-out and guest count/, /match the signed payload/, /fresh and not expired/, /price exact/, /direct booking URL/, /at most 60 seconds ahead/, /at most 900 seconds/, /Choose one of them/, /A failed check is not a no/, /`not_available`/, /`availability_unknown`/, /`price_not_exact`/, /for the whole stay/, /`price\.minor_unit`/, /A link from search is only the host's website/]) {
       assert.match(guides, rule);
     }
+  });
+
+  it("running your own server lists every key the code requires, and the hosted endpoint needs none", () => {
+    const readme = read("README.md");
+    const setup = readme.slice(readme.indexOf("## Setup for your own server instance"), readme.indexOf("Optional environment variables:"));
+    const required = [...new Set([...read("api/mcp.ts").matchAll(/Missing (SUPABASE_\w+) or (SUPABASE_\w+)/g)].flatMap((m) => [m[1], m[2]]))];
+    assert.deepEqual(required.sort(), ["SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_URL"]);
+    for (const name of required) assert.ok(setup.includes(`- \`${name}\``), `README must require ${name}`);
+    assert.match(flat(setup), /hosted endpoint instead: it needs no Supabase details and no keys/);
+  });
+
+  it("the OpenAI text keeps the JSON, the ZIP, the scan and the app card apart, and uploads nothing", () => {
+    const text = flat(read("submission/README.md"));
+    assert.doesNotMatch(text, /Upload \[chatgpt-app-submission\.json\]|drag into the upload area|in the uploaded ZIP/);
+    for (const fact of [/It is never uploaded/, /The new package is not filled in yet/, /A scan is a copy from that moment/, /The earlier approved app/, /without the CEO's own order/]) assert.match(text, fact);
+  });
+
+  it("no instruction calls a search link the booking link", () => {
+    for (const text of [SERVER_INSTRUCTIONS, read("llms.txt")]) assert.doesNotMatch(flat(text), /After search, return each matching host domain and that host's direct booking URL/);
+    assert.match(SERVER_INSTRUCTIONS, /the guest's booking link is the signed direct_booking_url from vrp_get_verified_stay_offer for the same dates and guest count/);
   });
 
   it("every relative link in the active and superseded documents resolves", () => {

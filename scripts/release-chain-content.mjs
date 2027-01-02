@@ -74,3 +74,92 @@ export function tarballFiles(buffer, names) {
   }
   return files;
 }
+
+/** The tools each connection serves, and whether each only reads (ADR 0019, CEO order 2027-01-02). */
+export const CONNECTIONS = {
+  "/mcp": {
+    hemmabo_search_properties: true,
+    hemmabo_check_availability: true,
+    hemmabo_check_host_readiness: true,
+    hemmabo_get_host_onboarding_link: true,
+    vrp_verify_node: true,
+    vrp_get_verified_stay_offer: false,
+  },
+  "/mcp/chatgpt": {
+    hemmabo_search_properties: true,
+    vrp_verify_node: true,
+    vrp_get_verified_stay_offer: false,
+  },
+};
+
+/** Key order does not matter to a reader of JSON, so it does not matter here. */
+const canonical = (value) =>
+  Array.isArray(value) ? value.map(canonical)
+    : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+    : value;
+const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+
+/** The exact tools of one connection and readOnlyHint per tool. Needs no copy of the text. */
+export function connectionTools(path, tools) {
+  const wanted = CONNECTIONS[path];
+  const names = (Array.isArray(tools) ? tools : []).map((tool) => tool.name);
+  const problems = [];
+  if (names.length !== Object.keys(wanted).length) problems.push(`${path} has ${names.length} tools, not ${Object.keys(wanted).length}`);
+  const missing = Object.keys(wanted).filter((name) => !names.includes(name));
+  const extra = names.filter((name) => !(name in wanted));
+  if (missing.length) problems.push(`${path} lacks ${missing.join(", ")}`);
+  if (extra.length) problems.push(`${path} also lists ${extra.join(", ")}`);
+  for (const tool of tools ?? []) {
+    if (tool.name in wanted && tool.annotations?.readOnlyHint !== wanted[tool.name]) {
+      problems.push(`${path} ${tool.name} says readOnlyHint ${tool.annotations?.readOnlyHint}, not ${wanted[tool.name]}`);
+    }
+  }
+  return problems;
+}
+
+/** What a connection says of itself and its tools, against what this repo's server answers. */
+export function connectionText(path, served, expected) {
+  const problems = [
+    ...sameText(`${path} description`, served.init?.serverInfo?.description, expected.init.serverInfo.description),
+    ...sameText(`${path} instructions`, served.init?.instructions, expected.init.instructions),
+  ];
+  for (const tool of expected.tools) {
+    const live = (served.tools ?? []).find((candidate) => candidate.name === tool.name);
+    if (!live) continue; // named by connectionTools
+    for (const field of ["title", "description", "annotations", "inputSchema", "outputSchema"]) {
+      if (!same(live[field], tool[field])) problems.push(`${path} ${tool.name}: ${field} differs from the repo`);
+    }
+  }
+  return problems;
+}
+
+/** The fields of server.json the MCP Registry must show. */
+export function registryFields(entry, serverJson) {
+  return ["title", "description", "repository", "websiteUrl", "icons", "remotes"]
+    .filter((field) => !same(entry?.[field], serverJson[field]))
+    .map((field) => `${field} differs from server.json`);
+}
+
+/** The commit npm's provenance statement says the package was built from, or null. */
+export function provenanceCommit(attestations) {
+  for (const { predicateType, bundle } of attestations?.attestations ?? []) {
+    if (!String(predicateType).startsWith("https://slsa.dev/provenance/")) continue;
+    const statement = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, "base64").toString("utf8"));
+    const commit = statement.predicate?.buildDefinition?.resolvedDependencies?.[0]?.digest?.gitCommit;
+    if (commit) return commit;
+  }
+  return null;
+}
+
+/**
+ * One row. Wrong version or wrong text: false (❌). Right as far as it was read,
+ * but something could not be compared: "unknown" (❓, not verified). Only a
+ * version and every text that was compared and holds: true (✅).
+ */
+export function verdict({ atVersion, detail, problems = [], unverified = [] }) {
+  const notes = [...problems, ...unverified.map((what) => `not verified: ${what}`)];
+  return {
+    ok: !atVersion || problems.length ? false : unverified.length ? "unknown" : true,
+    detail: `${detail}; ${notes.length ? notes.join("; ") : "text as in the repo"}`,
+  };
+}

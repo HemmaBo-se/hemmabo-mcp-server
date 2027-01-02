@@ -156,7 +156,7 @@ For VRP offers, do not collect guest contact details in chat. Send the guest to 
 
 ## Setup for your own server instance
 
-This is for developers who run the open code themselves. To use HemmaBo's tools, connect to the hosted endpoint instead.
+This is for developers who run the open code themselves. To use HemmaBo's tools, connect to the hosted endpoint instead: it needs no Supabase details and no keys.
 
 ```bash
 npm install
@@ -170,8 +170,9 @@ cp .env.example .env
 
 Required environment variables:
 
-- `SUPABASE_URL`
-- `SUPABASE_SERVICE_ROLE_KEY`
+- `SUPABASE_URL` - your own Supabase project.
+- `SUPABASE_SERVICE_ROLE_KEY` - server-side key. Keep it secret.
+- `SUPABASE_ANON_KEY` - reads published homes under row-level security. Search and availability do not start without it.
 
 Optional environment variables:
 

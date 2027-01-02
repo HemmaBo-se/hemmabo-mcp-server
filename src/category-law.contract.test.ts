@@ -46,7 +46,7 @@ const LOCKED = {
   AGENT_ROLE_LINE:
     "Compatible agents can discover a host domain, verify a signed stay offer, and send the guest to that domain to book.",
   SEARCH_AFTER:
-    "After search, return each matching host domain and that host's direct booking URL. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.",
+    "After search, return each matching host domain. A link from search is only the host's website; the guest's booking link is the signed direct_booking_url from vrp_get_verified_stay_offer for the same dates and guest count. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.",
 };
 
 // Removed from the full surface by the CEO lock; written as patterns so the
