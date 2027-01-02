@@ -182,6 +182,22 @@ async function findGapNeighbors(
   };
 }
 
+/**
+ * Why no total came back. `lookup_failed`: a source could not be read, so the
+ * price is unknown. `not_priced`: the host's own price list gives no total for
+ * the stay. Neither says anything about whether the home is free. `refused`:
+ * one of the host's stay rules says no.
+ */
+export type QuoteRefusal = {
+  error: string;
+  code?: "lookup_failed" | "not_priced" | "refused";
+  maximumNights?: number;
+  available_tiers?: number[];
+};
+
+/** PostgREST's code for `.single()` on no rows: an answer, not a failed read. */
+export const NO_ROWS = "PGRST116";
+
 // ── Main Resolver ──────────────────────────────────────────────────
 
 export async function resolveQuote(
@@ -190,7 +206,7 @@ export async function resolveQuote(
   checkIn: string,
   checkOut: string,
   guests: number
-): Promise<QuoteResult | { error: string; available_tiers?: number[] }> {
+): Promise<QuoteResult | QuoteRefusal> {
   // 1. Fetch property
   const { data: property, error: propErr } = await supabase
     .from("properties")
@@ -200,9 +216,10 @@ export async function resolveQuote(
     .eq("id", propertyId)
     .single();
 
+  if (propErr && propErr.code && propErr.code !== NO_ROWS) return { error: "The property could not be read", code: "lookup_failed" };
   if (propErr || !property) return { error: "Property not found" };
   if (!property.published) return { error: "Property not published" };
-  if (guests > property.max_guests) return { error: `Max guests is ${property.max_guests}, requested ${guests}` };
+  if (guests > property.max_guests) return { error: `Max guests is ${property.max_guests}, requested ${guests}`, code: "refused" };
 
   const nights = daysBetween(checkIn, checkOut);
   // Effective minimum (base folded with the host's smart-pricing modifiers,
@@ -215,33 +232,39 @@ export async function resolveQuote(
     checkIn,
     new Date().toISOString().slice(0, 10),
   );
-  if (nights < effectiveMinNights) return { error: `Minimum ${effectiveMinNights} nights required` };
-  if (property.max_nights && nights > property.max_nights) return { error: `Maximum ${property.max_nights} nights` };
+  if (nights < effectiveMinNights) return { error: `Minimum ${effectiveMinNights} nights required`, code: "refused" };
+  if (property.max_nights && nights > property.max_nights) {
+    return { error: `Maximum ${property.max_nights} nights`, code: "refused", maximumNights: property.max_nights };
+  }
 
   // 2. Fetch price blocks (including two_weeks columns)
-  const { data: blocks } = await supabase
+  const { data: blocks, error: blocksErr } = await supabase
     .from("property_price_blocks")
     .select("guests, low_weekday, low_weekend, high_weekday, high_weekend, low_week, high_week, low_two_weeks, high_two_weeks")
     .eq("property_id", propertyId)
     .order("guests");
 
-  if (!blocks?.length) return { error: "No pricing configured" };
+  // A price source that could not be read is not a missing price, and a total
+  // built without it would be a guess.
+  const priceUnread: QuoteRefusal = { error: "The host's prices could not be read", code: "lookup_failed" };
+  if (blocksErr || !Array.isArray(blocks)) return priceUnread;
+  if (!blocks.length) return { error: "No pricing configured", code: "not_priced" };
 
   // 3. Fetch seasons
-  const { data: seasons } = await supabase
+  const { data: seasons, error: seasonsErr } = await supabase
     .from("property_seasons")
     .select("name, date_from, date_to, type")
     .eq("property_id", propertyId);
 
   // 4. Fetch smart pricing (gap settings + season-gap-fill flag)
-  const { data: smartPricing } = await supabase
+  const { data: smartPricing, error: smartErr } = await supabase
     .from("property_smart_pricing")
     .select("gap_fill_enabled, gap_fill_min_nights, gap_night_discount_pct, season_gap_fill_enabled")
     .eq("property_id", propertyId)
     .single();
 
   // 4b. Channel acquisition discounts (same table the dashboard writes)
-  const { data: channelRows } = await supabase
+  const { data: channelRows, error: channelErr } = await supabase
     .from("property_channel_discounts")
     .select("channel, discount_pct")
     .eq("property_id", propertyId);
@@ -250,10 +273,12 @@ export async function resolveQuote(
   //     D3 "ersätt") — ANY row moves the property off the package model;
   //     the vendored core picks the ONE winning rule (never stacked, D1).
   //     Public-read table, so every client key works.
-  const { data: stayRuleRows } = await supabase
+  const { data: stayRuleRows, error: stayRuleErr } = await supabase
     .from("property_stay_discounts")
     .select("kind, threshold_units, pct")
     .eq("property_id", propertyId);
+
+  if (seasonsErr || channelErr || stayRuleErr || (smartErr && smartErr.code !== NO_ROWS)) return priceUnread;
 
   // 5. Rack quote from the shared core (staircase, seasons incl. gap-fill,
   //    weekend rule, 7/14-night packages — one engine, every door).
@@ -278,9 +303,9 @@ export async function resolveQuote(
 
   if (rack.success === false) {
     if (rack.action === "clarify" && rack.available_tiers) {
-      return { error: rack.reason, available_tiers: rack.available_tiers };
+      return { error: rack.reason, code: "not_priced", available_tiers: rack.available_tiers };
     }
-    return { error: rack.detail ? `${rack.reason} — ${rack.detail}` : rack.reason };
+    return { error: rack.detail ? `${rack.reason} — ${rack.detail}` : rack.reason, code: "not_priced" };
   }
 
   const nightlyRates: QuoteResult["breakdown"]["nightlyRates"] = rack.breakdown.map((n) => ({

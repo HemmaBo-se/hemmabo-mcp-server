@@ -146,7 +146,12 @@ async function assertRefused(served: Served) {
   for (const key of OFFER_KEYS) assert.equal(key in parsed, false, `${key} must not be presented`);
 
   // structuredContent carries the error and nothing else.
-  assert.deepEqual(result.structuredContent, { error: parsed.error });
+  assert.deepEqual(result.structuredContent, {
+    error: parsed.error,
+    code: "offer_unverified",
+    availability: "unknown",
+    guest_message: "I could not confirm whether the home is available for those dates.",
+  });
 
   // _meta carries neither the signed offer nor its payload.
   const meta = (result._meta ?? {}) as Json;

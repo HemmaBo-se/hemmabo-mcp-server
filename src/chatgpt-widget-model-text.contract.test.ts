@@ -370,7 +370,7 @@ for (const ctx of [CTX_CHATGPT, CTX_FULL]) {
     }
     deliver({ structuredContent: { ...renewed.structuredContent, official_offer_summary: undefined,
       bookable: undefined, valid_until: new Date(Date.now() + 600_000).toISOString() }, _meta: renewed._meta });
-    assertBlocked(/could not be confirmed/i);
+    assertBlocked(/could not confirm whether the home is available/i);
   });
 }
 
