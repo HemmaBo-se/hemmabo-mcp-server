@@ -122,12 +122,13 @@ carries it).
      with the pinned SHA empty. 6.0.0 to 7.0.0 went by without a sync: the
      page listed the five retired names and v5.0.0 until 2026-10-13.
   5. The release runs `release-chain.yml`: it measures every surface
-     (production, the manifest, npm, the MCP Registry, Glama's connector and
-     server page, Smithery, mcp.so, Docker Hub) with
+     (the tag, production `/mcp` and `/mcp/chatgpt`, both manifests, the
+     server card, npm, the MCP Registry, Glama's connector and server page,
+     Smithery, mcp.so, Docker Hub) with
      `scripts/release-chain-measure.mjs` and opens the issue
      «Release vX.Y.Z: the chain», one row per surface, a direct link for every
      hand step. The agent reads the issue, gives the CEO the links for the
-     rows that are ❌, and re-runs the workflow (Actions → Release chain →
+     rows that are ❌ or ❓ (not verified), and re-runs the workflow (Actions → Release chain →
      Run workflow, same version) after each hand step until every row is ✅.
      The release is done when the issue can be closed.
 - Every catalog surface and the full chain: `hemmabo-smart-stays`

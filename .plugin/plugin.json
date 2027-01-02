@@ -2,8 +2,8 @@
   "$schema": "https://open-plugins.com/schema/plugin.json",
   "name": "hemmabo",
   "displayName": "HemmaBo",
-  "version": "7.1.9",
-  "description": "Vacation rental software. A signed stay offer on the host's own domain. HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools.",
+  "version": "7.2.0",
+  "description": "Vacation rental software. A signed stay offer on the host's own domain. Free MCP tools find stays by place, dates and guests, without an account or API key. The guest books and pays on the host's own website. Host software is a separate subscription. HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools.",
   "author": {
     "name": "HemmaBo",
     "email": "info@hemmabo.se",

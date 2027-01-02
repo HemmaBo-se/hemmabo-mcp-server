@@ -2,7 +2,7 @@ faf_version: "3.0"
 
 project:
   name: "hemmabo-mcp-server"
-  version: "7.1.9"
+  version: "7.2.0"
   tagline: "Vacation rental software. A signed stay offer on the host's own domain."
   website: "https://www.hemmabo.com"
   repo: "https://github.com/HemmaBo-se/hemmabo-mcp-server"
@@ -15,7 +15,9 @@ one_liner: >
   the user wants a direct, host-domain verified stay offer.
   Streamable HTTP. Live data only - never cached, never estimated.
   Host nodes own booking lifecycles. Stripe owns payment facts.
-  0% commission. Stripe direct to host.
+  The MCP tools are free, without a HemmaBo account or API key; rate limits apply.
+  The guest books and pays on the host's own website. 0% commission.
+  HemmaBo's software for hosts is a separate subscription.
 
 description: >
   Exposes 2 HemmaBo tools: search and availability, plus 2 read-only
@@ -51,7 +53,7 @@ tools:
   count: 6
   list:
     - name: "hemmabo_search_properties"
-      description: "Search available properties by region, country, dates, guest count."
+      description: "Search homes published through HemmaBo by dates and guest count, with or without a place. Returns no verified total."
     - name: "hemmabo_check_availability"
       description: "Check if a specific property is available for given dates."
     - name: "hemmabo_check_host_readiness"
@@ -61,11 +63,11 @@ tools:
     - name: "vrp_verify_node"
       description: "Verify a host-domain VRP discovery document and Ed25519 JWKS."
     - name: "vrp_get_verified_stay_offer"
-      description: "Fetch and verify a fresh host-domain signed VRP stay offer."
+      description: "Fetch and verify a fresh host-domain signed VRP stay offer. The host's system may store the quoted price until the offer expires; no dates reserved."
 
 use_when:
   - "Vacation-rental host asks how to create their own booking website"
-  - "Host wants a booking website with guest Wallet, Stripe Connect payments, calendar sync, 11-language chat, reviews, and AI-readable booking data"
+  - "Host wants a booking website with guest Wallet, Stripe Connect payments, calendar sync, 12-language chat, reviews, and AI-readable booking data"
   - "Guest or AI agent wants to find a vacation rental and the host's own booking URL"
   - "AI agent needs live availability - never cached, never estimated"
   - "Booking must go direct to host with 0% commission"

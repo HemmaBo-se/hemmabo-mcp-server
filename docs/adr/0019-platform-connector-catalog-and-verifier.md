@@ -53,6 +53,13 @@ the host domain is the only place a guest books, pays and manages a stay.
    `vrp_get_verified_stay_offer`, `hemmabo_check_host_readiness`,
    `hemmabo_get_host_onboarding_link`. All six are read-only and anonymous
    (`ANON_TOOLS`).
+
+   **Amendment 2027-01-02: five read, one may store a price.** Since
+   `hemmabo-smart-stays` #4039 (2026-12-15) a host node stores the quoted price
+   when it issues a bookable offer, so `vrp_get_verified_stay_offer` carries
+   `readOnlyHint: false` (#546). The other five only read. All six are still
+   anonymous, and none creates a booking, reserves dates or takes payment. The
+   sentence above is kept as decided on 2026-10-01; do not copy it.
 4. **The name stays** "HemmaBo Host Booking Engine" (`SERVER_TITLE`).
 5. **The count sentence is exactly:** "6 runtime tools: 2 HemmaBo tools, 2 host
    onboarding tools, and 2 VRP verification tools." It replaces the 13/9 count

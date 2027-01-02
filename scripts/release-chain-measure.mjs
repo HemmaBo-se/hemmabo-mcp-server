@@ -12,13 +12,15 @@
  * and what to do about each one. .github/workflows/release-chain.yml runs it
  * on every release and keeps the result in one issue per version.
  *
- * Run (after `npm ci`: the catalog readers use the acorn parser):
+ * Run (after `npm ci`, the catalog readers use the acorn parser, and after
+ * `npm run build`, the connections are compared with what the built server
+ * answers):
  *   node scripts/release-chain-measure.mjs [--version X.Y.Z] [--wait MIN] [--out DIR]
  *   --version  the version to measure; default: package.json
  *   --wait     poll the automatic rows (production, npm, MCP Registry) for up
  *              to MIN minutes before the final reading; default 0
  *   --out      write report.md, report.json and title.txt into DIR
- * Exit 1 when an automatic row is not at the version after the wait. Catalog
+ * Exit 1 when an automatic row is not ✅ after the wait. Catalog
  * rows never fail the run: they are measured and reported, and their fix is a
  * hand step with a direct link.
  *
@@ -26,11 +28,25 @@
  * tools, version (scripts/release-chain-catalog.mjs). The row is ✅ only when
  * all three hold; a page that states an older version is ❌, and a page that
  * states no version is ❓, never ✅.
+ *
+ * The automatic rows also compare the content with this checkout
+ * (scripts/release-chain-content.mjs). For /mcp and /mcp/chatgpt separately:
+ * initialize and tools/list, the exact tools, readOnlyHint per tool, every
+ * title, description and schema, and the server instructions. Then both platform
+ * manifests and the server card, the npm registry text, package.json, README and
+ * tool texts inside the published package, the commit it was built from, and the
+ * MCP Registry entry against server.json. The right version with other content
+ * is ❌. A comparison that could not be made is ❓ with "not verified" and the
+ * reason, and it keeps the run red: it is never counted as right.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { checkGlamaConnector, checkGlamaServer, checkMcpso, has } from "./release-chain-catalog.mjs";
+import {
+  connectionText, connectionTools, constant, manifestSummaries, provenanceCommit, registryFields,
+  sameSummaries, sameText, servedSummaries, shortField, tarballFiles, verdict,
+} from "./release-chain-content.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -43,6 +59,80 @@ const WAIT_MINUTES = Number(opt("--wait", "0"));
 const OUT_DIR = opt("--out", "");
 
 const PLATFORM = "https://www.hemmabo.com";
+
+// The content this checkout publishes, when it is the version being measured.
+const PACKAGE = JSON.parse(readFileSync("package.json", "utf8"));
+const OTHER_VERSION = `this checkout is ${PACKAGE.version}, so the text was not compared`;
+const REPO = PACKAGE.version === VERSION
+  ? {
+      short: PACKAGE.description,
+      full: constant(readFileSync("lib/server-metadata.ts", "utf8"), "SERVER_DESCRIPTION"),
+      summaries: manifestSummaries(readFileSync("api/mcp-manifest.ts", "utf8")),
+      serverJson: JSON.parse(readFileSync("server.json", "utf8")),
+      readme: readFileSync("README.md", "utf8"),
+    }
+  : null;
+
+/** What the built server in this checkout answers on a connection: the expected answer, never typed by hand. */
+async function expectedConnection(surface) {
+  if (!REPO) return { missing: OTHER_VERSION };
+  const built = new URL("../dist/api/mcp.js", import.meta.url);
+  if (!existsSync(built)) return { missing: "the server is not built here (npm run build), so the text was not compared" };
+  const { handleJsonRpc } = await import(built.href);
+  const ask = async (method, params = {}) =>
+    (await handleJsonRpc({ jsonrpc: "2.0", id: 1, method, params }, { agent: "release-chain", mcpEndpointUrl: `${PLATFORM}/mcp`, surface })).result;
+  const init = await ask("initialize", INIT_PARAMS);
+  const { tools } = await ask("tools/list");
+  if (surface === "full" && init.serverInfo.description !== REPO.full) return { missing: "dist/ is older than the source (npm run build), so the text was not compared" };
+  return { init, tools };
+}
+
+/** initialize and tools/list of one connection, held to the tools it must have and to this repo. */
+async function checkConnection(path, surface) {
+  const init = (await rpc(`${PLATFORM}${path}`, "initialize", INIT_PARAMS)).result;
+  const tools = (await rpc(`${PLATFORM}${path}`, "tools/list")).result?.tools ?? [];
+  const expected = await expectedConnection(surface);
+  return {
+    tools,
+    row: verdict({
+      atVersion: init?.serverInfo?.version === VERSION,
+      detail: `${init?.serverInfo?.version ?? "no version"}, ${tools.length} tools`,
+      problems: [...connectionTools(path, tools), ...(expected.missing ? [] : connectionText(path, { init, tools }, expected))],
+      unverified: expected.missing ? [expected.missing] : [],
+    }),
+  };
+}
+
+/** One of the two platform manifests: two addresses, one text. */
+async function checkManifest(path) {
+  const { status, text } = await http(`${PLATFORM}${path}`);
+  if (status !== 200) throw new Error(`HTTP ${status}`);
+  const manifest = JSON.parse(text);
+  return verdict({
+    atVersion: manifest.version === VERSION,
+    detail: `version ${manifest.version}`,
+    problems: REPO
+      ? [...sameText("description", manifest.description, REPO.full), ...sameSummaries("tool summaries", servedSummaries(manifest), REPO.summaries)]
+      : [],
+    unverified: REPO ? [] : [OTHER_VERSION],
+  });
+}
+
+/** The commit of the release tag, and the versions package.json and server.json state there. */
+async function releaseSource() {
+  const api = "https://api.github.com/repos/HemmaBo-se/hemmabo-mcp-server";
+  const auth = process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {};
+  const commit = await http(`${api}/commits/v${VERSION}`, { headers: { ...auth, accept: "application/vnd.github+json" } });
+  if (commit.status === 404 || commit.status === 422) return { commit: null };
+  if (commit.status !== 200) throw new Error(`GitHub HTTP ${commit.status}`);
+  const versionIn = async (file) => {
+    const { status, text } = await http(`${api}/contents/${file}?ref=v${VERSION}`, { headers: { ...auth, accept: "application/vnd.github.raw+json" } });
+    if (status !== 200) throw new Error(`GitHub HTTP ${status} for ${file}`);
+    return JSON.parse(text).version;
+  };
+  return { commit: JSON.parse(commit.text).sha, package: await versionIn("package.json"), server: await versionIn("server.json") };
+}
+
 const USER_AGENT = "Mozilla/5.0 (compatible; hemmabo-release-chain/1; +https://www.hemmabo.com)";
 
 const LINKS = {
@@ -105,23 +195,40 @@ function retiredToolNames() {
  * run when they are not at the version; "catalog" rows are measured and
  * reported, their fix is a hand step; "manual" rows cannot be measured and are
  * a checkbox in the issue. A check returns ok: true (✅), false (❌) or
- * "unknown" (❓: the page does not state a version, so it is not counted as
- * at the version).
+ * "unknown" (❓: not verified, so it is not counted as at the version).
  */
 const ROWS = [
   {
+    id: "source",
+    label: `[Tag \`v${VERSION}\`](${LINKS.release})`,
+    kind: "auto",
+    who: "CEO: the GitHub release",
+    async check(ctx) {
+      const source = await releaseSource();
+      ctx.releaseCommit = source.commit;
+      if (!source.commit) return { ok: false, detail: `no tag v${VERSION}` };
+      const wrong = ["package", "server"].filter((file) => source[file] !== VERSION).map((file) => `${file}.json at the tag says ${source[file]}`);
+      return { ok: wrong.length === 0, detail: [`commit ${source.commit.slice(0, 7)}`, ...wrong].join("; ") };
+    },
+  },
+  {
     id: "production",
-    label: `Production \`${PLATFORM}/mcp\` and \`/mcp/chatgpt\``,
+    label: `Production \`${PLATFORM}/mcp\``,
     kind: "auto",
     who: "Vercel deploys main",
     async check(ctx) {
-      const a = await rpc(`${PLATFORM}/mcp`, "initialize", INIT_PARAMS);
-      const b = await rpc(`${PLATFORM}/mcp/chatgpt`, "initialize", INIT_PARAMS);
-      const va = a.result?.serverInfo?.version;
-      const vb = b.result?.serverInfo?.version;
-      const tools = await rpc(`${PLATFORM}/mcp`, "tools/list", {});
-      ctx.toolNames = (tools.result?.tools ?? []).map((t) => t.name).sort();
-      return { ok: va === VERSION && vb === VERSION, detail: `/mcp ${va}, /mcp/chatgpt ${vb}, ${ctx.toolNames.length} tools` };
+      const { tools, row } = await checkConnection("/mcp", "full");
+      ctx.toolNames = tools.map((t) => t.name).sort();
+      return row;
+    },
+  },
+  {
+    id: "production-chatgpt",
+    label: `Production \`${PLATFORM}/mcp/chatgpt\``,
+    kind: "auto",
+    who: "Vercel deploys main",
+    async check() {
+      return (await checkConnection("/mcp/chatgpt", "chatgpt")).row;
     },
   },
   {
@@ -130,9 +237,37 @@ const ROWS = [
     kind: "auto",
     who: "Vercel deploys main",
     async check() {
-      const { text } = await http(`${PLATFORM}/.well-known/mcp.json`);
-      const v = JSON.parse(text).version;
-      return { ok: v === VERSION, detail: `version ${v}` };
+      return checkManifest("/.well-known/mcp.json");
+    },
+  },
+  {
+    id: "manifest-site",
+    label: `\`${PLATFORM}/.well-known/mcp\``,
+    kind: "auto",
+    who: "hemmabo-smart-stays `api/mcp-json.js`, which reads mcp.json; Vercel deploys it",
+    async check() {
+      return checkManifest("/.well-known/mcp");
+    },
+  },
+  {
+    id: "server-card",
+    label: `\`${PLATFORM}/.well-known/mcp/server-card.json\``,
+    kind: "auto",
+    who: "Vercel deploys main",
+    async check() {
+      const { status, text } = await http(`${PLATFORM}/.well-known/mcp/server-card.json`);
+      if (status !== 200) throw new Error(`HTTP ${status}`);
+      const card = JSON.parse(text);
+      const expected = await expectedConnection("full");
+      return verdict({
+        atVersion: card.serverInfo?.version === VERSION,
+        detail: `version ${card.serverInfo?.version}`,
+        problems: [
+          ...connectionTools("/mcp", card.tools),
+          ...(expected.missing ? [] : connectionText("card", { init: card, tools: card.tools ?? [] }, expected)),
+        ],
+        unverified: expected.missing ? [expected.missing] : [],
+      });
     },
   },
   {
@@ -140,11 +275,49 @@ const ROWS = [
     label: `[npm](${LINKS.npm})`,
     kind: "auto",
     who: "`npm-publish.yml` on the GitHub release",
-    async check() {
+    async check(ctx) {
       const { text } = await http("https://registry.npmjs.org/hemmabo-mcp-server");
       const doc = JSON.parse(text);
       const latest = doc["dist-tags"]?.latest;
-      return { ok: latest === VERSION, detail: `latest ${latest}, ${VERSION} published ${doc.time?.[VERSION] ?? "no"}` };
+      const detail = `latest ${latest}, ${VERSION} published ${doc.time?.[VERSION] ?? "no"}`;
+      const published = doc.versions?.[VERSION];
+      if (!published) return { ok: false, detail };
+      const problems = [];
+      const unverified = [];
+
+      // The list on npmjs.com and the package itself are separate texts.
+      const res = await fetch(published.dist.tarball, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(40_000) });
+      if (!res.ok) throw new Error(`tarball HTTP ${res.status}`);
+      const files = tarballFiles(Buffer.from(await res.arrayBuffer()), ["package.json", "README.md", "dist/api/mcp-manifest.js"]);
+      const packed = JSON.parse(files["package.json"] ?? "{}");
+      if (packed.version !== VERSION) problems.push(`package.json in the package says ${packed.version}`);
+      if (REPO) {
+        problems.push(
+          ...shortField("package.json description", REPO.short),
+          ...sameText("npm description", published.description, REPO.short),
+          ...sameText("description in the package", packed.description, REPO.short),
+          ...sameText("README in the package", files["README.md"], REPO.readme),
+          ...(files["dist/api/mcp-manifest.js"]
+            ? sameSummaries("tool summaries in the package", manifestSummaries(files["dist/api/mcp-manifest.js"]), REPO.summaries)
+            : ["dist/api/mcp-manifest.js is missing in the package"]),
+        );
+      } else {
+        unverified.push(OTHER_VERSION);
+      }
+
+      // The commit the package was built from, by npm's own provenance statement.
+      let built = null;
+      try {
+        const attestations = await http(`https://registry.npmjs.org/-/npm/v1/attestations/hemmabo-mcp-server@${VERSION}`);
+        if (attestations.status === 200) built = provenanceCommit(JSON.parse(attestations.text));
+      } catch {
+        built = null;
+      }
+      if (!built) unverified.push("the package's source commit, no provenance was read");
+      else if (!ctx.releaseCommit) unverified.push(`the package's source commit ${built.slice(0, 7)}, the tag was not read`);
+      else if (built !== ctx.releaseCommit) problems.push(`built from ${built.slice(0, 7)}, the tag is ${ctx.releaseCommit.slice(0, 7)}`);
+
+      return verdict({ atVersion: latest === VERSION, detail, problems, unverified });
     },
   },
   {
@@ -157,7 +330,12 @@ const ROWS = [
       const entry = (JSON.parse(text).servers ?? []).map((s) => ({ server: s.server ?? s, meta: s._meta?.["io.modelcontextprotocol.registry/official"] ?? {} }))
         .find((e) => e.server.name === "com.hemmabo/hemmabo-mcp-server");
       const v = entry?.server.version;
-      return { ok: v === VERSION && entry?.meta.status === "active", detail: `${v ?? "absent"} ${entry?.meta.status ?? ""} ${entry?.meta.publishedAt ?? ""}`.trim() };
+      return verdict({
+        atVersion: v === VERSION && entry?.meta.status === "active",
+        detail: `${v ?? "absent"} ${entry?.meta.status ?? ""} ${entry?.meta.publishedAt ?? ""}`.trim(),
+        problems: REPO ? registryFields(entry?.server, REPO.serverJson) : [],
+        unverified: REPO ? [] : [OTHER_VERSION],
+      });
     },
   },
   {
@@ -254,18 +432,19 @@ async function measure(rows, ctx) {
     try {
       out.push({ ...row, ...(await row.check(ctx)) });
     } catch (err) {
-      out.push({ ...row, ok: false, detail: `error: ${err instanceof Error ? err.message : String(err)}` });
+      // Not read is not wrong and not right.
+      out.push({ ...row, ok: "unknown", detail: `not verified: ${err instanceof Error ? err.message : String(err)}` });
     }
   }
   return out;
 }
 
-const ctx = { toolNames: [], retiredNames: retiredToolNames(), version: VERSION };
+const ctx = { toolNames: [], releaseCommit: null, retiredNames: retiredToolNames(), version: VERSION };
 const autoRows = ROWS.filter((r) => r.kind === "auto");
 const started = Date.now();
 let autoResult = await measure(autoRows, ctx);
-while (autoResult.some((r) => !r.ok) && Date.now() - started < WAIT_MINUTES * 60_000) {
-  console.log(`waiting: ${autoResult.filter((r) => !r.ok).map((r) => `${r.id} (${r.detail})`).join("; ")}`);
+while (autoResult.some((r) => r.ok !== true) && Date.now() - started < WAIT_MINUTES * 60_000) {
+  console.log(`waiting: ${autoResult.filter((r) => r.ok !== true).map((r) => `${r.id} (${r.detail})`).join("; ")}`);
   await sleep(60_000);
   autoResult = await measure(autoRows, ctx);
 }
@@ -281,7 +460,7 @@ const title = `Release v${VERSION}: the chain`;
 const lines = [
   `## ${title}`,
   "",
-  `Every surface that agents and directories read, measured at ${measuredAt}${run}. [Release](${LINKS.release}). A release is done when every row is ✅ and every hand step is ticked. ❓ means the page does not state a version: it is not counted as at ${VERSION}.`,
+  `Every surface that agents and directories read, measured at ${measuredAt}${run}. Automatic rows compare the text too, not only the version. [Release](${LINKS.release}). A release is done when every row is ✅ and every hand step is ticked. ❓ means not verified: the page states no version, or a comparison could not be made. It is not counted as at ${VERSION}.`,
   "",
   "| Surface | At " + VERSION + " | Measured | Who changes it, and where |",
   "|---|---|---|---|",
@@ -303,7 +482,7 @@ if (OUT_DIR) {
   writeFileSync(join(OUT_DIR, "report.json"), JSON.stringify({ version: VERSION, measuredAt, rows: results.map(({ id, kind, ok, detail, reachable, tools, version }) => ({ id, kind, ok, detail, ...(version === undefined ? {} : { reachable, tools, version }) })) }, null, 2) + "\n");
 }
 
-const stuck = results.filter((r) => r.kind === "auto" && !r.ok);
+const stuck = results.filter((r) => r.kind === "auto" && r.ok !== true);
 if (stuck.length) {
   console.error(`Not at ${VERSION}: ${stuck.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
   process.exit(1);

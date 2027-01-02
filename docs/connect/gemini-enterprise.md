@@ -19,19 +19,21 @@ subscription; you connect to HemmaBo's already-live public server.
 | **MCP server URL** | `https://www.hemmabo.com/mcp` |
 | **Transport** | Streamable HTTP (the only transport Gemini Enterprise accepts; SSE is not used) |
 | **TLS** | HTTPS, valid certificate |
-| **Recommended auth** | **None** — HemmaBo's discovery and verification tools are public, read-only |
+| **Recommended auth** | **None** — the six tools are public and free, without a HemmaBo account or API key. Rate limits apply |
 
 > Use the `www.` URL exactly. The apex `hemmabo.com/mcp` issues a 308 redirect to
 > `www.`, and some connectors do not follow redirects on the MCP endpoint.
 
 ## Which tools you get with "No Authentication"
 
-A no-auth connection exposes HemmaBo's read-only tools — no writes, no payments,
-no personal data:
+A no-auth connection exposes all six tools. They create no booking, reserve no
+dates, take no payment and return no guest data. Five only read. Asking for a
+signed offer can make the host's system store the quoted price until the offer
+expires:
 
-- `hemmabo_search_properties` — find host-owned properties by place and dates
+- `hemmabo_search_properties` — find homes published through HemmaBo by dates and guest count, with or without a place
 - `hemmabo_check_availability` — check availability
-- `vrp_get_verified_stay_offer` — fetch the host-domain, Ed25519-signed VRP stay offer
+- `vrp_get_verified_stay_offer` — fetch and verify the host-domain, Ed25519-signed VRP stay offer
 - `vrp_verify_node` — verify a node's signature against its domain
 - `hemmabo_check_host_readiness` / `hemmabo_get_host_onboarding_link` — host onboarding
 
@@ -51,9 +53,9 @@ Done once by a Google Cloud admin of your Gemini Enterprise project:
 2. Search for and select **Custom MCP Server (Preview)**.
 3. **Authentication method:** choose **No Authentication**.
 4. **MCP Server URL:** enter `https://www.hemmabo.com/mcp`.
-5. **Server description:** e.g. *"HemmaBo — discover and verify host-owned
-   vacation-rental nodes and their signed VRP stay offers. Not an OTA; a trust
-   and discovery layer."*
+5. **Server description:** e.g. *"HemmaBo — find vacation rentals by place,
+   dates and guests, and verify the host's signed stay offer. The guest books
+   and pays on the host's own website. Not an OTA."*
 6. **Connector config:** pick a data location (Multi-region), name the connector,
    and click **Create**.
 7. When the data store reaches **Active**, **reload custom actions** and enable the
@@ -83,6 +85,6 @@ the signed direct-booking URL on the host's own domain.
 ---
 
 *HemmaBo is the reference implementation of the open Vacation Rental Protocol
-(VRP), <https://vacationrentalprotocol.com>. It is a trust and discovery layer —
-not an OTA, marketplace, or booking intermediary. Host nodes own the booking
+(VRP), <https://vacationrentalprotocol.com>. HemmaBo is vacation rental software
+for hosts, not an OTA, marketplace, or booking intermediary. Host nodes own the booking
 lifecycle; Stripe owns payment facts.*

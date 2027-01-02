@@ -1,5 +1,9 @@
 # Directory Submission Kit — HemmaBo + VRP visibility
 
+> **SUPERSEDED 2027-01-02. History only: do not copy facts or text from this file.**
+> It calls 13 tools and version 4.0.1 canonical; the connector has had six tools
+> since 2026-10-01 (ADR 0019). Current copy and facts: [DIRECTORY-COPY.md](DIRECTORY-COPY.md).
+
 > **CORRECTION 2026-07-29 (supersedes the 2026-07-27 note):** Canonical facts are
 > **13 runtime tools (9 HemmaBo federation + 2 host onboarding + 2 VRP verification)**,
 > version **4.0.1**, endpoint **https://www.hemmabo.com/mcp**, **12 languages**. The

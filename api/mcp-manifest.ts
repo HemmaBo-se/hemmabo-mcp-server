@@ -36,7 +36,7 @@ const MANIFEST_SUMMARIES: Record<string, string> = {
   "vrp_verify_node":
     "Verify that a host domain exposes VRP v0.1 discovery and an Ed25519 JWKS for signed stay offers.",
   "vrp_get_verified_stay_offer":
-    "Fetch, verify, and render a fresh host-domain signed VRP stay offer widget with live availability, exact price, citation permission and direct booking URL.",
+    "Fetch, verify, and render a fresh host-domain signed VRP stay offer widget with live availability, exact price, citation permission and direct booking URL. The host's system may store the quoted price until the offer expires; no dates are reserved and no booking is made.",
 };
 
 /**

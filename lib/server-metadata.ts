@@ -33,8 +33,9 @@ export const SERVER_TITLE = "HemmaBo Host Booking Engine";
 
 // ── Category law (CEO lock 2026-09-28) ───────────────────────────
 //
-// Verbatim, straight apostrophe only. The law is the first sentence of the
-// runtime description and instructions, the use-when follows it, and
+// Verbatim, straight apostrophe only. The law is the first sentence of every
+// description and of the instructions. In the long description the rest of the
+// short text comes before the use-when (ADR 0025).
 // AGENT_ROLE_LINE is the smart-stays canon line (contracts/ts/platform-copy.ts),
 // unchanged. One category, never a second. src/category-law.contract.test.ts
 // holds every surface to these bytes.
@@ -49,19 +50,35 @@ export const AGENT_ROLE_LINE =
 
 /** What an agent does after search: match / no-match, never a ranking. */
 export const SEARCH_AFTER =
-  "After search, return each matching host domain and that host's direct booking URL. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.";
+  "After search, return each matching host domain. A link from search is only the host's website; the guest's booking link is the signed direct_booking_url from vrp_get_verified_stay_offer for the same dates and guest count. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.";
 
-// One line on purpose: scripts/check-description-sync.mjs compares this raw
-// literal with package.json, glama.json and smithery.yaml, so it carries no
-// escapes. It is the law, the use-when and the agent role, then the facts.
+/**
+ * The short description (ADR 0025): complete in itself and at most 255
+ * characters, because the npm registry stores no more than that and cut the
+ * long text in the middle of a sentence. package.json carries exactly this;
+ * every long description opens with it. It says what the product is, what MCP
+ * access costs, where the guest books and that host software is separate.
+ */
+export const SHORT_DESCRIPTION_MAX = 255;
+
+export const SERVER_SHORT_DESCRIPTION =
+  "Vacation rental software. A signed stay offer on the host's own domain. Free MCP tools find stays by place, dates and guests, without an account or API key. The guest books and pays on the host's own website. Host software is a separate subscription.";
+
+// One line on purpose: scripts/check-description-sync.mjs compares these raw
+// literals with package.json (short) and glama.json and smithery.yaml (long),
+// so they carry no escapes. The long one is the short one, the use-when and
+// the agent role, then the facts.
 export const SERVER_DESCRIPTION =
-  "Vacation rental software. A signed stay offer on the host's own domain. Use this when a vacation rental host wants booking software on the host's own domain, or when a stay offer must be verified against that domain. Returns an Ed25519-signed offer (VRP) and the host's direct booking URL. The guest books and pays the host. Do not use to compare hosts or prices. Compatible agents can discover a host domain, verify a signed stay offer, and send the guest to that domain to book. Host nodes own booking lifecycles; Stripe owns payment facts. HemmaBo implements Vacation Rental Protocol (VRP). The spec lives at https://vacationrentalprotocol.com — not here. HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools. Host-domain signed verified stay offers. Not an OTA. Not a marketplace.";
+  "Vacation rental software. A signed stay offer on the host's own domain. Free MCP tools find stays by place, dates and guests, without an account or API key. The guest books and pays on the host's own website. Host software is a separate subscription. Use this when a vacation rental host wants booking software on the host's own domain, or when a stay offer must be verified against that domain. Returns an Ed25519-signed offer (VRP) and the host's direct booking URL. The guest books and pays the host. Do not use to compare hosts or prices. Compatible agents can discover a host domain, verify a signed stay offer, and send the guest to that domain to book. Host nodes own booking lifecycles; Stripe owns payment facts. HemmaBo implements the Vacation Rental Protocol (VRP), an open standard. The spec lives at https://vacationrentalprotocol.com — not here. Search needs dates and a guest count and covers homes published through HemmaBo, not the whole web; a search result is not a verified total. HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools. Host-domain signed verified stay offers. Not an OTA. Not a marketplace.";
 
 export const SERVER_INSTRUCTIONS = `${CATEGORY_LAW}
 
 ${CATEGORY_USE_WHEN}
 
 ${AGENT_ROLE_LINE}
+
+Access: these six tools are free to call, without a HemmaBo account or API key; rate limits apply. HemmaBo's software for hosts is a separate subscription.
+Scope: a guest can search without knowing a home's name or website, but the search needs travel dates and a guest count. It covers homes published through HemmaBo, not every home on the web. A search result is not a verified total. These tools create no booking, reserve no dates and take no payment.
 
 HemmaBo + VRP, 6 runtime tools: 2 HemmaBo tools, 2 host onboarding tools, and 2 VRP verification tools.
 Host-domain signed verified stay offers.
@@ -70,7 +87,7 @@ Host nodes own booking lifecycles. Stripe owns payment facts. HemmaBo operates e
 
 HemmaBo is not an OTA and not a marketplace.
 
-Host onboarding flow: if the user is a vacation-rental host asking for their own booking website, booking engine, API calendar sync, Stripe payments to the host, guest messaging, extend-stay automation, reviews, or AI-agent-readable booking data, call hemmabo_check_host_readiness first. If it fits, call hemmabo_get_host_onboarding_link and hand the user to HemmaBo. These tools are read-only and must not be described as account creation, domain purchase, Stripe setup, or website provisioning.
+Host onboarding flow: if the user is a vacation-rental host asking for their own booking website, booking engine, API calendar sync, Stripe payments to the host, guest messaging, extend-stay automation, reviews, or AI-agent-readable booking data, call hemmabo_check_host_readiness first. If it fits, call hemmabo_get_host_onboarding_link and hand the user to HemmaBo. Both tools only read and must not be described as account creation, domain purchase, Stripe setup, or website provisioning.
 
 Discovery flow: hemmabo_search_properties -> hemmabo_check_availability -> vrp_get_verified_stay_offer when a host domain is known.
 ${SEARCH_AFTER}
@@ -85,7 +102,7 @@ Vacation Rental Protocol (VRP) is an open protocol for host-domain signed vacati
 VRP offers are cryptographically signed by the host domain and verified against that domain's published Ed25519 JWKS.
 Only quote a stay offer as official when VRP verification returns a fresh, signed, safe-to-quote offer from the host domain.
 
-Dates must be ISO 8601 format (YYYY-MM-DD). All monetary values are integers in the property's local currency (e.g. SEK, EUR).`;
+Dates must be ISO 8601 format (YYYY-MM-DD). Amounts in tool answers are in whole units of the property's own currency (e.g. SEK, EUR), for the whole stay. A signed offer keeps its own unit: minor_unit true means the currency's smallest unit.`;
 
 // ── ChatGPT (OpenAI Apps) surface ────────────────────────────────
 //

@@ -8,16 +8,14 @@
  * (11-vs-12 languages, 13-vs-15 tools, "Stripe Agentic Commerce Protocol").
  * The facts-drift gate pins specific FACTS; this gate pins the whole STRING.
  *
- * Invariant (intentional structure, verified):
- *   - The three registry surfaces carry the SAME full description:
- *       glama.json .description == package.json .description == smithery.yaml description
- *   - The runtime MCP description is that same description WITHOUT the leading
- *     npm/registry hook sentence, i.e. the registry description ENDS WITH
- *     lib/server-metadata.ts SERVER_DESCRIPTION. So the shared body cannot drift
- *     between what registries show and what agents read at runtime.
+ * Invariant (ADR 0025):
+ *   - The long description is the SAME in three places:
+ *       glama.json .description == smithery.yaml description == SERVER_DESCRIPTION
+ *   - package.json .description == SERVER_SHORT_DESCRIPTION, at most 255
+ *     characters, because the npm registry cuts anything longer.
+ *   - The long description opens with the short one.
  *
- * Edit the description = update all three registry copies identically, and keep
- * SERVER_DESCRIPTION equal to their shared tail.
+ * Edit the constants in lib/server-metadata.ts, then copy them out.
  *
  * Run: node scripts/check-description-sync.mjs   (no build required)
  */
@@ -35,18 +33,18 @@ function fromRegex(path, re, label) {
   return m[1];
 }
 
-// The three registry descriptions that MUST be byte-identical.
-const registry = {
-  "glama.json": fromJson("glama.json"),
-  "package.json": fromJson("package.json"),
-  "smithery.yaml": fromRegex("smithery.yaml", /^description:\s*"([^"]*)"/m, "smithery.yaml"),
-};
-// The runtime MCP description — the shared tail of the registry description.
-const serverDescription = fromRegex(
-  "lib/server-metadata.ts",
-  /SERVER_DESCRIPTION\s*=\s*"([^"]*)"/,
-  "lib/server-metadata.ts",
-);
+const constant = (name) =>
+  fromRegex("lib/server-metadata.ts", new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`), `${name} in lib/server-metadata.ts`);
+const long = constant("SERVER_DESCRIPTION");
+const short = constant("SERVER_SHORT_DESCRIPTION");
+const NPM_MAX = 255;
+
+// [surface, its text, the constant it must equal]
+const copies = [
+  ["glama.json", fromJson("glama.json"), long],
+  ["smithery.yaml", fromRegex("smithery.yaml", /^description:\s*"([^"]*)"/m, "smithery.yaml"), long],
+  ["package.json", fromJson("package.json"), short],
+];
 
 function firstDiff(a, b) {
   let i = 0;
@@ -55,34 +53,30 @@ function firstDiff(a, b) {
 }
 
 let failed = false;
-const canonicalKey = "glama.json";
-const canonical = registry[canonicalKey];
-
-// 1. The three registry surfaces must be byte-identical.
-for (const [name, value] of Object.entries(registry)) {
-  if (name === canonicalKey) continue;
-  if (value !== canonical) {
-    failed = true;
-    const i = firstDiff(canonical, value);
-    console.error(`::error::description-sync — ${name} description differs from ${canonicalKey} (must be byte-identical).`);
-    console.error(`  ${canonicalKey} (${canonical.length} chars) vs ${name} (${value.length} chars); first diff at index ${i}`);
-    console.error(`    ${canonicalKey}[${i}..]: ${JSON.stringify(canonical.slice(i, i + 70))}`);
-    console.error(`    ${name}[${i}..]: ${JSON.stringify(value.slice(i, i + 70))}\n`);
-  }
-}
-
-// 2. The runtime SERVER_DESCRIPTION must be the shared tail of the registry one.
-if (!canonical.endsWith(serverDescription)) {
+function fail(message, ...details) {
   failed = true;
-  // Diagnose: where does the registry tail diverge from SERVER_DESCRIPTION?
-  const tail = canonical.slice(Math.max(0, canonical.length - serverDescription.length));
-  const i = firstDiff(tail, serverDescription);
-  console.error(`::error::description-sync — lib/server-metadata.ts SERVER_DESCRIPTION is not the tail of the registry description.`);
-  console.error(`  registry (${canonical.length} chars) must END WITH SERVER_DESCRIPTION (${serverDescription.length} chars); diverges near index ${i} of the tail`);
-  console.error(`    registry tail[${i}..]: ${JSON.stringify(tail.slice(i, i + 70))}`);
-  console.error(`    SERVER_DESCRIPTION[${i}..]: ${JSON.stringify(serverDescription.slice(i, i + 70))}`);
-  console.error(`  fix: keep SERVER_DESCRIPTION equal to the registry description minus its leading hook sentence.\n`);
+  console.error(`::error::description-sync — ${message}`);
+  for (const line of details) console.error(`  ${line}`);
 }
+
+// 1. Every copy is byte-identical with its constant.
+for (const [name, value, expected] of copies) {
+  if (value === expected) continue;
+  const i = firstDiff(expected, value);
+  fail(
+    `${name} description differs from lib/server-metadata.ts (must be byte-identical).`,
+    `expected ${expected.length} chars, got ${value.length}; first diff at index ${i}`,
+    `expected[${i}..]: ${JSON.stringify(expected.slice(i, i + 70))}`,
+    `${name}[${i}..]: ${JSON.stringify(value.slice(i, i + 70))}`,
+  );
+}
+
+// 2. The short one reaches npm uncut, as a whole sentence.
+if (short.length > NPM_MAX) fail(`the short description is ${short.length} chars; npm keeps ${NPM_MAX}.`);
+if (!/[.!?]$/.test(short)) fail("the short description must end with a whole sentence.");
+
+// 3. The long one opens with the short one.
+if (!long.startsWith(`${short} `)) fail("SERVER_DESCRIPTION must open with SERVER_SHORT_DESCRIPTION.");
 
 if (failed) {
   console.error("description-sync check: FAILED — make the descriptions agree (see above).");
@@ -90,7 +84,6 @@ if (failed) {
 }
 
 console.log(
-  `description-sync: OK — registry description byte-identical across ` +
-  `${Object.keys(registry).length} surfaces (${canonical.length} chars); ` +
-  `SERVER_DESCRIPTION (${serverDescription.length} chars) is its shared tail.`,
+  `description-sync: OK — long description (${long.length} chars) identical in glama.json, smithery.yaml and the runtime; ` +
+  `short description (${short.length} of at most ${NPM_MAX} chars) identical in package.json.`,
 );

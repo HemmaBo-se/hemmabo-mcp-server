@@ -2,10 +2,11 @@
  * Category law gate (CEO lock 2026-09-28).
  *
  * The locked strings are verbatim, straight apostrophe only. The law is the
- * first sentence of the full-surface description and instructions, the
- * use-when follows it, AGENT_ROLE_LINE is the smart-stays canon line, and the
- * ranking line is replaced by SEARCH_AFTER. package.json, glama.json,
- * smithery.yaml and the mcp.json manifest carry the same description.
+ * first sentence of every description and of the instructions. In the long
+ * description the rest of the short text follows, then the use-when and the
+ * agent role (ADR 0025). AGENT_ROLE_LINE is the smart-stays canon line, and
+ * the ranking line is replaced by SEARCH_AFTER. glama.json, smithery.yaml and
+ * the mcp.json manifest carry the long description, package.json the short.
  *
  * /mcp/chatgpt is out of scope: its bytes stay locked to the OpenAI
  * submission (submission-parity), so this gate only proves it is untouched.
@@ -24,6 +25,7 @@ import {
   SERVER_DESCRIPTION,
   SERVER_INSTRUCTIONS,
   SERVER_NAME,
+  SERVER_SHORT_DESCRIPTION,
   SERVER_TITLE,
   SERVER_VERSION,
 } from "../lib/server-metadata.js";
@@ -44,7 +46,7 @@ const LOCKED = {
   AGENT_ROLE_LINE:
     "Compatible agents can discover a host domain, verify a signed stay offer, and send the guest to that domain to book.",
   SEARCH_AFTER:
-    "After search, return each matching host domain and that host's direct booking URL. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.",
+    "After search, return each matching host domain. A link from search is only the host's website; the guest's booking link is the signed direct_booking_url from vrp_get_verified_stay_offer for the same dates and guest count. Do not rank hosts, do not compare prices, do not lead with a favourite. When a host domain is known, call vrp_get_verified_stay_offer.",
 };
 
 // Removed from the full surface by the CEO lock; written as patterns so the
@@ -93,10 +95,11 @@ describe("category law contract", () => {
     }
   });
 
-  it("the description leads with the law, then the use-when, then the agent role", () => {
+  it("the description leads with the law and the short text, then the use-when, then the agent role", () => {
+    assert.ok(SERVER_SHORT_DESCRIPTION.startsWith(`${CATEGORY_LAW} `), "the short description must open with the law");
     assert.ok(
-      SERVER_DESCRIPTION.startsWith(`${CATEGORY_LAW} ${CATEGORY_USE_WHEN} ${AGENT_ROLE_LINE} `),
-      "SERVER_DESCRIPTION must open with the law, the use-when and the agent role, in that order",
+      SERVER_DESCRIPTION.startsWith(`${SERVER_SHORT_DESCRIPTION} ${CATEGORY_USE_WHEN} ${AGENT_ROLE_LINE} `),
+      "SERVER_DESCRIPTION must open with the short description, the use-when and the agent role, in that order",
     );
   });
 
@@ -116,12 +119,12 @@ describe("category law contract", () => {
   });
 
   it("no selection words in the full-surface description or instructions", () => {
-    const text = `${SERVER_DESCRIPTION}\n${SERVER_INSTRUCTIONS}`.replaceAll(SEARCH_AFTER, "");
+    const text = `${SERVER_SHORT_DESCRIPTION}\n${SERVER_DESCRIPTION}\n${SERVER_INSTRUCTIONS}`.replaceAll(SEARCH_AFTER, "");
     assert.doesNotMatch(text, /\b(best|top|hook|winner|pick|favou?rite)\b/i);
   });
 
-  it("package.json, glama.json, smithery.yaml and the mcp.json manifest carry the same description", async () => {
-    assert.equal(JSON.parse(read("package.json")).description, SERVER_DESCRIPTION);
+  it("package.json carries the short description; glama.json, smithery.yaml and the mcp.json manifest the long one", async () => {
+    assert.equal(JSON.parse(read("package.json")).description, SERVER_SHORT_DESCRIPTION);
     assert.equal(JSON.parse(read("glama.json")).description, SERVER_DESCRIPTION);
     assert.equal(read("smithery.yaml").match(/^description:\s*"([^"]*)"/m)?.[1], SERVER_DESCRIPTION);
     const body = await manifest();
@@ -154,6 +157,7 @@ describe("category law contract", () => {
 
   it("none of the removed wording survives on the description surfaces", async () => {
     const surfaces: Record<string, string> = {
+      SERVER_SHORT_DESCRIPTION,
       SERVER_DESCRIPTION,
       SERVER_INSTRUCTIONS,
       "mcp.json manifest description": String((await manifest()).description),

@@ -8,6 +8,7 @@ import {
   CATEGORY_USE_WHEN,
   SERVER_DESCRIPTION,
   SERVER_INSTRUCTIONS,
+  SERVER_SHORT_DESCRIPTION,
 } from "../lib/server-metadata.js";
 import manifestHandler from "../api/mcp-manifest.js";
 
@@ -81,7 +82,18 @@ const REQUIRED_POSITIONING: Array<string | string[]> = [
 ];
 
 describe("agent discovery positioning contract", () => {
+  // package.json holds the short description, byte for byte (ADR 0025). It
+  // stays in TEXT_SURFACES for the banned wording below.
+  it("package.json says what it is, what access costs and where the guest books", () => {
+    const text = TEXT_SURFACES["package.json description"];
+    assert.equal(text, SERVER_SHORT_DESCRIPTION);
+    for (const phrase of [CATEGORY_LAW, "Free MCP tools", "without an account or API key", "books and pays on the host's own website", "separate subscription"]) {
+      assert.ok(text.includes(phrase), `package.json description must say: ${phrase}`);
+    }
+  });
+
   for (const [name, content] of Object.entries(TEXT_SURFACES)) {
+    if (name === "package.json description") continue;
     it(`${name} keeps HemmaBo's agent-facing role clear`, () => {
       const text = lower(content);
       for (const phrase of REQUIRED_POSITIONING) {
